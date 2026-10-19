@@ -956,3 +956,15 @@ git commit -m "feat(contracts): expose the public contract surface and round-tri
 
 1. **CP1.3 + CP1.4 — Extension shell and local bridge handshake.** Consumes `@codehaven/contracts` for the handshake envelope, workspace binding, and version negotiation. Carries the CP1.2 exit assertion "a valid fixture round-trips through extension, bridge, and API contract packages", which this plan cannot satisfy because those consumers do not exist yet.
 2. **CP1.5 — Fork integration seam.** Pins the editor build, installs the extension artifact in CI, and records the fork patch inventory.
+
+---
+
+## Implementation Amendments (recorded after execution)
+
+The implementation deviates from the literal prescriptions above in five places. Each deviation was a decision to satisfy the spec (AGENTS.md, the architecture blueprint, the roadmap) where this plan was narrower than the spec, and each is pinned by a test.
+
+1. **Logging key policy — deny list replaced with an allow list.** Task 7 specified a 27-key deny list. A deny list cannot satisfy this plan's own Exit Criterion ("no secret, prompt, source excerpt, environment value, or token can appear in a log line"), and AGENTS.md requires logs to carry "IDs, timings, counts, state transitions, and result codes only" — an allow-list policy. The shipped allow list: exact keys `id, count, code, result, status, state, type, phase, category, reason, sequence, size, bytes, attempt, version, ok, enabled, durationMs, duration, elapsedMs, startedAt, endedAt, occurredAt, errorCode, errorClass`, plus suffix rules for `*Id`, `*Count`, `*Version`. Every other key's value is replaced with `[redacted]` at every nesting level.
+2. **Event payload byte cap no longer throws.** The refine expression in Task 4 called `JSON.stringify` inside a refine, so a cyclic or BigInt payload threw a raw `TypeError` out of `safeParse`. The payload is now measured by a helper that returns `Number.POSITIVE_INFINITY` when serialization fails, so the payload fails closed with a typed `ContractValidationError`.
+3. **`isoTimestampSchema` rejects impossible instants.** The Task 3 regex accepted `2026-13-45T99:99:99Z` and `2026-02-30T10:00:00Z`. The schema now also requires the instant to be representable by `Date` without a day rollover.
+4. **`errorEnvelopeSchema.details` is capped.** At most 32 keys and 4096 serialized bytes; a value that cannot be serialized fails closed.
+5. **Logger metadata wins over caller fields.** The logger emits `{ ...redactValue(fields), ts, level, event }`, so a field named `ts`, `level`, or `event` cannot overwrite the logger's own metadata or defeat the 64-character event cap. The event name is redacted before it is capped.
