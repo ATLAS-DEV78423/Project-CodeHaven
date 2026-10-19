@@ -17,6 +17,9 @@ export const REDACTED = "[redacted]";
 /** The placeholder that replaces a value that references one of its ancestors. */
 const CIRCULAR = "[circular]";
 
+/** The placeholder that replaces a Date that carries no valid time. */
+const INVALID_DATE = "[invalid-date]";
+
 // Value-level redaction is best-effort: it catches known credential shapes, not
 // every secret. The key allow list is the primary defense. AWS secret access
 // keys have no distinctive shape and are covered only by the allow list.
@@ -96,9 +99,14 @@ export function redactText(text: string): string {
   for (const pattern of GLOBAL_SECRET_VALUE_PATTERNS) {
     redacted = redacted.replace(pattern, REDACTED);
   }
-  // The mask is unanchored: a home directory can follow any character, including
-  // a path separator (`file:///home/<user>/...`). Over-masking is the safe side.
-  return redacted.replace(/\/home\/[^/\s]+/g, "[home]").replace(/\/Users\/[^/\s]+/g, "[home]");
+  // A home directory is masked only when the segment after it looks like a
+  // user name: it holds no dot, and it is not preceded by a word character.
+  // So `/home/stanley/repo`, `cwd=/home/stanley/repo`, and
+  // `file:///home/stanley/x` are masked, while `src/home/main.ts` and
+  // `https://example.com/home/user` are left alone.
+  return redacted
+    .replace(/(?<!\w)\/home\/[^/\s.]+(?![^/\s]*\.)/g, "[home]")
+    .replace(/(?<!\w)\/Users\/[^/\s.]+(?![^/\s]*\.)/g, "[home]");
 }
 
 /**
@@ -115,11 +123,15 @@ function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown {
   if (typeof value === "string") {
     return redactText(value);
   }
+  if (typeof value === "bigint") {
+    // JSON.stringify throws on a BigInt, so it never reaches the sink.
+    return value.toString();
+  }
   if (value === null || typeof value !== "object") {
     return value;
   }
   if (value instanceof Date) {
-    return value.toISOString();
+    return Number.isNaN(value.getTime()) ? INVALID_DATE : value.toISOString();
   }
   if (value instanceof Error) {
     return { name: value.name, message: redactText(value.message) };

@@ -101,14 +101,29 @@ type PublicTypes = [
   WorkspaceRole,
 ];
 
+/** One of the public types the barrel must export. */
+type PublicType = PublicTypes[number];
+
 test("the barrel exports exactly the public names", () => {
   assert.deepEqual(Object.keys(contracts).sort(), [...PUBLIC_NAMES].sort());
 });
 
 test("the barrel exports the public types", () => {
-  // The check is the compile-time alias above; this keeps it referenced.
-  const witness: PublicTypes | undefined = undefined;
-  assert.equal(witness, undefined);
+  // The compile-time half of this check is the PublicTypes alias: it names
+  // every type-only export, so a missing or renamed export fails the
+  // typecheck. The runtime half asserts that the barrel still hands back a
+  // usable value of one of those types.
+  const lines: string[] = [];
+  const logger: PublicType = contracts.createLogger((line) => lines.push(line));
+  assert.ok("info" in logger);
+  logger.info("index.test", { count: 1 });
+
+  assert.equal(lines.length, 1);
+  const line = lines[0];
+  assert.ok(line !== undefined);
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  assert.equal(parsed.event, "index.test");
+  assert.equal(parsed.count, 1);
 });
 
 test("a durable event round-trips through JSON unchanged", () => {

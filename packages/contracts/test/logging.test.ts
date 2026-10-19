@@ -106,6 +106,32 @@ test("redactText masks a home directory after a non-path character", () => {
   assert.equal(quoted.includes("[home]"), true);
 });
 
+test("redactText masks an absolute home directory", () => {
+  const redacted = redactText("/home/stanley/repo");
+  assert.equal(redacted.includes("/home/stanley"), false);
+  assert.equal(redacted.includes("[home]"), true);
+});
+
+test("redactText masks a home directory after an equals sign", () => {
+  const redacted = redactText("cwd=/home/stanley/repo");
+  assert.equal(redacted.includes("/home/stanley"), false);
+  assert.equal(redacted.includes("[home]"), true);
+});
+
+test("redactText masks a home directory after a file URL", () => {
+  const redacted = redactText("file:///home/stanley/x");
+  assert.equal(redacted.includes("/home/stanley"), false);
+  assert.equal(redacted.includes("[home]"), true);
+});
+
+test("redactText leaves a repository path with a home segment alone", () => {
+  assert.equal(redactText("src/home/main.ts"), "src/home/main.ts");
+});
+
+test("redactText leaves a URL with a home segment alone", () => {
+  assert.equal(redactText("https://example.com/home/user"), "https://example.com/home/user");
+});
+
 test("redactText masks a home directory inside a file URL", () => {
   const redacted = redactText("file:///home/stanley/projects/repo/src/index.ts");
   assert.equal(redacted.includes("/home/stanley"), false);
@@ -215,6 +241,44 @@ test("redactValue turns a Date into an ISO string", () => {
     unknown
   >;
   assert.equal(redacted.startedAt, "2026-10-19T10:00:00.000Z");
+});
+
+test("redactValue replaces an invalid Date with a marker", () => {
+  const redacted = redactValue({ startedAt: new Date("garbage") }) as Record<string, unknown>;
+  assert.equal(redacted.startedAt, "[invalid-date]");
+});
+
+test("redactValue turns a BigInt into its decimal string", () => {
+  const redacted = redactValue({ size: 9007199254740993n }) as Record<string, unknown>;
+  assert.equal(redacted.size, "9007199254740993");
+});
+
+test("createLogger emits a line for an invalid Date", () => {
+  const lines: string[] = [];
+  const logger = createLogger((line) => lines.push(line));
+
+  logger.info("evt", { occurredAt: new Date("garbage") });
+
+  assert.equal(lines.length, 1);
+  const line = lines[0];
+  assert.ok(line !== undefined);
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  assert.equal(parsed.occurredAt, "[invalid-date]");
+  assert.equal(parsed.event, "evt");
+});
+
+test("createLogger emits a line for a BigInt", () => {
+  const lines: string[] = [];
+  const logger = createLogger((line) => lines.push(line));
+
+  logger.info("evt", { size: 1n });
+
+  assert.equal(lines.length, 1);
+  const line = lines[0];
+  assert.ok(line !== undefined);
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  assert.equal(parsed.size, "1");
+  assert.equal(parsed.event, "evt");
 });
 
 test("redactValue does not let a __proto__ field mutate a prototype", () => {
