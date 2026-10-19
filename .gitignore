@@ -1,3 +1,13 @@
 # Independent checkout of microsoft/vscode; tracked by its own repo.
 /vscode/
 node_modules/
+
+# graphify runtime state (keep the graph + report)
+.graphify/studio/
+.graphify/cache/
+.graphify/ontology/
+.graphify/branch.json
+.graphify/worktree.json
+.graphify/scope.json
+.graphify/cost.json
+.graphify/manifest.json
