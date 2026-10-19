@@ -434,7 +434,7 @@ Requirements, exactly:
   - the string does not match `/^[A-Za-z]:/` (no Windows drive letter);
   - splitting on `/` yields no segment that is `""`, `"."`, or `".."`.
   The refine message must be `"must be a repository-relative path"`.
-- `workspaceIdentitySchema` is `z.object({ workspaceId: workspaceIdSchema, repositoryRoot: z.string().min(1).max(4096).refine((v) => v.startsWith("/") || /^[A-Za-z]:[\\/]/.test(v), "must be an absolute path") }).strict()`.
+- `workspaceIdentitySchema` is `z.strictObject({ workspaceId: workspaceIdSchema, repositoryRoot: z.string().min(1).max(4096).refine((v) => v.startsWith("/") || /^[A-Za-z]:[\\/]/.test(v), "must be an absolute path") })`.
 
 No `enum`, no `namespace`, no parameter properties (the package is `erasableSyntaxOnly`).
 
@@ -500,10 +500,10 @@ Exactly:
 
 - `export const workspaceRoleSchema = z.enum(["owner", "editor", "commenter", "viewer"]);`
 - `export const sessionLifecycleSchema = z.enum(["draft", "active", "review", "completed", "archived"]);`
-- `indexHitSchema` = `z.object({ id: z.string().min(1).max(128), path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/), reason: z.enum(["exact_path", "name_match", "fts", "symbol", "recent_session"]), excerpt: z.string().max(2000) }).strict()`
-- `contextManifestSchema` = `z.object({ entries: z.array(z.object({ path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/), category: z.enum(["prompt", "instruction", "memory", "index_hit", "plan"]), reason: z.string().min(1).max(200), memoryIds: z.array(z.string().min(1).max(64)).max(50) })).max(500), approxBytes: z.number().int().nonnegative() }).strict()`
+- `indexHitSchema` = `z.strictObject({ id: z.string().min(1).max(128), path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/), reason: z.enum(["exact_path", "name_match", "fts", "symbol", "recent_session"]), excerpt: z.string().max(2000) })`
+- `contextManifestSchema` = `z.strictObject({ entries: z.array(z.strictObject({ path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/), category: z.enum(["prompt", "instruction", "memory", "index_hit", "plan"]), reason: z.string().min(1).max(200), memoryIds: z.array(z.string().min(1).max(64)).max(50) })).max(500), approxBytes: z.number().int().nonnegative() })`
   - The manifest carries hashes, ranges, categories, and reasons only — never raw source text.
-- `snapshotMetadataSchema` = `z.object({ snapshotId: snapshotIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema, laneId: laneIdSchema, baseCommit: z.string().regex(/^[0-9a-f]{40}$/), commit: z.string().regex(/^[0-9a-f]{40}$/), tree: z.string().regex(/^[0-9a-f]{40}$/), ref: z.string().min(1).max(255), authorId: userIdSchema, deviceId: deviceIdSchema, idempotencyKey: z.string().min(1).max(128), createdAt: isoTimestampSchema, state: z.enum(["local", "published", "reviewed", "applied", "merged", "conflicted"]) }).strict()`
+- `snapshotMetadataSchema` = `z.strictObject({ snapshotId: snapshotIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema, laneId: laneIdSchema, baseCommit: z.string().regex(/^[0-9a-f]{40}$/), commit: z.string().regex(/^[0-9a-f]{40}$/), tree: z.string().regex(/^[0-9a-f]{40}$/), ref: z.string().min(1).max(255), authorId: userIdSchema, deviceId: deviceIdSchema, idempotencyKey: z.string().min(1).max(128), createdAt: isoTimestampSchema, state: z.enum(["local", "published", "reviewed", "applied", "merged", "conflicted"]) })`
 - `isoTimestampSchema` is `z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/)` — UTC only, `Z` suffix. Define it in `src/schemas.ts` and export it.
 - Export the inferred types from this file: `WorkspaceRole`, `SessionLifecycle`, `IndexHit`, `ContextManifest`, `SnapshotMetadata` (each `z.infer<typeof ...Schema>`).
 
@@ -570,10 +570,10 @@ Exactly:
 - `export const EVENT_PAYLOAD_MAX_KEYS = 64;`
 - `export const eventSchemaVersionSchema = z.literal(1);` — the only supported version. A future version bumps this constant and the schema; it never widens silently.
 - `export const eventTypeSchema = z.string().min(1).max(64).regex(/^[a-z]+(?:\.[a-z_]+)+$/, "must be a lowercase dotted event type");`
-- `durableEventSchema` = `z.object({ eventId: eventIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema.optional(), sequence: z.number().int().nonnegative(), type: eventTypeSchema, schemaVersion: eventSchemaVersionSchema, actorId: userIdSchema, occurredAt: isoTimestampSchema, payload: z.record(z.string(), z.unknown()) }).strict().refine((event) => Object.keys(event.payload).length <= EVENT_PAYLOAD_MAX_KEYS, "payload has too many keys").refine((event) => Buffer.byteLength(JSON.stringify(event.payload), "utf8") <= EVENT_PAYLOAD_MAX_BYTES, "payload is too large")`
+- `durableEventSchema` = `z.strictObject({ eventId: eventIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema.optional(), sequence: z.number().int().nonnegative(), type: eventTypeSchema, schemaVersion: eventSchemaVersionSchema, actorId: userIdSchema, occurredAt: isoTimestampSchema, payload: z.record(z.string(), z.unknown()) }).refine((event) => Object.keys(event.payload).length <= EVENT_PAYLOAD_MAX_KEYS, "payload has too many keys").refine((event) => Buffer.byteLength(JSON.stringify(event.payload), "utf8") <= EVENT_PAYLOAD_MAX_BYTES, "payload is too large")`
   - The byte cap uses `Buffer.byteLength(JSON.stringify(...), "utf8")`. If `Buffer` typing is unavailable in the package's tsconfig, use `new TextEncoder().encode(JSON.stringify(...)).length` — but `@types/node` is a dev dependency of the package, so `Buffer` is available.
   - `payload` defaults to `{}` when absent: declare it `z.record(z.string(), z.unknown()).default({})`.
-- `export const eventCursorSchema = z.object({ workspaceId: workspaceIdSchema, lastSequence: z.number().int().nonnegative() }).strict();`
+- `export const eventCursorSchema = z.strictObject({ workspaceId: workspaceIdSchema, lastSequence: z.number().int().nonnegative() });`
 - Export the inferred types `DurableEvent` and `EventCursor`.
 
 - [ ] **Step 4: Run the test to verify it passes**
@@ -632,7 +632,7 @@ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/errors.ts`.
 Exactly:
 
 - `export const errorCodeSchema = z.enum(["unauthorized", "forbidden", "not_found", "invalid_request", "conflict", "rate_limited", "unsupported", "internal"]);`
-- `export const errorEnvelopeSchema = z.object({ code: errorCodeSchema, message: z.string().min(1).max(500), correlationId: uuidSchema.optional(), details: z.record(z.string(), z.unknown()).optional() }).strict();`
+- `export const errorEnvelopeSchema = z.strictObject({ code: errorCodeSchema, message: z.string().min(1).max(500), correlationId: uuidSchema.optional(), details: z.record(z.string(), z.unknown()).optional() });`
 - `export class ContractValidationError extends Error` with:
   - `readonly issues: ReadonlyArray<{ path: string; message: string }>;`
   - constructor takes `issues: ReadonlyArray<{ path: string; message: string }>` and calls `super("contract validation failed")` — the message never embeds the rejected value.
@@ -697,10 +697,10 @@ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/capabilities.ts`.
 Exactly:
 
 - `export const providerIdSchema = z.enum(["opencode", "codex", "claude-code", "generic"]);`
-- `export const agentCapabilitiesSchema = z.object({ structuredEvents: z.boolean(), approvals: z.boolean(), cancellation: z.boolean(), resume: z.boolean(), hooks: z.boolean(), modelSelection: z.boolean(), transcriptExport: z.boolean(), localOnly: z.literal(true) }).strict();`
-- `export const agentCapabilityManifestSchema = z.object({ providerId: providerIdSchema, providerVersion: z.string().min(1).max(64), capabilities: agentCapabilitiesSchema, detectedAt: isoTimestampSchema }).strict();`
+- `export const agentCapabilitiesSchema = z.strictObject({ structuredEvents: z.boolean(), approvals: z.boolean(), cancellation: z.boolean(), resume: z.boolean(), hooks: z.boolean(), modelSelection: z.boolean(), transcriptExport: z.boolean(), localOnly: z.literal(true) });`
+- `export const agentCapabilityManifestSchema = z.strictObject({ providerId: providerIdSchema, providerVersion: z.string().min(1).max(64), capabilities: agentCapabilitiesSchema, detectedAt: isoTimestampSchema });`
 - `export const agentStateSchema = z.enum(["queued", "running", "waiting-approval", "blocked", "completed", "failed"]);`
-- `export const agentEventSchema = z.object({ type: z.enum(["session_started", "status_changed", "progress_summary", "approval_waiting", "files_changed", "session_finished", "session_error"]), agentState: agentStateSchema, occurredAt: isoTimestampSchema, detail: z.string().max(500).optional(), changedPaths: z.array(repoRelativePathSchema).max(200).optional() }).strict();`
+- `export const agentEventSchema = z.strictObject({ type: z.enum(["session_started", "status_changed", "progress_summary", "approval_waiting", "files_changed", "session_finished", "session_error"]), agentState: agentStateSchema, occurredAt: isoTimestampSchema, detail: z.string().max(500).optional(), changedPaths: z.array(repoRelativePathSchema).max(200).optional() });`
   - `detail` is a short, non-transcript status line. A provider's native transcript text must never be carried here.
 - Export the inferred types from this file: `ProviderId`, `AgentCapabilities`, `AgentCapabilityManifest`, `AgentState`, `AgentEvent` (each `z.infer<typeof ...Schema>`).
 
