@@ -1,93 +1,118 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  ContractValidationError,
-  EVENT_PAYLOAD_MAX_BYTES,
-  EVENT_PAYLOAD_MAX_KEYS,
-  REDACTED,
-  agentCapabilitiesSchema,
-  agentCapabilityManifestSchema,
-  agentEventSchema,
-  agentStateSchema,
-  contextManifestSchema,
-  createLogger,
-  deviceIdSchema,
-  durableEventSchema,
-  errorCodeSchema,
-  errorEnvelopeSchema,
-  eventCursorSchema,
-  eventIdSchema,
-  eventSchemaVersionSchema,
-  eventTypeSchema,
-  indexHitSchema,
-  isoTimestampSchema,
-  laneIdSchema,
-  parseContract,
-  planStepIdSchema,
-  providerIdSchema,
-  redactText,
-  redactValue,
-  repoRelativePathSchema,
-  sessionIdSchema,
-  sessionLifecycleSchema,
-  snapshotIdSchema,
-  snapshotMetadataSchema,
-  userIdSchema,
-  uuidSchema,
-  workspaceIdSchema,
-  workspaceIdentitySchema,
-  workspaceRoleSchema,
+import type {
+  AgentCapabilities,
+  AgentCapabilityManifest,
+  AgentEvent,
+  AgentState,
+  ContextManifest,
+  DeviceId,
+  DurableEvent,
+  ErrorCode,
+  ErrorEnvelope,
+  EventCursor,
+  EventId,
+  IndexHit,
+  LaneId,
+  Logger,
+  PlanStepId,
+  ProviderId,
+  SessionId,
+  SessionLifecycle,
+  SnapshotId,
+  SnapshotMetadata,
+  UserId,
+  WorkspaceId,
+  WorkspaceRole,
 } from "../src/index.ts";
+import * as contracts from "../src/index.ts";
 
 const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 
-const publicSurface = {
-  ContractValidationError,
-  EVENT_PAYLOAD_MAX_BYTES,
-  EVENT_PAYLOAD_MAX_KEYS,
-  REDACTED,
-  agentCapabilitiesSchema,
-  agentCapabilityManifestSchema,
-  agentEventSchema,
-  agentStateSchema,
-  contextManifestSchema,
-  createLogger,
-  deviceIdSchema,
-  durableEventSchema,
-  errorCodeSchema,
-  errorEnvelopeSchema,
-  eventCursorSchema,
-  eventIdSchema,
-  eventSchemaVersionSchema,
-  eventTypeSchema,
-  indexHitSchema,
-  isoTimestampSchema,
-  laneIdSchema,
-  parseContract,
-  planStepIdSchema,
-  providerIdSchema,
-  redactText,
-  redactValue,
-  repoRelativePathSchema,
-  sessionIdSchema,
-  sessionLifecycleSchema,
-  snapshotIdSchema,
-  snapshotMetadataSchema,
-  userIdSchema,
-  uuidSchema,
-  workspaceIdSchema,
-  workspaceIdentitySchema,
-  workspaceRoleSchema,
-};
+/** Every public value name the barrel must export, and nothing else. */
+const PUBLIC_NAMES = [
+  "ContractValidationError",
+  "EVENT_PAYLOAD_MAX_BYTES",
+  "EVENT_PAYLOAD_MAX_KEYS",
+  "REDACTED",
+  "agentCapabilitiesSchema",
+  "agentCapabilityManifestSchema",
+  "agentEventSchema",
+  "agentStateSchema",
+  "contextManifestSchema",
+  "createLogger",
+  "deviceIdSchema",
+  "durableEventSchema",
+  "errorCodeSchema",
+  "errorEnvelopeSchema",
+  "eventCursorSchema",
+  "eventIdSchema",
+  "eventSchemaVersionSchema",
+  "eventTypeSchema",
+  "indexHitSchema",
+  "isoTimestampSchema",
+  "laneIdSchema",
+  "parseContract",
+  "planStepIdSchema",
+  "providerIdSchema",
+  "redactText",
+  "redactValue",
+  "repoRelativePathSchema",
+  "sessionIdSchema",
+  "sessionLifecycleSchema",
+  "snapshotIdSchema",
+  "snapshotMetadataSchema",
+  "userIdSchema",
+  "uuidSchema",
+  "workspaceIdSchema",
+  "workspaceIdentitySchema",
+  "workspaceRoleSchema",
+];
 
-test("the barrel exports every public name", () => {
-  for (const [name, value] of Object.entries(publicSurface)) {
-    assert.notEqual(value, undefined, `${name} is not exported`);
-  }
+/**
+ * Every type-only export the barrel must offer.
+ *
+ * The alias names each one, so a missing or renamed type export fails the
+ * typecheck rather than a test.
+ */
+type PublicTypes = [
+  AgentCapabilities,
+  AgentCapabilityManifest,
+  AgentEvent,
+  AgentState,
+  ContextManifest,
+  DeviceId,
+  DurableEvent,
+  ErrorCode,
+  ErrorEnvelope,
+  EventCursor,
+  EventId,
+  IndexHit,
+  LaneId,
+  Logger,
+  PlanStepId,
+  ProviderId,
+  SessionId,
+  SessionLifecycle,
+  SnapshotId,
+  SnapshotMetadata,
+  UserId,
+  WorkspaceId,
+  WorkspaceRole,
+];
+
+test("the barrel exports exactly the public names", () => {
+  assert.deepEqual(Object.keys(contracts).sort(), [...PUBLIC_NAMES].sort());
+});
+
+test("the barrel exports the public types", () => {
+  // The check is the compile-time alias above; this keeps it referenced.
+  const witness: PublicTypes | undefined = undefined;
+  assert.equal(witness, undefined);
 });
 
 test("a durable event round-trips through JSON unchanged", () => {
-  const event = durableEventSchema.parse({
+  const event = contracts.durableEventSchema.parse({
     eventId: UUID,
     workspaceId: UUID,
     sessionId: UUID,
@@ -99,7 +124,7 @@ test("a durable event round-trips through JSON unchanged", () => {
     payload: { ref: "refs/cosession/x" },
   });
 
-  const roundTripped = durableEventSchema.parse(JSON.parse(JSON.stringify(event)));
+  const roundTripped = contracts.durableEventSchema.parse(JSON.parse(JSON.stringify(event)));
 
   assert.deepEqual(roundTripped, event);
 });

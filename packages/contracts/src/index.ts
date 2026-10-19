@@ -1,38 +1,10 @@
-export {
-  deviceIdSchema,
-  eventIdSchema,
-  laneIdSchema,
-  planStepIdSchema,
-  repoRelativePathSchema,
-  sessionIdSchema,
-  snapshotIdSchema,
-  userIdSchema,
-  uuidSchema,
-  workspaceIdSchema,
-  workspaceIdentitySchema,
-} from "./ids.ts";
-export {
-  contextManifestSchema,
-  indexHitSchema,
-  isoTimestampSchema,
-  sessionLifecycleSchema,
-  snapshotMetadataSchema,
-  workspaceRoleSchema,
-} from "./schemas.ts";
-export {
-  EVENT_PAYLOAD_MAX_BYTES,
-  EVENT_PAYLOAD_MAX_KEYS,
-  durableEventSchema,
-  eventCursorSchema,
-  eventSchemaVersionSchema,
-  eventTypeSchema,
-} from "./events.ts";
-export {
-  ContractValidationError,
-  errorCodeSchema,
-  errorEnvelopeSchema,
-  parseContract,
-} from "./errors.ts";
+export type {
+  AgentCapabilities,
+  AgentCapabilityManifest,
+  AgentEvent,
+  AgentState,
+  ProviderId,
+} from "./capabilities.ts";
 export {
   agentCapabilitiesSchema,
   agentCapabilityManifestSchema,
@@ -40,7 +12,22 @@ export {
   agentStateSchema,
   providerIdSchema,
 } from "./capabilities.ts";
-export { REDACTED, createLogger, redactText, redactValue } from "./logging.ts";
+export type { ErrorCode, ErrorEnvelope } from "./errors.ts";
+export {
+  ContractValidationError,
+  errorCodeSchema,
+  errorEnvelopeSchema,
+  parseContract,
+} from "./errors.ts";
+export type { DurableEvent, EventCursor } from "./events.ts";
+export {
+  durableEventSchema,
+  EVENT_PAYLOAD_MAX_BYTES,
+  EVENT_PAYLOAD_MAX_KEYS,
+  eventCursorSchema,
+  eventSchemaVersionSchema,
+  eventTypeSchema,
+} from "./events.ts";
 
 export type {
   DeviceId,
@@ -52,6 +39,21 @@ export type {
   UserId,
   WorkspaceId,
 } from "./ids.ts";
+export {
+  deviceIdSchema,
+  eventIdSchema,
+  laneIdSchema,
+  planStepIdSchema,
+  repoRelativePathSchema,
+  sessionIdSchema,
+  snapshotIdSchema,
+  userIdSchema,
+  uuidSchema,
+  workspaceIdentitySchema,
+  workspaceIdSchema,
+} from "./ids.ts";
+export type { Logger } from "./logging.ts";
+export { createLogger, REDACTED, redactText, redactValue } from "./logging.ts";
 export type {
   ContextManifest,
   IndexHit,
@@ -59,12 +61,11 @@ export type {
   SnapshotMetadata,
   WorkspaceRole,
 } from "./schemas.ts";
-export type { DurableEvent, EventCursor } from "./events.ts";
-export type { ErrorCode, ErrorEnvelope } from "./errors.ts";
-export type {
-  AgentCapabilities,
-  AgentCapabilityManifest,
-  AgentEvent,
-  AgentState,
-  ProviderId,
-} from "./capabilities.ts";
+export {
+  contextManifestSchema,
+  indexHitSchema,
+  isoTimestampSchema,
+  sessionLifecycleSchema,
+  snapshotMetadataSchema,
+  workspaceRoleSchema,
+} from "./schemas.ts";

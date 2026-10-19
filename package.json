@@ -7,7 +7,7 @@
     "node": ">=26.7.0"
   },
   "scripts": {
-    "lint": "biome lint .",
+    "lint": "biome check --formatter-enabled=false .",
     "format": "biome format --write .",
     "format:check": "biome format .",
     "typecheck": "tsc --build && tsc -p tsconfig.test.json",

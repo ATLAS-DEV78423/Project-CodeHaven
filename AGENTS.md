@@ -111,6 +111,20 @@ editor core from here.
 - Source is ESM with `nodenext`; relative imports must carry the explicit `.ts` extension.
 - The editor fork in `vscode/` stays outside the workspace, outside Biome's scan, and outside every build.
 
+### Dependency and update policy
+
+- Every dependency is pinned to an exact version — no `^` or `~` ranges.
+- `pnpm-lock.yaml` is committed, and CI installs with `pnpm install --frozen-lockfile`.
+- A dependency bump lands in its own commit, runs the full check set (`pnpm lint`,
+  `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`,
+  `pnpm build`), and updates the provider/compatibility documentation when it changes a public
+  contract.
+- `packages/contracts` gains no new runtime dependency without an ADR; its only dependency is
+  `zod`.
+- Versioning: while unpublished, `packages/contracts` stays on `0.1.x`. A breaking change to a
+  wire shape bumps the `schemaVersion` of the affected envelope (currently `1`) and is recorded
+  in the roadmap plan before it ships.
+
 ### Architecture constraints (non-negotiable)
 
 - Repository source, prompts, transcripts, and provider credentials never reach the backend or logs.
@@ -129,3 +143,11 @@ editor core from here.
 ### Current checkpoint
 
 CP1 — CP1.1 (platform toolchain) and CP1.2 (versioned contracts) in progress.
+
+### Open CP1.1 items (need a human decision)
+
+- **CODEOWNERS** — the repository has no `CODEOWNERS` file. It needs the real GitHub org or team
+  handle, which is not recorded anywhere in this checkout. Do not invent one; ask, then add the
+  file.
+- **SECURITY.md contact** — the security-reporting address is not recorded anywhere in this
+  checkout. Do not invent one; ask, then write `SECURITY.md`.

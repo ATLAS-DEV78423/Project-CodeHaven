@@ -96,9 +96,9 @@ export function redactText(text: string): string {
   for (const pattern of GLOBAL_SECRET_VALUE_PATTERNS) {
     redacted = redacted.replace(pattern, REDACTED);
   }
-  return redacted
-    .replace(/(^|[^/\w])\/home\/[^/\s]+/g, "$1[home]")
-    .replace(/(^|[^/\w])\/Users\/[^/\s]+/g, "$1[home]");
+  // The mask is unanchored: a home directory can follow any character, including
+  // a path separator (`file:///home/<user>/...`). Over-masking is the safe side.
+  return redacted.replace(/\/home\/[^/\s]+/g, "[home]").replace(/\/Users\/[^/\s]+/g, "[home]");
 }
 
 /**
@@ -135,7 +135,15 @@ function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown {
     if (value instanceof Map) {
       const entries: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
       for (const [key, entry] of value) {
-        entries[String(key)] = redactValueInternal(entry, seen);
+        const name = String(key);
+        // A `toJSON` key would be invoked by JSON.stringify after redaction and
+        // could re-emit a payload the allow list already removed.
+        if (name === "toJSON") {
+          continue;
+        }
+        // A Map entry carries its own key names, so the allow list applies to
+        // them exactly as it applies to an object property.
+        entries[name] = isAllowedKey(name) ? redactValueInternal(entry, seen) : REDACTED;
       }
       return entries;
     }

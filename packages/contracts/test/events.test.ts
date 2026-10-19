@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ContractValidationError, parseContract } from "../src/errors.ts";
 import {
+  durableEventSchema,
   EVENT_PAYLOAD_MAX_BYTES,
   EVENT_PAYLOAD_MAX_KEYS,
-  durableEventSchema,
   eventCursorSchema,
   eventSchemaVersionSchema,
   eventTypeSchema,
@@ -76,6 +77,31 @@ test("durableEventSchema accepts a payload exactly at the byte cap", () => {
   const exact = { blob: "x".repeat(EVENT_PAYLOAD_MAX_BYTES - (size - EVENT_PAYLOAD_MAX_BYTES)) };
   assert.equal(Buffer.byteLength(JSON.stringify(exact), "utf8"), EVENT_PAYLOAD_MAX_BYTES);
   assert.equal(durableEventSchema.safeParse({ ...envelope, payload: exact }).success, true);
+});
+
+test("durableEventSchema rejects a cyclic payload with a typed error", () => {
+  const payload: Record<string, unknown> = { count: 1 };
+  payload.self = payload;
+
+  assert.throws(
+    () => parseContract(durableEventSchema, { ...envelope, payload }),
+    (error: unknown) => {
+      assert.ok(error instanceof ContractValidationError);
+      return true;
+    },
+  );
+});
+
+test("durableEventSchema rejects a BigInt payload with a typed error", () => {
+  const payload = { size: 1n };
+
+  assert.throws(
+    () => parseContract(durableEventSchema, { ...envelope, payload }),
+    (error: unknown) => {
+      assert.ok(error instanceof ContractValidationError);
+      return true;
+    },
+  );
 });
 
 test("durableEventSchema rejects payloads over the key cap", () => {

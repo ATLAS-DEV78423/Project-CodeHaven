@@ -11,6 +11,22 @@ export const EVENT_PAYLOAD_MAX_BYTES = 65_536;
 /** Maximum number of keys an event payload may carry. */
 export const EVENT_PAYLOAD_MAX_KEYS = 64;
 
+/**
+ * The serialized size of a payload in bytes, or Infinity when it cannot be
+ * serialized.
+ *
+ * A cyclic or BigInt payload makes `JSON.stringify` throw. Measuring through
+ * this helper keeps that failure inside the schema, so the payload is rejected
+ * with a typed error instead of a raw `TypeError` escaping `safeParse`.
+ */
+const payloadBytes = (payload: unknown): number => {
+  try {
+    return Buffer.byteLength(JSON.stringify(payload), "utf8");
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+};
+
 /** The only supported event schema version. A future version bumps this literal explicitly. */
 export const eventSchemaVersionSchema = z.literal(1);
 
@@ -37,7 +53,7 @@ export const durableEventSchema = z
     "payload has too many keys",
   )
   .refine(
-    (event) => Buffer.byteLength(JSON.stringify(event.payload), "utf8") <= EVENT_PAYLOAD_MAX_BYTES,
+    (event) => payloadBytes(event.payload) <= EVENT_PAYLOAD_MAX_BYTES,
     "payload is too large",
   );
 

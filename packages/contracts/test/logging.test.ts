@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { REDACTED, createLogger, redactText, redactValue } from "../src/logging.ts";
+import { createLogger, REDACTED, redactText, redactValue } from "../src/logging.ts";
 
 test("REDACTED is the redaction placeholder", () => {
   assert.equal(REDACTED, "[redacted]");
@@ -104,6 +104,19 @@ test("redactText masks a home directory after a non-path character", () => {
   const quoted = redactText('path="/Users/stanley/repo"');
   assert.equal(quoted.includes("/Users/stanley"), false);
   assert.equal(quoted.includes("[home]"), true);
+});
+
+test("redactText masks a home directory inside a file URL", () => {
+  const redacted = redactText("file:///home/stanley/projects/repo/src/index.ts");
+  assert.equal(redacted.includes("/home/stanley"), false);
+  assert.equal(redacted.includes("[home]"), true);
+  assert.equal(redacted.includes("file://[home]"), true);
+});
+
+test("redactText masks a home directory after an equals sign", () => {
+  const redacted = redactText("cwd=/home/stanley/repo");
+  assert.equal(redacted.includes("/home/stanley"), false);
+  assert.equal(redacted.includes("cwd=[home]"), true);
 });
 
 test("redactText removes every occurrence of a secret", () => {
@@ -213,6 +226,29 @@ test("redactValue does not let a __proto__ field mutate a prototype", () => {
   assert.equal(Object.hasOwn(redacted, "__proto__"), true);
   assert.equal(Object.getOwnPropertyDescriptor(redacted, "__proto__")?.value, "[redacted]");
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+
+test("redactValue applies the allow list to Map entry keys", () => {
+  const redacted = redactValue({
+    result: new Map<string, unknown>([
+      ["prompt", "secret prompt"],
+      ["count", 3],
+    ]),
+  }) as Record<string, unknown>;
+
+  const entries = redacted.result as Record<string, unknown>;
+  assert.equal(entries.prompt, "[redacted]");
+  assert.equal(entries.count, 3);
+});
+
+test("redactValue drops a toJSON Map entry", () => {
+  const redacted = redactValue({
+    result: new Map([["toJSON", () => ({ prompt: "secret prompt" })]]),
+  }) as Record<string, unknown>;
+
+  const entries = redacted.result as Record<string, unknown>;
+  assert.equal("toJSON" in entries, false);
+  assert.equal(JSON.stringify(redacted).includes("secret prompt"), false);
 });
 
 test("createLogger emits one JSON line with redacted fields", () => {

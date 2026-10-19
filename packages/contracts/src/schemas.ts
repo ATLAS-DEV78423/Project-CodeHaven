@@ -19,9 +19,28 @@ export const sessionLifecycleSchema = z.enum([
   "archived",
 ]);
 
+/**
+ * True when the timestamp is an instant `Date` can represent.
+ *
+ * The timestamp regex accepts the shape, not the calendar: `2026-13-45T99:99:99Z`
+ * is not a time at all, and `2026-02-30T10:00:00Z` silently rolls over to
+ * March. A rolled-over instant is caught by comparing the date part of the
+ * value with the date part of the instant it parses to.
+ */
+const isRealInstant = (value: string): boolean => {
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) {
+    return false;
+  }
+  // `parsed` is the instant `new Date(value)` carries, so the date part of the
+  // value must match the date part of that instant.
+  return new Date(parsed).toISOString().slice(0, 10) === value.slice(0, 10);
+};
+
 export const isoTimestampSchema = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/);
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/)
+  .refine(isRealInstant, "must be a real instant");
 
 export const indexHitSchema = z.strictObject({
   id: z.string().min(1).max(128),

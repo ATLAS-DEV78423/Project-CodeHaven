@@ -48,6 +48,48 @@ test("errorEnvelopeSchema rejects undeclared keys", () => {
   );
 });
 
+test("errorEnvelopeSchema accepts a small details object", () => {
+  const envelope = errorEnvelopeSchema.parse({
+    code: "conflict",
+    message: "version mismatch",
+    details: { expected: 1, actual: 2 },
+  });
+  assert.deepEqual(envelope.details, { expected: 1, actual: 2 });
+});
+
+test("errorEnvelopeSchema rejects details with too many keys", () => {
+  const details = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, 1]));
+  assert.equal(
+    errorEnvelopeSchema.safeParse({ code: "conflict", message: "x", details }).success,
+    false,
+  );
+});
+
+test("errorEnvelopeSchema rejects details over the byte cap", () => {
+  const details = { blob: "x".repeat(5000) };
+  assert.equal(
+    errorEnvelopeSchema.safeParse({ code: "conflict", message: "x", details }).success,
+    false,
+  );
+});
+
+test("errorEnvelopeSchema rejects details that cannot be serialized", () => {
+  const cyclic: Record<string, unknown> = { count: 1 };
+  cyclic.self = cyclic;
+  assert.equal(
+    errorEnvelopeSchema.safeParse({ code: "conflict", message: "x", details: cyclic }).success,
+    false,
+  );
+  assert.equal(
+    errorEnvelopeSchema.safeParse({
+      code: "conflict",
+      message: "x",
+      details: { size: 1n },
+    }).success,
+    false,
+  );
+});
+
 test("parseContract returns the parsed value", () => {
   assert.deepEqual(
     parseContract(errorEnvelopeSchema, { code: "conflict", message: "version mismatch" }),

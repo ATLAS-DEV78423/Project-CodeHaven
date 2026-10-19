@@ -126,3 +126,14 @@ test("isoTimestampSchema accepts UTC timestamps only", () => {
   assert.equal(isoTimestampSchema.safeParse("2026-10-19T10:00:00+02:00").success, false);
   assert.equal(isoTimestampSchema.safeParse("2026-10-19 10:00:00Z").success, false);
 });
+
+test("isoTimestampSchema rejects impossible instants", () => {
+  assert.equal(isoTimestampSchema.safeParse("2026-13-45T99:99:99Z").success, false);
+  assert.equal(isoTimestampSchema.safeParse("2026-02-30T10:00:00Z").success, false);
+  assert.equal(isoTimestampSchema.safeParse("2026-10-19T24:00:00Z").success, false);
+});
+
+test("isoTimestampSchema accepts a real instant", () => {
+  assert.equal(isoTimestampSchema.safeParse("2026-02-28T10:00:00Z").success, true);
+  assert.equal(isoTimestampSchema.safeParse("2024-02-29T00:00:00Z").success, true);
+});
