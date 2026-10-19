@@ -31,6 +31,7 @@ export class ContractValidationError extends Error {
 
   constructor(issues: ReadonlyArray<{ path: string; message: string }>) {
     super("contract validation failed");
+    this.name = "ContractValidationError";
     this.issues = issues;
   }
 }
