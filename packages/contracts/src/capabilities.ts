@@ -1,0 +1,55 @@
+import { z } from "zod";
+import { repoRelativePathSchema } from "./ids.ts";
+import { isoTimestampSchema } from "./schemas.ts";
+
+export const providerIdSchema = z.enum(["opencode", "codex", "claude-code", "generic"]);
+
+export const agentCapabilitiesSchema = z.strictObject({
+  structuredEvents: z.boolean(),
+  approvals: z.boolean(),
+  cancellation: z.boolean(),
+  resume: z.boolean(),
+  hooks: z.boolean(),
+  modelSelection: z.boolean(),
+  transcriptExport: z.boolean(),
+  localOnly: z.literal(true),
+});
+
+export const agentCapabilityManifestSchema = z.strictObject({
+  providerId: providerIdSchema,
+  providerVersion: z.string().min(1).max(64),
+  capabilities: agentCapabilitiesSchema,
+  detectedAt: isoTimestampSchema,
+});
+
+export const agentStateSchema = z.enum([
+  "queued",
+  "running",
+  "waiting-approval",
+  "blocked",
+  "completed",
+  "failed",
+]);
+
+export const agentEventSchema = z.strictObject({
+  type: z.enum([
+    "session_started",
+    "status_changed",
+    "progress_summary",
+    "approval_waiting",
+    "files_changed",
+    "session_finished",
+    "session_error",
+  ]),
+  agentState: agentStateSchema,
+  occurredAt: isoTimestampSchema,
+  // A short status line only; a provider's native transcript text never travels here.
+  detail: z.string().max(500).optional(),
+  changedPaths: z.array(repoRelativePathSchema).max(200).optional(),
+});
+
+export type ProviderId = z.infer<typeof providerIdSchema>;
+export type AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>;
+export type AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>;
+export type AgentState = z.infer<typeof agentStateSchema>;
+export type AgentEvent = z.infer<typeof agentEventSchema>;
