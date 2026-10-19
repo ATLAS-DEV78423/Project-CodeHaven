@@ -30,6 +30,46 @@ test("redactText removes a PEM private key block", () => {
   assert.equal(redacted.includes("[redacted]"), true);
 });
 
+test("redactText removes a whole PEM private key block", () => {
+  const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+  const block = ["-----BEGIN RSA PRIVATE KEY-----", body, "-----END RSA PRIVATE KEY-----"].join(
+    "\n",
+  );
+
+  const redacted = redactText(`key follows\n${block}\ntrailing text`);
+
+  assert.equal(redacted.includes(body), false);
+  assert.equal(redacted.includes("BEGIN RSA PRIVATE KEY"), false);
+  assert.equal(redacted.includes("END RSA PRIVATE KEY"), false);
+  assert.equal(redacted.includes("[redacted]"), true);
+});
+
+test("redactText removes a truncated PEM private key block", () => {
+  const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+  const truncated = `-----BEGIN RSA PRIVATE KEY-----\n${body}`;
+
+  const redacted = redactText(truncated);
+
+  assert.equal(redacted.includes(body), false);
+  assert.equal(redacted.includes("BEGIN RSA PRIVATE KEY"), false);
+  assert.equal(redacted.includes("[redacted]"), true);
+});
+
+test("redactText removes a GitHub fine-grained token", () => {
+  const token =
+    "github_pat_11ABCDEFG0_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  const redacted = redactText(`token ${token}`);
+  assert.equal(redacted.includes(token), false);
+  assert.equal(redacted.includes("[redacted]"), true);
+});
+
+test("redactText removes a Slack token", () => {
+  const token = "xoxb-123456789012-abcdefghijklmnopqrstuvwx";
+  const redacted = redactText(`token ${token}`);
+  assert.equal(redacted.includes(token), false);
+  assert.equal(redacted.includes("[redacted]"), true);
+});
+
 test("redactText removes a bearer token", () => {
   const redacted = redactText("Bearer abcdefghijklmnopqrstuvwxyz012345");
   assert.equal(redacted.includes("Bearer abcdefghijklmnopqrstuvwxyz012345"), false);
@@ -134,4 +174,57 @@ test("createLogger caps the event name at 64 characters", () => {
   assert.ok(line !== undefined);
   const parsed = JSON.parse(line) as Record<string, unknown>;
   assert.equal(String(parsed.event).length, 64);
+});
+
+test("createLogger keeps its own metadata when a field shadows it", () => {
+  const lines: string[] = [];
+  const logger = createLogger((line) => lines.push(line));
+
+  logger.info("bridge.handshake", {
+    event: "spoofed.event",
+    level: "trace",
+    ts: "not-a-timestamp",
+  });
+
+  const line = lines[0];
+  assert.ok(line !== undefined);
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  assert.equal(parsed.event, "bridge.handshake");
+  assert.equal(parsed.level, "info");
+  assert.match(String(parsed.ts), /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test("createLogger keeps the caller's event when a field shadows it", () => {
+  const lines: string[] = [];
+  const logger = createLogger((line) => lines.push(line));
+
+  logger.warn("e".repeat(100), { event: "x".repeat(100) });
+
+  const line = lines[0];
+  assert.ok(line !== undefined);
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  assert.equal(parsed.event, "e".repeat(64));
+  assert.equal(String(parsed.event).length, 64);
+});
+
+test("redactValue drops a toJSON key", () => {
+  const redacted = redactValue({ toJSON: () => ({ prompt: "secret prompt" }) }) as Record<
+    string,
+    unknown
+  >;
+  assert.equal("toJSON" in redacted, false);
+  assert.equal(JSON.stringify(redacted).includes("secret prompt"), false);
+});
+
+test("createLogger does not let a toJSON field leak its payload", () => {
+  const lines: string[] = [];
+  const logger = createLogger((line) => lines.push(line));
+
+  logger.info("bridge.handshake", { toJSON: () => ({ prompt: "secret prompt" }) });
+
+  const line = lines[0];
+  assert.ok(line !== undefined);
+  assert.equal(line.includes("secret prompt"), false);
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  assert.equal(parsed.event, "bridge.handshake");
 });

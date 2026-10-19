@@ -13,11 +13,19 @@
 /** The placeholder that replaces every redacted value. */
 export const REDACTED = "[redacted]";
 
+// Value-level redaction is best-effort: it catches known credential shapes, not
+// every secret. The key deny list below is the primary defense. AWS secret
+// access keys have no distinctive shape and are covered only by the deny list.
 const SECRET_VALUE_PATTERNS: RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{16,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
   /\bAKIA[0-9A-Z]{16}\b/,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  // A whole PEM block, then a block whose END line is missing. The complete
+  // block runs first so it is not half-redacted by the fallback.
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*$/,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,
 ];
 
@@ -88,6 +96,11 @@ export function redactValue(value: unknown): unknown {
   if (typeof value === "object" && value !== null) {
     const result: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      // A `toJSON` key would be invoked by JSON.stringify after redaction and
+      // could re-emit a payload the deny list already removed.
+      if (key === "toJSON") {
+        continue;
+      }
       result[key] = DENIED_KEYS.has(key.toLowerCase()) ? REDACTED : redactValue(entry);
     }
     return result;
@@ -107,17 +120,18 @@ export interface Logger {
  * Creates a logger that writes one redacted JSON line per call to `sink`.
  *
  * The line carries a timestamp, a level, a dotted event name, and the redacted
- * fields.
+ * fields. The logger's own `ts`, `level`, and `event` are written last, so a
+ * field cannot overwrite them.
  */
 export function createLogger(sink: (line: string) => void): Logger {
   const emit = (level: LogLevel, event: string, fields?: Record<string, unknown>): void => {
     const redacted = redactValue(fields ?? {}) as Record<string, unknown>;
     sink(
       JSON.stringify({
+        ...redacted,
         ts: new Date().toISOString(),
         level,
         event: event.slice(0, MAX_EVENT_LENGTH),
-        ...redacted,
       }),
     );
   };
