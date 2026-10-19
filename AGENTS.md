@@ -90,21 +90,26 @@ editor core from here.
 ### Current layout
 
 - `references and planning/` — architecture blueprint, backend blueprint, roadmap (source of truth)
+- `docs/superpowers/plans/` — implementation plans
 - `.opencode/` — Memorix integration files (plugin, skills) for this project
+- `packages/contracts/` — the wire-shape authority (zod schemas); source files land with CP1.2
+- `tests/integration/` — cross-package integration suite
 
-### Target layout (planned, not yet created — see the roadmap)
+### Target layout (see the roadmap)
 
 - `apps/*` — desktop extension, local agent bridge, API
 - `packages/*` — contracts, collaboration-domain, db, git-sync, index-core, agent-core, context-core
 - `tests/*` — integration and e2e suites
 - `tasks/` — PRDs
 
-### Planned toolchain
+### Toolchain
 
 - pnpm workspaces, Node 26, TypeScript 6 with project references.
-- Tests use the Node built-in test runner (`node --test`) — do not add a test framework dependency.
-- Lint and format use Biome; the editor fork keeps its own ESLint setup.
+- Stable commands: `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm build`.
+- Biome is the only linter and formatter — do not add ESLint or Prettier; the editor fork keeps its own ESLint setup.
+- `node --test` is the only test runner — do not add a test framework dependency.
 - Source is ESM with `nodenext`; relative imports must carry the explicit `.ts` extension.
+- The editor fork in `vscode/` stays outside the workspace, outside Biome's scan, and outside every build.
 
 ### Architecture constraints (non-negotiable)
 
@@ -119,3 +124,8 @@ editor core from here.
 - `references and planning/development-roadmap-and-checkpoints.md` — checkpoints and exit gates
 - `references and planning/implementation-plan.md` — phase task lists
 - `references and planning/architecture-blueprint.md` — module boundaries and locked decisions
+- `docs/superpowers/plans/2026-10-19-cp1-foundation-toolchain-contracts.md` — the active CP1 plan
+
+### Current checkpoint
+
+CP1 — CP1.1 (platform toolchain) and CP1.2 (versioned contracts) in progress.

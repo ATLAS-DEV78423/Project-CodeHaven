@@ -11,3 +11,10 @@ node_modules/
 .graphify/scope.json
 .graphify/cost.json
 .graphify/manifest.json
+
+# toolchain output
+node_modules/
+dist/
+*.tsbuildinfo
+.pnpm-store/
+.superpowers/
