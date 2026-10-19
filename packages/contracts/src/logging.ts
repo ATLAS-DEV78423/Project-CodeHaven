@@ -1,21 +1,25 @@
 /**
  * Redaction rules and the structured logger.
  *
- * Two independent rules keep private data out of a log line:
+ * Policy: logs carry identifiers, timings, counts, state transitions, and result
+ * codes only. A field is emitted only when its key is on the allow list; every
+ * other key's value is replaced wholesale, without inspecting the value, so a
+ * secret hidden under an innocent key cannot reach a log line.
  *
- * 1. A denied key is replaced wholesale, whatever its value.
- * 2. A secret-shaped value is replaced even when it hides under an innocent key.
- *
- * Repository source, prompts, transcripts, environment values, provider
- * credentials, and invite tokens must never reach a log line.
+ * Value-level pattern matching is a second line of defence for a secret that
+ * reaches an allowed key. Repository source, prompts, transcripts, environment
+ * values, provider credentials, and invite tokens must never reach a log line.
  */
 
 /** The placeholder that replaces every redacted value. */
 export const REDACTED = "[redacted]";
 
+/** The placeholder that replaces a value that references one of its ancestors. */
+const CIRCULAR = "[circular]";
+
 // Value-level redaction is best-effort: it catches known credential shapes, not
-// every secret. The key deny list below is the primary defense. AWS secret
-// access keys have no distinctive shape and are covered only by the deny list.
+// every secret. The key allow list is the primary defense. AWS secret access
+// keys have no distinctive shape and are covered only by the allow list.
 const SECRET_VALUE_PATTERNS: RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{16,}\b/,
@@ -26,43 +30,60 @@ const SECRET_VALUE_PATTERNS: RegExp[] = [
   // block runs first so it is not half-redacted by the fallback.
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*$/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,
 ];
 
-const DENIED_KEYS = new Set([
-  "prompt",
-  "source",
-  "sources",
-  "content",
-  "contents",
-  "snippet",
-  "transcript",
-  "diff",
-  "env",
-  "environment",
-  "secret",
-  "secrets",
-  "token",
-  "tokens",
-  "password",
-  "passwd",
-  "credential",
-  "credentials",
-  "apikey",
-  "api_key",
-  "authorization",
-  "cookie",
-  "privatekey",
-  "sshkey",
-  "passphrase",
-  "command",
-  "commandline",
+// Global copies, built once. `String.replace` resets `lastIndex` on a global
+// pattern, so these are safe to share across calls.
+const GLOBAL_SECRET_VALUE_PATTERNS: RegExp[] = SECRET_VALUE_PATTERNS.map(
+  (pattern) => new RegExp(pattern.source, `${pattern.flags}g`),
+);
+
+/** Keys whose value may reach a log line. */
+const ALLOWED_KEYS = new Set([
+  "id",
+  "count",
+  "code",
+  "result",
+  "status",
+  "state",
+  "type",
+  "phase",
+  "category",
+  "reason",
+  "sequence",
+  "size",
+  "bytes",
+  "attempt",
+  "version",
+  "ok",
+  "enabled",
+  "durationMs",
+  "duration",
+  "elapsedMs",
+  "startedAt",
+  "endedAt",
+  "occurredAt",
+  "errorCode",
+  "errorClass",
 ]);
+
+/** A key ending with one of these suffixes may reach a log line. */
+const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version"];
 
 /** Maximum length of an event name in a log line. */
 const MAX_EVENT_LENGTH = 64;
 
 type LogLevel = "debug" | "info" | "warn" | "error";
+
+/** True when the key is on the allow list, exactly or by suffix. */
+function isAllowedKey(key: string): boolean {
+  if (ALLOWED_KEYS.has(key)) {
+    return true;
+  }
+  return ALLOWED_KEY_SUFFIXES.some((suffix) => key.endsWith(suffix));
+}
 
 /**
  * Removes secret-shaped values and home directories from a string.
@@ -72,40 +93,68 @@ type LogLevel = "debug" | "info" | "warn" | "error";
  */
 export function redactText(text: string): string {
   let redacted = text;
-  for (const pattern of SECRET_VALUE_PATTERNS) {
-    redacted = redacted.replace(new RegExp(pattern.source, `${pattern.flags}g`), REDACTED);
+  for (const pattern of GLOBAL_SECRET_VALUE_PATTERNS) {
+    redacted = redacted.replace(pattern, REDACTED);
   }
   return redacted
-    .replace(/(^|\s)\/home\/[^/\s]+/g, "$1[home]")
-    .replace(/(^|\s)\/Users\/[^/\s]+/g, "$1[home]");
+    .replace(/(^|[^/\w])\/home\/[^/\s]+/g, "$1[home]")
+    .replace(/(^|[^/\w])\/Users\/[^/\s]+/g, "$1[home]");
 }
 
 /**
  * Recursively redacts a value.
  *
- * Strings lose their secrets, denied keys lose their whole value, and the
- * input is never mutated.
+ * A key on the allow list keeps its value, redacted by shape; every other key
+ * loses its whole value. The input is never mutated.
  */
 export function redactValue(value: unknown): unknown {
+  return redactValueInternal(value, new WeakSet<object>());
+}
+
+function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown {
   if (typeof value === "string") {
     return redactText(value);
   }
-  if (Array.isArray(value)) {
-    return value.map((entry) => redactValue(entry));
+  if (value === null || typeof value !== "object") {
+    return value;
   }
-  if (typeof value === "object" && value !== null) {
-    const result: Record<string, unknown> = {};
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (value instanceof Error) {
+    return { name: value.name, message: redactText(value.message) };
+  }
+  if (seen.has(value)) {
+    return CIRCULAR;
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((entry) => redactValueInternal(entry, seen));
+    }
+    if (value instanceof Map) {
+      const entries: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+      for (const [key, entry] of value) {
+        entries[String(key)] = redactValueInternal(entry, seen);
+      }
+      return entries;
+    }
+    if (value instanceof Set) {
+      return [...value].map((entry) => redactValueInternal(entry, seen));
+    }
+    const entries: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
       // A `toJSON` key would be invoked by JSON.stringify after redaction and
-      // could re-emit a payload the deny list already removed.
+      // could re-emit a payload the allow list already removed.
       if (key === "toJSON") {
         continue;
       }
-      result[key] = DENIED_KEYS.has(key.toLowerCase()) ? REDACTED : redactValue(entry);
+      entries[key] = isAllowedKey(key) ? redactValueInternal(entry, seen) : REDACTED;
     }
-    return result;
+    return entries;
+  } finally {
+    seen.delete(value);
   }
-  return value;
 }
 
 /** A structured logger that emits one JSON line per call. */
@@ -131,7 +180,7 @@ export function createLogger(sink: (line: string) => void): Logger {
         ...redacted,
         ts: new Date().toISOString(),
         level,
-        event: event.slice(0, MAX_EVENT_LENGTH),
+        event: redactText(event).slice(0, MAX_EVENT_LENGTH),
       }),
     );
   };

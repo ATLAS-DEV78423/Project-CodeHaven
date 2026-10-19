@@ -70,6 +70,14 @@ test("redactText removes a Slack token", () => {
   assert.equal(redacted.includes("[redacted]"), true);
 });
 
+test("redactText removes a JWT", () => {
+  const jwt =
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+  const redacted = redactText(`token ${jwt}`);
+  assert.equal(redacted.includes(jwt), false);
+  assert.equal(redacted.includes("[redacted]"), true);
+});
+
 test("redactText removes a bearer token", () => {
   const redacted = redactText("Bearer abcdefghijklmnopqrstuvwxyz012345");
   assert.equal(redacted.includes("Bearer abcdefghijklmnopqrstuvwxyz012345"), false);
@@ -88,6 +96,16 @@ test("redactText masks a macOS home directory", () => {
   assert.equal(redacted.includes("[home]"), true);
 });
 
+test("redactText masks a home directory after a non-path character", () => {
+  const assigned = redactText("cwd=/home/stanley/repo");
+  assert.equal(assigned.includes("/home/stanley"), false);
+  assert.equal(assigned.includes("[home]"), true);
+
+  const quoted = redactText('path="/Users/stanley/repo"');
+  assert.equal(quoted.includes("/Users/stanley"), false);
+  assert.equal(quoted.includes("[home]"), true);
+});
+
 test("redactText removes every occurrence of a secret", () => {
   const redacted = redactText(
     "sk-abcdefghijklmnopqrstuvwxyz012345 and sk-zyxwvutsrqponmlkjihgfedcba987654",
@@ -96,7 +114,7 @@ test("redactText removes every occurrence of a secret", () => {
   assert.equal(redacted.includes("sk-zyxwvutsrqponmlkjihgfedcba987654"), false);
 });
 
-test("redactValue replaces a denied key wholesale", () => {
+test("redactValue replaces a key that is not on the allow list wholesale", () => {
   const redacted = redactValue({ prompt: "write a function" }) as Record<string, unknown>;
   assert.equal(redacted.prompt, "[redacted]");
 });
@@ -109,16 +127,32 @@ test("redactValue redacts a secret-shaped value under an innocent key", () => {
   assert.equal(String(redacted.note).includes("sk-abcdefghijklmnopqrstuvwxyz012345"), false);
 });
 
-test("redactValue redacts nested objects recursively", () => {
-  const redacted = redactValue({ nested: { secret: "hunter2" } }) as {
-    nested: Record<string, unknown>;
-  };
-  assert.equal(redacted.nested.secret, "[redacted]");
+test("redactValue redacts a nested value under a key that is not on the allow list", () => {
+  const redacted = redactValue({ nested: { secret: "hunter2" } }) as Record<string, unknown>;
+  assert.equal(redacted.nested, "[redacted]");
 });
 
-test("redactValue keeps ordinary values", () => {
-  const redacted = redactValue({ keep: "ok" }) as Record<string, unknown>;
-  assert.equal(redacted.keep, "ok");
+test("redactValue redacts source-shaped keys", () => {
+  const redacted = redactValue({
+    stdout: "console output",
+    output: "build output",
+    text: "a source line",
+    patch: "--- a/src/index.ts",
+  }) as Record<string, unknown>;
+  for (const key of ["stdout", "output", "text", "patch"]) {
+    assert.equal(redacted[key], "[redacted]");
+  }
+});
+
+test("redactValue keeps allowed keys", () => {
+  const redacted = redactValue({
+    workspaceId: "w1",
+    count: 3,
+    providerVersion: "1.2.3",
+  }) as Record<string, unknown>;
+  assert.equal(redacted.workspaceId, "w1");
+  assert.equal(redacted.count, 3);
+  assert.equal(redacted.providerVersion, "1.2.3");
 });
 
 test("redactValue keeps result codes", () => {
@@ -131,6 +165,54 @@ test("redactValue does not mutate its input", () => {
   const snapshot = structuredClone(input);
   redactValue(input);
   assert.deepEqual(input, snapshot);
+});
+
+test("redactValue breaks a cycle", () => {
+  const node: Record<string, unknown> = { count: 1 };
+  node.result = node;
+
+  const redacted = redactValue(node) as Record<string, unknown>;
+
+  assert.equal(redacted.count, 1);
+  assert.equal(redacted.result, "[circular]");
+});
+
+test("redactValue breaks a cycle through an array", () => {
+  const items: unknown[] = [];
+  items.push(items);
+
+  const redacted = redactValue({ result: items }) as Record<string, unknown>;
+
+  assert.deepEqual(redacted.result, ["[circular]"]);
+});
+
+test("redactValue keeps an Error name and redacts its message", () => {
+  const error = new TypeError("failed with sk-abcdefghijklmnopqrstuvwxyz012345");
+
+  const redacted = redactValue({ result: error }) as Record<string, unknown>;
+  const result = redacted.result as { name: string; message: string };
+
+  assert.equal(result.name, "TypeError");
+  assert.equal(result.message, "failed with [redacted]");
+});
+
+test("redactValue turns a Date into an ISO string", () => {
+  const redacted = redactValue({ startedAt: new Date("2026-10-19T10:00:00.000Z") }) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(redacted.startedAt, "2026-10-19T10:00:00.000Z");
+});
+
+test("redactValue does not let a __proto__ field mutate a prototype", () => {
+  const input = JSON.parse('{"__proto__":{"polluted":true},"count":1}') as Record<string, unknown>;
+
+  const redacted = redactValue(input) as Record<string, unknown>;
+
+  assert.equal(Object.getPrototypeOf(redacted), null);
+  assert.equal(Object.hasOwn(redacted, "__proto__"), true);
+  assert.equal(Object.getOwnPropertyDescriptor(redacted, "__proto__")?.value, "[redacted]");
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
 });
 
 test("createLogger emits one JSON line with redacted fields", () => {
@@ -205,6 +287,19 @@ test("createLogger keeps the caller's event when a field shadows it", () => {
   const parsed = JSON.parse(line) as Record<string, unknown>;
   assert.equal(parsed.event, "e".repeat(64));
   assert.equal(String(parsed.event).length, 64);
+});
+
+test("createLogger redacts the event name", () => {
+  const lines: string[] = [];
+  const logger = createLogger((line) => lines.push(line));
+
+  logger.info("bridge.sk-abcdefghijklmnopqrstuvwxyz012345");
+
+  const line = lines[0];
+  assert.ok(line !== undefined);
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  assert.equal(parsed.event, "bridge.[redacted]");
+  assert.equal(line.includes("sk-abcdefghijklmnopqrstuvwxyz012345"), false);
 });
 
 test("redactValue drops a toJSON key", () => {
