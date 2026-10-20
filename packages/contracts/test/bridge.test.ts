@@ -189,6 +189,17 @@ test("a response is either ok or an error, never both", () => {
   assert.equal(result.success, false);
 });
 
+test("a response rejects an undeclared key", () => {
+  const result = bridgeResponseSchema.safeParse({
+    id: "r1",
+    status: "ok",
+    payload: {},
+    extra: true,
+  });
+
+  assert.equal(result.success, false);
+});
+
 test("a session file parses", () => {
   const session = bridgeSessionFileSchema.parse({
     socketPath: "/tmp/x/bridge.sock",

@@ -209,14 +209,34 @@ test("redactValue keeps a duration by suffix", () => {
   assert.equal(redacted.latencyMs, 12);
 });
 
+test("redactValue keeps a timestamp by its exact key", () => {
+  const redacted = redactValue({
+    detectedAt: "2026-10-20T10:00:00.000Z",
+    createdAt: "2026-10-20T10:00:00.000Z",
+  }) as Record<string, unknown>;
+  assert.equal(redacted.detectedAt, "2026-10-20T10:00:00.000Z");
+  assert.equal(redacted.createdAt, "2026-10-20T10:00:00.000Z");
+});
+
+test("redactValue redacts a key that only looks like a timestamp", () => {
+  const redacted = redactValue({
+    pathAt: "/home/stanley/repo",
+    textAt: "a source line",
+  }) as Record<string, unknown>;
+  assert.equal(redacted.pathAt, "[redacted]");
+  assert.equal(redacted.textAt, "[redacted]");
+});
+
 test("redactValue redacts a launch target", () => {
   const redacted = redactValue({
     executable: "/bin/echo",
     cwd: "/tmp/ws",
+    stdout: "build output",
     stderr: "boom",
   }) as Record<string, unknown>;
   assert.equal(redacted.executable, "[redacted]");
   assert.equal(redacted.cwd, "[redacted]");
+  assert.equal(redacted.stdout, "[redacted]");
   assert.equal(redacted.stderr, "[redacted]");
 });
 

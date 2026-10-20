@@ -68,6 +68,9 @@ const ALLOWED_KEYS = new Set([
   "startedAt",
   "endedAt",
   "occurredAt",
+  "detectedAt",
+  "createdAt",
+  "updatedAt",
   "errorCode",
   "errorClass",
 ]);
@@ -75,12 +78,13 @@ const ALLOWED_KEYS = new Set([
 /**
  * A key ending with one of these suffixes may reach a log line.
  *
- * The suffixes cover the result codes, durations, timestamps, and byte counts a
- * bridge reports. They never cover a path, a command line, or free text:
- * `executable`, `cwd`, `args`, `stdout`, and `stderr` end with none of them and
- * stay redacted.
+ * The suffixes cover the result codes, durations, and byte counts a bridge
+ * reports. A timestamp is allowed by its exact key only, never by a suffix:
+ * a broad `At` suffix would let a path or free text through under a key like
+ * `pathAt`. `executable`, `cwd`, `args`, `stdout`, and `stderr` end with none
+ * of these suffixes and stay redacted.
  */
-const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Code", "Ms", "At", "Bytes"];
+const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Code", "Ms", "Bytes"];
 
 /** Maximum length of an event name in a log line. */
 const MAX_EVENT_LENGTH = 64;
