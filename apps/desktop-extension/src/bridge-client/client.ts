@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import {
+  BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_PROTOCOL_VERSION,
   type BridgeApproval,
   type BridgeCommand,
@@ -222,6 +223,16 @@ export const connectBridge = async (options: {
         handleFrame(line);
       }
       index = buffered.indexOf("\n");
+    }
+    // A frame that never ends would grow the buffer without bound. The bridge
+    // caps its own frames at the same size, so the client refuses one that is
+    // longer instead of holding on to it.
+    if (Buffer.byteLength(buffered, "utf8") > BRIDGE_MAX_MESSAGE_BYTES) {
+      buffered = "";
+      failPending(
+        new BridgeError("internal", "the bridge sent a frame that is longer than the limit"),
+      );
+      socket.destroy();
     }
   });
   socket.on("close", () => {

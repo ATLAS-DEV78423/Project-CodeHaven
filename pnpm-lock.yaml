@@ -206,6 +206,12 @@ importers:
       '@codehaven/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@codehaven/desktop-extension':
+        specifier: workspace:*
+        version: link:../../apps/desktop-extension
+      '@codehaven/local-agent-bridge':
+        specifier: workspace:*
+        version: link:../../apps/local-agent-bridge
 
 packages:
 

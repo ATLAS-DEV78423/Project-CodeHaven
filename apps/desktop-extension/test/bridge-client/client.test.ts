@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { type BridgeWorkspace, createLogger } from "@codehaven/contracts";
+import {
+  BRIDGE_MAX_MESSAGE_BYTES,
+  type BridgeWorkspace,
+  createLogger,
+  workspaceIdSchema,
+} from "@codehaven/contracts";
 import { createBridgeServer } from "../../../../apps/local-agent-bridge/src/server.ts";
 import { writeSessionFile } from "../../../../apps/local-agent-bridge/src/session-file.ts";
 import { createWorkspaceRegistry } from "../../../../apps/local-agent-bridge/src/workspace.ts";
@@ -59,6 +65,83 @@ const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBrid
 const patchSessionFile = (file: string, patch: Record<string, unknown>): void => {
   const session = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
   writeFileSync(file, JSON.stringify({ ...session, ...patch }), { mode: 0o600 });
+};
+
+interface FakeBridge {
+  /** The session file the client reads. */
+  sessionFile: string;
+  /** Resolves when the client closed the connection. */
+  closed: () => Promise<void>;
+}
+
+/**
+ * Start a server that answers a handshake and hands every later frame to
+ * `respond`, so a test can answer with a payload of its own shape.
+ */
+const fakeBridge = async (
+  t: TestContext,
+  respond: (frame: { id: string; command: string }, socket: Socket) => void,
+): Promise<FakeBridge> => {
+  const directory = path.join(tempDir(t), "session");
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const socketPath = path.join(directory, "bridge.sock");
+  const workspaces: BridgeWorkspace[] = [
+    {
+      workspaceId: workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55"),
+      root: directory,
+    },
+  ];
+  let closed!: () => void;
+  const clientClosed = new Promise<void>((resolve) => {
+    closed = resolve;
+  });
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", closed);
+    // The client may drop the connection while the server is still writing.
+    socket.on("error", () => {});
+    socket.on("close", () => sockets.delete(socket));
+    socket.setEncoding("utf8");
+    let buffer = "";
+    socket.on("data", (chunk: string) => {
+      buffer += chunk;
+      let index = buffer.indexOf("\n");
+      while (index >= 0) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        const frame = JSON.parse(line) as { id: string; command: string };
+        if (frame.command === "handshake") {
+          socket.write(
+            `${JSON.stringify({
+              id: frame.id,
+              status: "ok",
+              payload: { protocolVersion: 1, bridgeVersion: "0.1.0", workspaces },
+            })}\n`,
+          );
+        } else {
+          respond(frame, socket);
+        }
+        index = buffer.indexOf("\n");
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  t.after(() => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    server.close();
+  });
+  const sessionFile = writeSessionFile(directory, {
+    socketPath,
+    token: TOKEN,
+    protocolVersion: 1,
+    bridgeVersion: "0.1.0",
+    pid: process.pid,
+    workspaces,
+  });
+  return { sessionFile, closed: () => clientClosed };
 };
 
 /** Assert that the failure is a bridge failure with the given code. */
@@ -148,7 +231,7 @@ test("launchProcess starts a process that stopProcess ends", async (t) => {
   assert.ok(stopped.exitCode !== null || stopped.signal !== null);
 });
 
-test("gitStatus reports the repository of a workspace", async (t) => {
+test("gitStatus reports the repository toplevel of a workspace inside it", async (t) => {
   const repository = path.join(tempDir(t), "repository");
   mkdirSync(repository);
   execFileSync("git", ["init", "--quiet"], { cwd: repository });
@@ -167,7 +250,11 @@ test("gitStatus reports the repository of a workspace", async (t) => {
     ],
     { cwd: repository },
   );
-  const bridge = await startBridge(t, [repository]);
+  // The workspace is a directory inside the repository, so the reported root
+  // can only be the repository toplevel and not an echo of the workspace.
+  const nested = path.join(repository, "packages", "nested");
+  mkdirSync(nested, { recursive: true });
+  const bridge = await startBridge(t, [nested]);
   const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
   t.after(() => client.close());
 
@@ -175,6 +262,41 @@ test("gitStatus reports the repository of a workspace", async (t) => {
 
   assert.equal(status.workspaceId, bridge.workspaces[0]?.workspaceId);
   assert.equal(status.repositoryRoot, realpathSync(repository));
+  assert.notEqual(status.repositoryRoot, realpathSync(nested));
+});
+
+test("the client refuses a frame that is longer than the limit", async (t) => {
+  const bridge = await fakeBridge(t, (_frame, socket) => {
+    // A frame that never ends: the client must stop buffering it.
+    socket.write("x".repeat(BRIDGE_MAX_MESSAGE_BYTES * 4));
+  });
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  await assert.rejects(client.listWorkspaces(), (error: unknown) => {
+    assert.ok(error instanceof BridgeError, `expected a BridgeError, got ${String(error)}`);
+    assert.equal(error.code, "internal");
+    assert.match(error.message, /longer than the limit/);
+    return true;
+  });
+  await bridge.closed();
+});
+
+test("the client refuses a payload that does not match the contract", async (t) => {
+  const bridge = await fakeBridge(t, (frame, socket) => {
+    socket.write(
+      `${JSON.stringify({ id: frame.id, status: "ok", payload: { unexpected: true } })}\n`,
+    );
+  });
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  await assert.rejects(client.listWorkspaces(), (error: unknown) => {
+    assert.ok(error instanceof BridgeError, `expected a BridgeError, got ${String(error)}`);
+    assert.equal(error.code, "internal");
+    assert.match(error.message, /does not match the contract/);
+    return true;
+  });
 });
 
 test("a call after close is refused", async (t) => {

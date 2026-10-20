@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": "./src/bridge-client/client.ts",
+    "./errors": "./src/bridge-client/errors.ts"
+  },
   "dependencies": {
     "@codehaven/contracts": "workspace:*"
   }
