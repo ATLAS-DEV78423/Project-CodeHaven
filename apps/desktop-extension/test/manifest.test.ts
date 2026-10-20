@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { COMMAND_IDS } from "../src/shell/commands.ts";
+
+/** The package directory the manifest belongs to. */
+const packageDirectory = path.resolve(import.meta.dirname, "..");
+
+/** The manifest, as the editor reads it: the raw text and the parsed shape. */
+const manifestText = readFileSync(path.join(packageDirectory, "package.json"), "utf8");
+
+const manifest = JSON.parse(manifestText) as {
+  main: string;
+  type?: string;
+  engines?: { vscode?: string };
+  contributes?: {
+    viewsContainers?: { activitybar?: Array<{ id: string }> };
+    views?: Record<string, Array<{ id: string }>>;
+    commands?: Array<{ command: string }>;
+    configuration?: { properties?: Record<string, { type?: string }> };
+  };
+};
+
+/** The contributed commands, in the order the manifest lists them. */
+const contributedCommands = (): string[] =>
+  (manifest.contributes?.commands ?? []).map((entry) => entry.command);
+
+test("the manifest points at the shipped bundle", () => {
+  assert.equal(manifest.main, "./dist/extension.cjs");
+});
+
+test("the manifest names the editor it runs on", () => {
+  assert.ok(manifest.engines?.vscode, "the manifest has no engines.vscode");
+});
+
+test("the entry point loads as CommonJS", () => {
+  // The editor loads a ".js" entry point of a "type": "module" package with
+  // import(), and the bundle's require("vscode") has no require in scope.
+  assert.ok(
+    manifest.main.endsWith(".cjs") || manifest.type !== "module",
+    "the entry point must load as CommonJS",
+  );
+});
+
+test("the manifest contributes exactly the shell's commands", () => {
+  assert.deepEqual(contributedCommands().slice().sort(), Object.values(COMMAND_IDS).slice().sort());
+});
+
+test("the manifest contributes the collaboration view", () => {
+  const containers = manifest.contributes?.viewsContainers?.activitybar ?? [];
+  assert.deepEqual(
+    containers.map((entry) => entry.id),
+    ["codehaven"],
+  );
+
+  const views = manifest.contributes?.views?.codehaven ?? [];
+  assert.deepEqual(
+    views.map((entry) => entry.id),
+    ["codehaven.collaboration"],
+  );
+});
+
+test("the manifest contributes the bridge session file setting", () => {
+  const property =
+    manifest.contributes?.configuration?.properties?.["codehaven.bridge.sessionFilePath"];
+  assert.ok(property !== undefined, "the manifest has no codehaven.bridge.sessionFilePath setting");
+  assert.equal(property.type, "string");
+});
+
+test("every codicon in the manifest is a plain identifier", () => {
+  const codicons = [...manifestText.matchAll(/\$\(([^)]*)\)/g)].map((match) => match[1] ?? "");
+
+  assert.ok(codicons.length > 0, "the manifest uses no codicon");
+  for (const codicon of codicons) {
+    // A codicon reference is "$(name)". A path would be read as a file
+    // relative to the extension, and the icon would not show at all.
+    assert.match(
+      codicon,
+      /^[A-Za-z0-9_-]+$/,
+      `the codicon "$${codicon}" is not a plain identifier`,
+    );
+  }
+});
