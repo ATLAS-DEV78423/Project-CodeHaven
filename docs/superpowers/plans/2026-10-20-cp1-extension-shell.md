@@ -49,7 +49,7 @@ The five failure classes most likely to hurt a user even when the happy path wor
 apps/desktop-extension/
   package.json                 # VS Code extension manifest + npm workspace manifest
   tsconfig.json                # app types: node + vscode; emits to dist/tsc (esbuild owns dist/)
-  esbuild.config.mjs           # bundle config: entry src/extension.ts, out dist/extension.js, vscode external
+  esbuild.config.mjs           # bundle config: entry src/extension.ts, out dist/extension.cjs, vscode external
   src/extension.ts             # the ONLY file that imports vscode; builds the host and activates the shell
   src/shell/host.ts            # the ShellHost interface the shell needs from the editor
   src/shell/model.ts           # pure: ShellState, deriveShellState, view items, status bar presentation
@@ -81,7 +81,7 @@ apps/desktop-extension/
 - Consumes: the existing `apps/desktop-extension/src/bridge-client/` client.
 - Produces:
   - `BRIDGE_SESSION_FILE_NAME = "session.json"` and `bridgeSessionDirectoryName(username: string): string` (returns `codehaven-bridge-<username>`) in `packages/contracts/src/bridge.ts`, re-exported from the barrel.
-  - The extension manifest: `main` → `./dist/extension.js`, `engines.vscode` → `^1.140.0`, `contributes` (activity bar container, a tree view, four commands, one configuration property), and the scripts `build` (esbuild) and `watch` (esbuild --watch).
+  - The extension manifest: `main` → `./dist/extension.cjs`, `engines.vscode` → `^1.140.0`, `contributes` (activity bar container, a tree view, four commands, one configuration property), and the scripts `build` (esbuild) and `watch` (esbuild --watch).
   - `apps/desktop-extension/esbuild.config.mjs` exporting the esbuild options object (typed with a `/** @type {import("esbuild").BuildOptions} */` annotation).
   - `dist/extension.cjs` — a CommonJS bundle with `vscode` external.
 
@@ -247,7 +247,7 @@ The module MUST NOT build when it is merely imported — the test imports it to 
 
 Run: `node --test apps/desktop-extension/test/bundle.test.ts && pnpm --filter @codehaven/desktop-extension build && pnpm typecheck && pnpm test && pnpm lint && pnpm format:check`
 
-Expected: everything exits 0; `apps/desktop-extension/dist/extension.js` exists.
+Expected: everything exits 0; `apps/desktop-extension/dist/extension.cjs` exists.
 
 - [ ] **Step 7: Commit**
 
