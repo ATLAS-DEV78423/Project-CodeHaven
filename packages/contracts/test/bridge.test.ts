@@ -5,9 +5,11 @@ import {
   BRIDGE_MAX_WORKSPACE_ROOT_LENGTH,
   BRIDGE_MAX_WORKSPACES,
   BRIDGE_PROTOCOL_VERSION,
+  BRIDGE_SESSION_FILE_NAME,
   bridgeCommandSchema,
   bridgeRequestSchema,
   bridgeResponseSchema,
+  bridgeSessionDirectoryName,
   bridgeSessionFileSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
@@ -312,6 +314,14 @@ test("a session file lists its workspaces", () => {
   });
 
   assert.equal(result.success, false);
+});
+
+test("the session file name is the shared convention", () => {
+  assert.equal(BRIDGE_SESSION_FILE_NAME, "session.json");
+});
+
+test("the session directory belongs to one user", () => {
+  assert.equal(bridgeSessionDirectoryName("ada"), "codehaven-bridge-ada");
 });
 
 test("a handshake result parses", () => {

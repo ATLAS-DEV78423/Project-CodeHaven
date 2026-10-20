@@ -1,13 +1,96 @@
 {
   "name": "@codehaven/desktop-extension",
+  "displayName": "Codehaven",
+  "description": "Collaborate with local coding agents in shared, Git-backed sessions.",
   "version": "0.1.0",
+  "publisher": "codehaven",
+  "license": "UNLICENSED",
   "private": true,
   "type": "module",
+  "engines": {
+    "vscode": "^1.140.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
   "exports": {
     ".": "./src/bridge-client/client.ts",
     "./errors": "./src/bridge-client/errors.ts"
   },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codehaven",
+          "title": "Codehaven",
+          "icon": "organization"
+        }
+      ]
+    },
+    "views": {
+      "codehaven": [
+        {
+          "id": "codehaven.collaboration",
+          "name": "Collaboration"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "codehaven.connectBridge",
+        "title": "Connect Local Bridge",
+        "icon": "$(vm-connect)"
+      },
+      {
+        "command": "codehaven.disconnectBridge",
+        "title": "Disconnect Local Bridge",
+        "icon": "$(vm-outline)"
+      },
+      {
+        "command": "codehaven.signIn",
+        "title": "Sign In",
+        "icon": "$(sign-in)"
+      },
+      {
+        "command": "codehaven.openMissionControl",
+        "title": "Open Mission Control",
+        "icon": "$(dashboard)"
+      }
+    ],
+    "configuration": {
+      "title": "Codehaven",
+      "properties": {
+        "codehaven.bridge.sessionFilePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the local bridge session file. Empty uses the default per-user session directory."
+        }
+      }
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "codehaven.connectBridge",
+          "when": "view == codehaven.collaboration",
+          "group": "navigation@1"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.config.mjs",
+    "watch": "node esbuild.config.mjs --watch",
+    "typecheck": "tsc --build"
+  },
   "dependencies": {
     "@codehaven/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.5",
+    "@types/vscode": "1.140.0",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3"
   }
 }

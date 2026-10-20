@@ -2,3 +2,7 @@ packages:
   - "packages/*"
   - "apps/*"
   - "tests/*"
+
+# esbuild ships a postinstall script that installs the platform binary.
+allowBuilds:
+  esbuild: true

@@ -5,7 +5,8 @@
     "composite": false,
     "declaration": false,
     "declarationMap": false,
-    "types": ["node"]
+    "types": ["node"],
+    "allowJs": true
   },
   "include": ["packages/*/test/**/*.ts", "apps/*/test/**/*.ts", "tests/**/*.ts"]
 }

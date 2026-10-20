@@ -153,6 +153,14 @@ export const bridgeSessionFileSchema = z.strictObject({
   workspaces: z.array(bridgeWorkspaceSchema).min(1).max(64),
 });
 
+/** The name of the session file the bridge writes and the extension reads. */
+export const BRIDGE_SESSION_FILE_NAME = "session.json";
+
+/** The per-user directory the session file lives in. */
+export function bridgeSessionDirectoryName(username: string): string {
+  return `codehaven-bridge-${username}`;
+}
+
 export type BridgeCommand = z.infer<typeof bridgeCommandSchema>;
 export type BridgeWorkspace = z.infer<typeof bridgeWorkspaceSchema>;
 export type BridgeApproval = z.infer<typeof bridgeApprovalSchema>;
