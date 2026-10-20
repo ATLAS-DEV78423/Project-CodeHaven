@@ -265,7 +265,27 @@ test("gitStatus reports the repository toplevel of a workspace inside it", async
   assert.notEqual(status.repositoryRoot, realpathSync(nested));
 });
 
-test("the client refuses a frame that is longer than the limit", async (t) => {
+test("the client refuses a complete frame that is longer than the limit", async (t) => {
+  const bridge = await fakeBridge(t, (_frame, socket) => {
+    // The frame is finished, so the client must measure the whole line before
+    // it handles it. The first write stops exactly at the limit, so the
+    // unterminated buffer cannot trip the cap before the newline arrives.
+    socket.write("x".repeat(BRIDGE_MAX_MESSAGE_BYTES));
+    socket.write("y\n");
+  });
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  await assert.rejects(client.listWorkspaces(), (error: unknown) => {
+    assert.ok(error instanceof BridgeError, `expected a BridgeError, got ${String(error)}`);
+    assert.equal(error.code, "internal");
+    assert.match(error.message, /longer than the limit/);
+    return true;
+  });
+  await bridge.closed();
+});
+
+test("the client refuses an unterminated frame that is longer than the limit", async (t) => {
   const bridge = await fakeBridge(t, (_frame, socket) => {
     // A frame that never ends: the client must stop buffering it.
     socket.write("x".repeat(BRIDGE_MAX_MESSAGE_BYTES * 4));

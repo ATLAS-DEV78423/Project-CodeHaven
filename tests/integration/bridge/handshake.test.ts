@@ -373,12 +373,16 @@ test("a launch inside the approved workspace succeeds and a launch outside it is
   });
   assert.ok(launched.pid > 0);
 
+  // The directory outside the workspace exists, so the refusal can only come
+  // from the containment rule and not from a missing directory.
+  const outside = path.join(base, "outside");
+  mkdirSync(outside);
   await assert.rejects(
     client.launchProcess({
       workspaceId,
       executable: process.execPath,
       args: ["-e", "setTimeout(() => {}, 60000)"],
-      cwd: path.join(base, "outside"),
+      cwd: outside,
       approval,
     }),
     isBridgeError("invalid_request"),

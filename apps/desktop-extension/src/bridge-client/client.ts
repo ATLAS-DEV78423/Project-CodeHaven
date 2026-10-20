@@ -212,6 +212,21 @@ export const connectBridge = async (options: {
     entry.resolve(response.payload ?? {});
   };
 
+  /**
+   * Refuse a frame that is longer than the limit.
+   *
+   * The bridge caps its own frames at the same size, so a frame this long is
+   * one the bridge must never send: it is refused whole, whether it arrived
+   * complete or is still growing.
+   */
+  const refuseOversized = (): void => {
+    buffered = "";
+    failPending(
+      new BridgeError("internal", "the bridge sent a frame that is longer than the limit"),
+    );
+    socket.destroy();
+  };
+
   socket.setEncoding("utf8");
   socket.on("data", (chunk: string) => {
     buffered += chunk;
@@ -220,19 +235,19 @@ export const connectBridge = async (options: {
       const line = buffered.slice(0, index);
       buffered = buffered.slice(index + 1);
       if (line.trim() !== "") {
+        // A finished frame is measured before it is handled, the same way the
+        // bridge measures a finished frame it receives.
+        if (Buffer.byteLength(line, "utf8") > BRIDGE_MAX_MESSAGE_BYTES) {
+          refuseOversized();
+          return;
+        }
         handleFrame(line);
       }
       index = buffered.indexOf("\n");
     }
-    // A frame that never ends would grow the buffer without bound. The bridge
-    // caps its own frames at the same size, so the client refuses one that is
-    // longer instead of holding on to it.
+    // A frame that never ends would grow the buffer without bound.
     if (Buffer.byteLength(buffered, "utf8") > BRIDGE_MAX_MESSAGE_BYTES) {
-      buffered = "";
-      failPending(
-        new BridgeError("internal", "the bridge sent a frame that is longer than the limit"),
-      );
-      socket.destroy();
+      refuseOversized();
     }
   });
   socket.on("close", () => {
