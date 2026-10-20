@@ -131,6 +131,12 @@ Rewrite `apps/desktop-extension/package.json` as BOTH the VS Code extension mani
   "categories": ["Other"],
   "main": "./dist/extension.cjs",
   "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "restrictedConfigurations": ["codehaven.bridge.sessionFilePath"]
+    }
+  },
   "exports": {
     ".": "./src/bridge-client/client.ts",
     "./errors": "./src/bridge-client/errors.ts"
@@ -304,7 +310,7 @@ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/shell/model.ts`.
 
 Pure module, no `vscode` import. Required content:
 
-- `deriveShellState` maps `workspaceFolders.length` to `empty` / `single` / `multi`; `workspaceLabel` is `"No folder open"` for empty, the single folder's base name for one, and `"<name> +N more"` for many; `workspaceDetail` is the folder path(s) joined with `, `.
+- `deriveShellState` maps `workspaceFolders.length` to `empty` / `single` / `multi`; `workspaceLabel` is `"No folder open. Open a folder to collaborate."` for empty, the single folder's base name for one, and `"<name> +N more"` for many; `workspaceDetail` is the folder path(s) joined with `, `.
 - `shellViewItems(state)` returns, in order:
   1. the workspace item — label `state.workspaceLabel`, description `state.workspaceDetail`, icon `folder` (or `folder-opened` for a single folder), `warning: false`;
   2. the trust item — label `"Workspace trust: Trusted"` (icon `unlock`) or `"Workspace trust: Untrusted — local actions are paused"` (icon `lock`, `warning: true` when untrusted), and its `commandId` is undefined;
@@ -509,7 +515,7 @@ Expected: FAIL — the manifest or the command ids do not match yet.
 - [ ] **Step 3: Implement the adapter and the entry point**
 
 - `src/shell/vscode-host.ts`: builds a `ShellHost` from the real `vscode` API:
-  - `workspaceFolders()` → `vscode.workspace.workspaceFolders?.map((folder) => folder.name) ?? []`;
+    - `workspaceFolders()` → `vscode.workspace.workspaceFolders?.map((folder) => folder.uri.fsPath) ?? []` — the PATHS, so the model's label is the folder's base name and its detail is where it is;
   - `isWorkspaceTrusted()` → `vscode.workspace.isTrusted`;
   - `onWorkspaceTrustGranted(listener)` → `vscode.workspace.onDidGrantWorkspaceTrust(listener)`;
   - `registerCommand(id, handler)` → `vscode.commands.registerCommand(id, handler)`;
@@ -588,4 +594,10 @@ git commit -m "feat(extension): add the VS Code adapter and extension entry poin
 
 1. **The bundle is `dist/extension.cjs`, not `dist/extension.js`.** The package is `"type": "module"` and the editor decides how to load an extension entry point by its file extension: a `.cjs` entry point is loaded with `require`, anything else with `import()`. A `.js` entry point under `"type": "module"` would therefore be loaded as ESM, and the bundle's `require("vscode")` would throw `ReferenceError: require is not defined in ES module scope` on activation. The alternative remedies (a nested `dist/package.json` with `{"type":"commonjs"}`, or an ESM bundle) either depend on Node's CommonJS named-export detection — which can fail SILENTLY, leaving an extension that never activates — or contradict the CommonJS constraint. Cost if wrong: the bundle file name changes and `main` follows it.
 2. **The activity-bar container icon is `$(organization)`, not `organization`.** A bare string is not a codicon reference: the editor's `ThemeIcon.fromString` only matches the `$(name)` form, so a bare value is treated as a FILE PATH relative to the extension and the container renders no icon. Cost if wrong: one manifest value.
+3. **The manifest declares `capabilities.untrustedWorkspaces.supported: true`.** Without it the editor DISABLES the extension in a Restricted Mode workspace (the extension host never loads it), so the shell's whole refusal path — the "Blocked — workspace is not trusted" row, the warning, the trust-grant reset — would be dead code in the product, and the collaboration view would be blank. `restrictedConfigurations` keeps an untrusted `.vscode/settings.json` from choosing the bridge session file. Cost if wrong: the extension would be disabled in untrusted workspaces instead of degrading.
+4. **The `idle` and empty states name their next action.** The plan's Exit Criterion says every state names a next action; the `idle` bridge detail ("The local bridge is not running.") and the empty-workspace label named only a state. They now name the action. Cost if wrong: two strings.
+5. **The command ids are imported, not re-typed.** `model.ts` and `model.test.ts` now import `COMMAND_IDS` from `commands.ts` instead of carrying literal copies, so a renamed command cannot leave a tree row pointing at a command that does not exist. Cost if wrong: none.
+6. **The host returns folder PATHS, and the model derives the label from them.** The plan contradicted itself (the model spec says the detail is the path; the adapter spec said the folder name). The adapter now returns `folder.uri.fsPath`; the model's base name is the label and the path is the detail, so the two are consistent. Cost if wrong: one adapter expression.
+7. **The `warning` flag is rendered.** A warning row's tree icon carries the warning theme color, so the state is not carried by the glyph alone. Cost if wrong: one argument.
+8. **The bridge row carries `codehaven.connectBridge` in the `idle` and `failed` states** — connecting is the next action there. Cost if wrong: one field per row.
 3. **The bundle test asserts the INTENT of "no `node_modules`", not the literal string.** esbuild writes a path comment per bundled file and pnpm's store path contains `node_modules`, so the literal assertion can never hold. The shipped test strips the comments and asserts that no `node_modules` appears in the emitted code and that every `require()` targets a builtin or `vscode` — a stronger check than the original wording.
