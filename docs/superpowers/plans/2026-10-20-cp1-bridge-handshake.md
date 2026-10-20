@@ -132,7 +132,7 @@ Exactly:
 - `export const bridgeCommandSchema = z.enum(["handshake", "workspace.list", "process.launch", "process.stop", "git.status"]);`
 - `export const bridgeWorkspaceSchema = z.strictObject({ workspaceId: workspaceIdSchema, root: z.string().min(1).max(4096) });`
 - `export const bridgeApprovalSchema = z.strictObject({ approvedAt: isoTimestampSchema, approvedBy: z.literal("user") });`
-- `export const handshakePayloadSchema = z.strictObject({ token: z.string().min(16).max(256), protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION), clientVersion: z.string().min(1).max(64) });`
+- `export const handshakePayloadSchema = z.strictObject({ token: z.string().min(16).max(256), protocolVersion: z.number().int().positive(), clientVersion: z.string().min(1).max(64) });`
 - `export const handshakeResultSchema = z.strictObject({ protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION), bridgeVersion: z.string().min(1).max(64), workspaces: z.array(bridgeWorkspaceSchema).max(64) });`
 - `export const workspaceListResultSchema = z.strictObject({ workspaces: z.array(bridgeWorkspaceSchema).max(64) });`
 - `export const processLaunchPayloadSchema = z.strictObject({ workspaceId: workspaceIdSchema, executable: z.string().min(1).max(4096), args: z.array(z.string().max(4096)).max(256), cwd: z.string().min(1).max(4096), approval: bridgeApprovalSchema });`
@@ -590,3 +590,10 @@ git commit -m "test(contracts): round-trip a fixture through the bridge and the 
 ## Implementation Amendments (recorded after execution)
 
 1. **The `*At` logging allow-list suffix was replaced with exact timestamp keys.** The Task 1 text specified an `At` suffix, but any key ending in `At` (`pathAt`, `textAt`) would then pass through unredacted, and neither the allow list nor the value-level secret patterns catch a path or free text under such a key. The shipped rule adds the exact keys `detectedAt`, `createdAt`, and `updatedAt`; `startedAt`, `endedAt`, and `occurredAt` were already exact keys. Cost if wrong: a future timestamp key must be added by name.
+
+---
+
+## Implementation Amendments (recorded after execution)
+
+1. **The handshake payload's `protocolVersion` accepts any positive integer; the server enforces the supported version.** Task 1 specified `z.literal(BRIDGE_PROTOCOL_VERSION)`, which makes a version-2 handshake unparseable and forces the server to detect a mismatch with a loose pre-parse outside the contract path. The contract now validates the SHAPE of a version (`z.number().int().positive()`) and the server owns the POLICY: after the token check it compares the version against `BRIDGE_PROTOCOL_VERSION` and answers `unsupported` on a mismatch. The two changes land together — changing only the contract would make the bridge accept version-2 handshakes. Cost if wrong: one contract field and one server comparison.
+2. **The bridge owns its session directory.** `main.ts` no longer infers the session directory from the socket path's parent: `--socket /tmp/bridge.sock` would have made the bridge chmod `/tmp` to `0700`. The bridge takes `--session-dir <path>` (default: a per-user directory under the OS temp dir) and requires the socket to live inside it. Cost if wrong: one CLI flag.
