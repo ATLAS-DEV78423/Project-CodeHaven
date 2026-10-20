@@ -100,6 +100,22 @@ const createFakeClient = () => {
   };
 };
 
+/**
+ * A promise the test settles by hand.
+ *
+ * A connect that settles only when the test says so is what makes a late
+ * transport reachable: the shell can go away while the connect is in flight.
+ */
+const defer = () => {
+  let settle: () => void = () => {};
+  const promise = new Promise<void>((resolve) => {
+    settle = () => {
+      resolve();
+    };
+  });
+  return { promise, resolve: settle };
+};
+
 /** A shell with a fake host and a fake connect. */
 const setup = (options: { folders?: string[]; trusted?: boolean } = {}) => {
   const fake = createFakeHost(options);
@@ -248,4 +264,56 @@ test("disposing removes the trust subscription", () => {
   const before = callsOf("setViewItems").length;
   grantTrust();
   assert.equal(callsOf("setViewItems").length, before);
+});
+
+test("granting trust unblocks a refused bridge", async () => {
+  const { run, grantTrust, lastViewItems, controller } = setup({ trusted: false });
+
+  await run(COMMAND_IDS.connectBridge);
+  assert.equal(
+    bridgeItem(lastViewItems()).label,
+    "Local bridge: Blocked — workspace is not trusted",
+  );
+
+  grantTrust();
+
+  // The view no longer says that a trusted workspace is blocked.
+  assert.equal(bridgeItem(lastViewItems()).label, "Local bridge: Not running");
+  const trust = lastViewItems().find((entry) => entry.id === "trust");
+  assert.equal(trust?.label, "Workspace trust: Trusted");
+
+  controller.dispose();
+});
+
+test("a transport that arrives after the dispose is closed", async () => {
+  const fake = createFakeHost();
+  const transport = createFakeClient();
+  const pending = defer();
+  const controller = activateShell(fake.host, {
+    sessionFilePath: SESSION_FILE_PATH,
+    connect: async () => {
+      await pending.promise;
+      return transport.client;
+    },
+  });
+
+  const connecting = fake.run(COMMAND_IDS.connectBridge);
+  controller.dispose();
+  pending.resolve();
+  await connecting;
+
+  assert.equal(transport.isClosed(), true);
+});
+
+test("a command that runs after the dispose does nothing", async () => {
+  const { run, connectCalls, callsOf, controller } = setup();
+
+  const before = callsOf("setViewItems").length;
+  controller.dispose();
+  await run(COMMAND_IDS.connectBridge);
+
+  assert.deepEqual(connectCalls, []);
+  assert.equal(callsOf("setViewItems").length, before);
+  assert.equal(callsOf("showWarning").length, 0);
+  assert.equal(callsOf("showInformation").length, 0);
 });

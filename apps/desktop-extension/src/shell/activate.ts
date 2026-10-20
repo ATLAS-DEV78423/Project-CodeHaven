@@ -58,20 +58,25 @@ export const activateShell = (
   let client: ShellClient | null = null;
   let disposed = false;
 
-  /** Close the transport, if one is open. */
-  const closeClient = (): void => {
-    if (client === null) {
+  /** Close one transport handle, whether the shell holds it or not. */
+  const closeHandle = (handle: ShellClient | null): void => {
+    if (handle === null) {
       return;
     }
-    const open = client;
-    client = null;
     try {
-      void Promise.resolve(open.close()).catch(() => {
+      void Promise.resolve(handle.close()).catch(() => {
         // A close that fails must not break the state machine.
       });
     } catch {
       // A close that throws must not break the state machine.
     }
+  };
+
+  /** Close the transport, if one is open. */
+  const closeClient = (): void => {
+    const open = client;
+    client = null;
+    closeHandle(open);
   };
 
   /** Derive the state and paint it. */
@@ -93,9 +98,17 @@ export const activateShell = (
     sessionFilePath: options.sessionFilePath,
     isTrusted: () => host.isWorkspaceTrusted(),
     connect: async (sessionFilePath) => {
+      const opened = (await options.connect(sessionFilePath)) ?? null;
+      if (disposed) {
+        // The shell went away while the connect was in flight. The handle
+        // arrives too late to be stored, so it is closed here: a transport
+        // the shell no longer wants must not stay open.
+        closeHandle(opened);
+        return;
+      }
       // ponytail: a connect abandoned by a disconnect may still open its
       // socket; the client is closed by the next attempt or by dispose().
-      client = (await options.connect(sessionFilePath)) ?? null;
+      client = opened;
     },
     onChange: (state) => {
       if (state.status !== "connected") {
@@ -110,6 +123,10 @@ export const activateShell = (
   repaint(manager.state);
 
   host.registerCommand(COMMAND_IDS.connectBridge, async () => {
+    if (disposed) {
+      // The shell is gone: a command must not open a transport nobody closes.
+      return;
+    }
     if (!host.isWorkspaceTrusted()) {
       host.showWarning(TRUST_WARNING);
     }
@@ -119,18 +136,36 @@ export const activateShell = (
   });
 
   host.registerCommand(COMMAND_IDS.disconnectBridge, () => {
+    if (disposed) {
+      return;
+    }
     manager.disconnect();
   });
 
   host.registerCommand(COMMAND_IDS.signIn, () => {
+    if (disposed) {
+      return;
+    }
     host.showInformation(SIGN_IN_MESSAGE);
   });
 
   host.registerCommand(COMMAND_IDS.openMissionControl, () => {
+    if (disposed) {
+      return;
+    }
     host.showInformation(MISSION_CONTROL_MESSAGE);
   });
 
   const removeTrustListener = host.onWorkspaceTrustGranted(() => {
+    if (manager.state.status === "refused") {
+      // The bridge was blocked because the workspace was not trusted. The
+      // trust is granted now, so the refusal is over: the bridge goes back
+      // to idle, and the view stops saying that a trusted workspace is
+      // blocked. The reset also closes a client stranded by the revoked
+      // trust.
+      manager.disconnect();
+      return;
+    }
     repaint(manager.state);
   });
 
