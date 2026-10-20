@@ -181,6 +181,11 @@ const main = async (): Promise<void> => {
   // The session file appears when it is written; a signal that arrives before
   // that leaves nothing to remove.
   let sessionFile: string | undefined;
+  // Only the bridge that bound the socket may remove it. A bridge that
+  // refused to start shares the path with the live bridge, and removing the
+  // socket there would take the live bridge away from its clients while it
+  // keeps running.
+  let boundSocket = false;
   const ignoreFailure = (error: unknown): void => {
     logger.error("bridge.shutdown.failed", {
       errorClass: error instanceof Error ? error.name : "unknown",
@@ -201,10 +206,15 @@ const main = async (): Promise<void> => {
         ignoreFailure(error);
       }
     }
-    try {
-      rmSync(socketPath, { force: true });
-    } catch (error) {
-      ignoreFailure(error);
+    // The socket belongs to the bridge that bound it. A bridge that never
+    // bound it must not remove the file, or the live bridge loses the socket
+    // its clients connect to.
+    if (boundSocket) {
+      try {
+        rmSync(socketPath, { force: true });
+      } catch (error) {
+        ignoreFailure(error);
+      }
     }
     process.exit(0);
   };
@@ -234,6 +244,7 @@ const main = async (): Promise<void> => {
   // The socket listens before the session file appears, so a client that reads
   // the file never finds a socket that is not there yet.
   await server.listen(socketPath);
+  boundSocket = true;
   sessionFile = writeSessionFile(sessionDirectory, {
     socketPath,
     token,

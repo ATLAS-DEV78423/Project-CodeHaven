@@ -200,6 +200,19 @@ const readAll = (stream: NodeJS.ReadableStream): Promise<string> =>
     stream.on("end", () => resolve(buffered));
   });
 
+/** Resolve with a child's standard error once it contains the given text. */
+const waitForStderr = (child: ChildProcess, text: string): Promise<string> =>
+  new Promise((resolve) => {
+    let buffered = "";
+    const stream = child.stderr as NodeJS.ReadableStream;
+    stream.on("data", (chunk: Buffer | string) => {
+      buffered += chunk.toString();
+      if (buffered.includes(text)) {
+        resolve(buffered);
+      }
+    });
+  });
+
 /** The exit code of a child process. */
 const exited = (child: ChildProcess): Promise<number | null> =>
   new Promise((resolve) => {
@@ -214,8 +227,14 @@ interface BridgeProcess {
 }
 
 /** Start the real bridge as a child process. */
-const startBridgeProcess = (t: TestContext, args: string[]): BridgeProcess => {
-  const child = spawn(process.execPath, [MAIN, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+const startBridgeProcess = (
+  t: TestContext,
+  args: string[],
+  nodeArgs: string[] = [],
+): BridgeProcess => {
+  const child = spawn(process.execPath, [...nodeArgs, MAIN, ...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   t.after(() => {
     child.kill("SIGKILL");
   });
@@ -225,6 +244,36 @@ const startBridgeProcess = (t: TestContext, args: string[]): BridgeProcess => {
     stdout: readLine(child.stdout as NodeJS.ReadableStream),
     stderr: readAll(child.stderr as NodeJS.ReadableStream),
   };
+};
+
+/**
+ * Write a preload that holds a bridge in the window where it refused to start.
+ *
+ * The bridge refuses to start by throwing, and the throw ends in
+ * `process.exit(1)`. The window in which a signal still reaches the bridge's
+ * own shutdown is a few microseconds wide, so a test needs the bridge to stay
+ * alive in it. The preload defers the first exit, which holds the bridge
+ * there until the test signals it.
+ */
+const writeDeferExitPreload = (t: TestContext): string => {
+  const file = path.join(tempDir(t), "defer-exit.cjs");
+  writeFileSync(
+    file,
+    [
+      "const realExit = process.exit.bind(process);",
+      "let deferred = false;",
+      "process.exit = (code) => {",
+      "  if (deferred) {",
+      "    realExit(code);",
+      "    return;",
+      "  }",
+      "  deferred = true;",
+      "  setTimeout(() => realExit(code), 3000);",
+      "};",
+      "",
+    ].join("\n"),
+  );
+  return file;
 };
 
 test("a valid handshake is answered with the approved workspaces", async (t) => {
@@ -680,6 +729,54 @@ test("a second bridge refuses to take over a live bridge's socket", async (t) =>
   assert.match(await second.stderr, /already listening/);
 
   // The first bridge is untouched and still serves a handshake.
+  const client = connectClient(socketPath);
+  client.send({
+    id: "r1",
+    command: "handshake",
+    payload: {
+      token: readSessionFile(path.join(sessionDirectory, "session.json")).token,
+      protocolVersion: 1,
+      clientVersion: CLIENT_VERSION,
+    },
+  });
+  const response = await client.next();
+
+  assert.equal(response.status, "ok");
+});
+
+test("a bridge that refused to start leaves the live bridge's socket alone", async (t) => {
+  const base = tempDir(t);
+  const sessionDirectory = path.join(base, "session");
+  const socketPath = path.join(sessionDirectory, "bridge.sock");
+  const workspace = path.join(base, "workspace");
+  mkdirSync(workspace);
+  const bridgeArguments = [
+    "--socket",
+    socketPath,
+    "--session-dir",
+    sessionDirectory,
+    "--workspace",
+    workspace,
+  ];
+
+  const live = startBridgeProcess(t, bridgeArguments);
+  await withTimeout(live.stdout, ANSWER_TIMEOUT_MS, "the bridge never printed its session file");
+
+  // The second bridge finds the live socket and refuses to start. It is held
+  // in that state, so the signal below reaches a bridge that never bound the
+  // socket: its shutdown must not take the live bridge's socket away.
+  const second = startBridgeProcess(t, bridgeArguments, ["--require", writeDeferExitPreload(t)]);
+  await withTimeout(
+    waitForStderr(second.child, "already listening"),
+    ANSWER_TIMEOUT_MS,
+    "the second bridge never refused to start",
+  );
+
+  second.child.kill("SIGTERM");
+  await withTimeout(second.code, ANSWER_TIMEOUT_MS, "the second bridge never exited");
+
+  // The live bridge keeps its socket and still answers its clients.
+  assert.equal(existsSync(socketPath), true);
   const client = connectClient(socketPath);
   client.send({
     id: "r1",
