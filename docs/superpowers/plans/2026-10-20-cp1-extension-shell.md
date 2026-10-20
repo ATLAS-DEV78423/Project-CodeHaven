@@ -411,13 +411,13 @@ git commit -m "feat(extension): add the local bridge state manager"
   - `src/shell/host.ts` exporting the `ShellHost` interface:
     - `workspaceFolders(): readonly string[]` — the names of the open folders;
     - `isWorkspaceTrusted(): boolean`;
-    - `onWorkspaceTrustGranted(listener: () => void): void`;
+    - `onWorkspaceTrustGranted(listener: () => void): () => void` — it returns a REMOVER, because `dispose()` must be able to unsubscribe;
     - `registerCommand(id: string, handler: () => void | Promise<void>): void`;
     - `setStatusBar(presentation: StatusBarPresentation): void`;
     - `setViewItems(items: readonly ShellViewItem[]): void`;
     - `showInformation(message: string): void`;
     - `showWarning(message: string): void`;
-  - `src/shell/activate.ts` exporting `activateShell(host: ShellHost, options: { sessionFilePath: string; connect: (sessionFilePath: string) => Promise<void> }): { dispose(): void }` and the command handlers it registers.
+  - `src/shell/activate.ts` exporting `activateShell(host: ShellHost, options: { sessionFilePath: string; connect: (sessionFilePath: string) => Promise<{ close(): void } | void> }): { dispose(): void }` and the command handlers it registers. (The `connect` option returns the transport handle so the wiring can close it; the MANAGER's own `connect` contract stays `Promise<void>`.)
   - The wiring OWNS the transport: the `connect` callback stores the client it opened, and the shell closes that client whenever the bridge state leaves `"connected"` (so a disconnect, a failure, or a trust refusal does not leave a socket open). The manager's contract stays `Promise<void>` — the transport handle lives in the wiring.
 
 - [ ] **Step 1: Write the failing test**
@@ -454,6 +454,8 @@ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/shell/activate.ts`.
     - `openMissionControl` → `host.showInformation("Mission Control is not available in this build yet. It arrives with the session checkpoint.")`.
   - It subscribes to `host.onWorkspaceTrustGranted(...)` and repaints on trust change.
   - It keeps the client opened by the `connect` callback and closes it when the bridge state is anything other than `"connected"`. The `disconnectBridge` command therefore closes the socket as well as resetting the state.
+  - If a transport arrives AFTER the shell was disposed (or after the shell stopped wanting it), the wiring closes it immediately instead of storing it — a handle nobody will ever close is a leaked socket.
+  - When workspace trust is GRANTED while the bridge state is `"refused"`, the wiring resets the manager to `idle` before repainting, so the view cannot show "Trusted" next to "Blocked — workspace is not trusted".
   - `dispose()` removes the trust subscription.
 
 - [ ] **Step 4: Run the test to verify it passes**
