@@ -1,0 +1,151 @@
+import { z } from "zod";
+import { errorEnvelopeSchema } from "./errors.ts";
+import { workspaceIdSchema } from "./ids.ts";
+import { isoTimestampSchema } from "./schemas.ts";
+
+/** The protocol version the bridge and the desktop extension agree on. */
+export const BRIDGE_PROTOCOL_VERSION = 1;
+
+/** The maximum length of one frame line on the wire. */
+export const BRIDGE_MAX_MESSAGE_BYTES = 65_536;
+
+export const bridgeCommandSchema = z.enum([
+  "handshake",
+  "workspace.list",
+  "process.launch",
+  "process.stop",
+  "git.status",
+]);
+
+export const bridgeWorkspaceSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  root: z.string().min(1).max(4096),
+});
+
+/** A launch is approved by a person, never by the bridge itself. */
+export const bridgeApprovalSchema = z.strictObject({
+  approvedAt: isoTimestampSchema,
+  approvedBy: z.literal("user"),
+});
+
+export const handshakePayloadSchema = z.strictObject({
+  token: z.string().min(16).max(256),
+  protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
+  clientVersion: z.string().min(1).max(64),
+});
+
+export const handshakeResultSchema = z.strictObject({
+  protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
+  bridgeVersion: z.string().min(1).max(64),
+  workspaces: z.array(bridgeWorkspaceSchema).max(64),
+});
+
+export const workspaceListResultSchema = z.strictObject({
+  workspaces: z.array(bridgeWorkspaceSchema).max(64),
+});
+
+export const processLaunchPayloadSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  executable: z.string().min(1).max(4096),
+  args: z.array(z.string().max(4096)).max(256),
+  cwd: z.string().min(1).max(4096),
+  approval: bridgeApprovalSchema,
+});
+
+export const processLaunchResultSchema = z.strictObject({
+  processId: z.string().min(1).max(64),
+  pid: z.number().int().positive(),
+  startedAt: isoTimestampSchema,
+});
+
+export const processStopPayloadSchema = z.strictObject({
+  processId: z.string().min(1).max(64),
+});
+
+export const processStopResultSchema = z.strictObject({
+  processId: z.string().min(1).max(64),
+  exitCode: z.number().int().nullable(),
+  signal: z.string().max(32).nullable(),
+});
+
+export const gitStatusPayloadSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+});
+
+export const gitStatusResultSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  repositoryRoot: z.string().min(1).max(4096),
+  branch: z.string().min(1).max(255).nullable(),
+  head: z
+    .string()
+    .regex(/^[0-9a-f]{40}$/)
+    .nullable(),
+});
+
+/** The identifier a request and its response share. */
+const requestIdSchema = z.string().min(1).max(64);
+
+export const bridgeRequestSchema = z.discriminatedUnion("command", [
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("handshake"),
+    payload: handshakePayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("workspace.list"),
+    payload: z.strictObject({}),
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("process.launch"),
+    payload: processLaunchPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("process.stop"),
+    payload: processStopPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.status"),
+    payload: gitStatusPayloadSchema,
+  }),
+]);
+
+export const bridgeResponseSchema = z
+  .strictObject({
+    id: requestIdSchema,
+    status: z.enum(["ok", "error"]),
+    payload: z.record(z.string(), z.unknown()).optional(),
+    error: errorEnvelopeSchema.optional(),
+  })
+  .refine(
+    (response) => (response.status === "ok") !== (response.error !== undefined),
+    "a response is either ok or an error",
+  );
+
+export const bridgeSessionFileSchema = z.strictObject({
+  socketPath: z.string().min(1).max(4096),
+  token: z.string().min(16).max(256),
+  protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
+  bridgeVersion: z.string().min(1).max(64),
+  pid: z.number().int().positive(),
+  workspaces: z.array(bridgeWorkspaceSchema).min(1).max(64),
+});
+
+export type BridgeCommand = z.infer<typeof bridgeCommandSchema>;
+export type BridgeWorkspace = z.infer<typeof bridgeWorkspaceSchema>;
+export type BridgeApproval = z.infer<typeof bridgeApprovalSchema>;
+export type HandshakePayload = z.infer<typeof handshakePayloadSchema>;
+export type HandshakeResult = z.infer<typeof handshakeResultSchema>;
+export type WorkspaceListResult = z.infer<typeof workspaceListResultSchema>;
+export type ProcessLaunchPayload = z.infer<typeof processLaunchPayloadSchema>;
+export type ProcessLaunchResult = z.infer<typeof processLaunchResultSchema>;
+export type ProcessStopPayload = z.infer<typeof processStopPayloadSchema>;
+export type ProcessStopResult = z.infer<typeof processStopResultSchema>;
+export type GitStatusPayload = z.infer<typeof gitStatusPayloadSchema>;
+export type GitStatusResult = z.infer<typeof gitStatusResultSchema>;
+export type BridgeRequest = z.infer<typeof bridgeRequestSchema>;
+export type BridgeResponse = z.infer<typeof bridgeResponseSchema>;
+export type BridgeSessionFile = z.infer<typeof bridgeSessionFileSchema>;

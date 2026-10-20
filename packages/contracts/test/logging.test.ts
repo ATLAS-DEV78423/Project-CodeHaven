@@ -199,6 +199,27 @@ test("redactValue keeps result codes", () => {
   assert.equal(redacted.code, "abc");
 });
 
+test("redactValue keeps a result code by suffix", () => {
+  const redacted = redactValue({ exitCode: 137 }) as Record<string, unknown>;
+  assert.equal(redacted.exitCode, 137);
+});
+
+test("redactValue keeps a duration by suffix", () => {
+  const redacted = redactValue({ latencyMs: 12 }) as Record<string, unknown>;
+  assert.equal(redacted.latencyMs, 12);
+});
+
+test("redactValue redacts a launch target", () => {
+  const redacted = redactValue({
+    executable: "/bin/echo",
+    cwd: "/tmp/ws",
+    stderr: "boom",
+  }) as Record<string, unknown>;
+  assert.equal(redacted.executable, "[redacted]");
+  assert.equal(redacted.cwd, "[redacted]");
+  assert.equal(redacted.stderr, "[redacted]");
+});
+
 test("redactValue does not mutate its input", () => {
   const input = { prompt: "write a function", nested: { secret: "hunter2" }, keep: "ok" };
   const snapshot = structuredClone(input);
