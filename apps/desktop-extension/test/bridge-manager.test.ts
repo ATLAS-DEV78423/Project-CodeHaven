@@ -26,6 +26,22 @@ const DETAILS = {
 };
 
 /**
+ * A promise the test settles by hand.
+ *
+ * A connect that settles only when the test says so is what makes the races
+ * reachable: the manager can be observed while the connect is still in flight.
+ */
+const defer = () => {
+  let settle: () => void = () => {};
+  const promise = new Promise<void>((resolve) => {
+    settle = () => {
+      resolve();
+    };
+  });
+  return { promise, resolve: settle };
+};
+
+/**
  * A manager with a fake connect.
  *
  * The fake records the session file paths it was called with, and the manager
@@ -95,6 +111,23 @@ test("a failed connection reports a fixed detail that carries no secret", async 
   );
 });
 
+test("a failed connect leaves the manager free to try again", async () => {
+  let failures = 1;
+  const { manager, connectCalls } = setup(async () => {
+    if (failures > 0) {
+      failures--;
+      throw new Error("the bridge is not there");
+    }
+  });
+
+  await manager.connectNow();
+  assert.equal(manager.state.status, "failed");
+
+  await manager.connectNow();
+  assert.equal(manager.state.status, "connected");
+  assert.deepEqual(connectCalls, [SESSION_FILE_PATH, SESSION_FILE_PATH]);
+});
+
 test("an untrusted workspace refuses to connect", async () => {
   const { manager, connectCalls, states, trust } = setup(async () => {});
   trust(false);
@@ -151,4 +184,90 @@ test("every change is reported exactly once", async () => {
     ["connecting", "connected", "idle"],
   );
   assert.deepEqual(states.at(-1), manager.state);
+});
+
+test("a disconnect during a pending connect wins over the completion", async () => {
+  const pending = defer();
+  const { manager, states } = setup(() => pending.promise);
+
+  const connecting = manager.connectNow();
+  manager.disconnect();
+  pending.resolve();
+  await connecting;
+
+  assert.equal(manager.state.status, "idle");
+  assert.deepEqual(
+    states.map((state) => state.status),
+    ["connecting", "idle"],
+  );
+});
+
+test("a second connect during a pending connect opens no second connection", async () => {
+  const pending = defer();
+  const { manager, connectCalls, states } = setup(() => pending.promise);
+
+  const first = manager.connectNow();
+  const second = manager.connectNow();
+
+  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
+  assert.deepEqual(
+    states.map((state) => state.status),
+    ["connecting"],
+  );
+
+  pending.resolve();
+  await Promise.all([first, second]);
+
+  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
+  assert.deepEqual(
+    states.map((state) => state.status),
+    ["connecting", "connected"],
+  );
+});
+
+test("trust revoked during a pending connect refuses the connection", async () => {
+  const pending = defer();
+  const { manager, states, trust } = setup(() => pending.promise);
+
+  const connecting = manager.connectNow();
+  trust(false);
+  pending.resolve();
+  await connecting;
+
+  assert.deepEqual(manager.state, { status: "refused", detail: DETAILS.refused });
+  assert.deepEqual(
+    states.map((state) => state.status),
+    ["connecting", "refused"],
+  );
+});
+
+test("a throwing onChange does not break the state machine", async () => {
+  const connectCalls: string[] = [];
+  const manager = createBridgeManager({
+    sessionFilePath: SESSION_FILE_PATH,
+    isTrusted: () => true,
+    connect: async (sessionFilePath) => {
+      connectCalls.push(sessionFilePath);
+    },
+    onChange: () => {
+      throw new Error("the consumer failed");
+    },
+  });
+
+  await manager.connectNow();
+
+  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
+  assert.deepEqual(manager.state, { status: "connected", detail: DETAILS.connected });
+});
+
+test("the state and the reported state are copies", async () => {
+  const { manager, states } = setup(async () => {});
+  await manager.connectNow();
+
+  const reported = states.at(-1);
+  assert.ok(reported !== undefined, "no state was reported");
+  reported.detail = "mutated";
+  manager.state.detail = "mutated too";
+
+  assert.deepEqual(manager.state, { status: "connected", detail: DETAILS.connected });
 });
