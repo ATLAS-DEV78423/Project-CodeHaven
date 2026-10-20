@@ -533,7 +533,7 @@ Expected: FAIL — the manifest or the command ids do not match yet.
     const sessionFilePath = configured || defaultSessionFilePath();
     const controller = activateShell(createVsCodeHost(), {
       sessionFilePath,
-      connect: async (path) => { await connectBridge({ sessionFilePath: path }); },
+      connect: (path) => connectBridge({ sessionFilePath: path }),
     });
     context.subscriptions.push({ dispose: () => controller.dispose() });
   }
