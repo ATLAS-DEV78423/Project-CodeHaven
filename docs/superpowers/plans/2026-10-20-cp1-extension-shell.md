@@ -286,10 +286,10 @@ git commit -m "feat(extension): add the extension manifest and bundle pipeline"
 
 `apps/desktop-extension/test/model.test.ts` — table-driven over the states:
 
-- No folder, trusted, bridge idle → `workspace` is `"empty"`, `workspaceLabel` is `"No folder open"`.
+- No folder, trusted, bridge idle → `workspace` is `"empty"`, `workspaceLabel` is `"No folder open. Open a folder to collaborate."`.
 - One folder → `workspace` is `"single"`, `workspaceLabel` is the folder's name.
 - Two folders → `workspace` is `"multi"`, `workspaceLabel` names both.
-- `shellViewItems` for the empty state contains an item whose label is `"No folder open"` and one whose label mentions the trust state.
+- `shellViewItems` for the empty state contains an item whose label is `"No folder open. Open a folder to collaborate."` and one whose label mentions the trust state.
 - `shellViewItems` for an untrusted state contains an item with `warning: true` and the label mentions "trust".
 - `shellViewItems` for a connected bridge contains an item whose label mentions "bridge" and says "Connected".
 - `shellViewItems` for a failed bridge contains an item with `warning: true` and the detail text.
@@ -382,7 +382,7 @@ Pure module, no `vscode` import:
   1. if `isTrusted()` is false → set `{ status: "refused", detail: "This workspace is not trusted, so the local bridge stays disconnected." }`, notify, and return WITHOUT calling `connect`;
   2. otherwise set `{ status: "connecting", detail: "Connecting to the local bridge." }`, notify;
   3. `await connect(sessionFilePath)`; on success set `{ status: "connected", detail: "The local bridge is connected." }`; on failure set `{ status: "failed", detail: "The local bridge could not be reached. Run the local bridge, then try again." }` — a FIXED message; never interpolate the error, its message, or a path.
-- `disconnect()` sets `{ status: "idle", detail: "The local bridge is not running." }` and notifies.
+- `disconnect()` sets `{ status: "idle", detail: "The local bridge is not running. Select the bridge row to connect." }` and notifies.
 - Every transition notifies `onChange` exactly once.
 
 - [ ] **Step 4: Run the test to verify it passes**
@@ -595,7 +595,7 @@ git commit -m "feat(extension): add the VS Code adapter and extension entry poin
 1. **The bundle is `dist/extension.cjs`, not `dist/extension.js`.** The package is `"type": "module"` and the editor decides how to load an extension entry point by its file extension: a `.cjs` entry point is loaded with `require`, anything else with `import()`. A `.js` entry point under `"type": "module"` would therefore be loaded as ESM, and the bundle's `require("vscode")` would throw `ReferenceError: require is not defined in ES module scope` on activation. The alternative remedies (a nested `dist/package.json` with `{"type":"commonjs"}`, or an ESM bundle) either depend on Node's CommonJS named-export detection — which can fail SILENTLY, leaving an extension that never activates — or contradict the CommonJS constraint. Cost if wrong: the bundle file name changes and `main` follows it.
 2. **The activity-bar container icon is `$(organization)`, not `organization`.** A bare string is not a codicon reference: the editor's `ThemeIcon.fromString` only matches the `$(name)` form, so a bare value is treated as a FILE PATH relative to the extension and the container renders no icon. Cost if wrong: one manifest value.
 3. **The manifest declares `capabilities.untrustedWorkspaces.supported: true`.** Without it the editor DISABLES the extension in a Restricted Mode workspace (the extension host never loads it), so the shell's whole refusal path — the "Blocked — workspace is not trusted" row, the warning, the trust-grant reset — would be dead code in the product, and the collaboration view would be blank. `restrictedConfigurations` keeps an untrusted `.vscode/settings.json` from choosing the bridge session file. Cost if wrong: the extension would be disabled in untrusted workspaces instead of degrading.
-4. **The `idle` and empty states name their next action.** The plan's Exit Criterion says every state names a next action; the `idle` bridge detail ("The local bridge is not running.") and the empty-workspace label named only a state. They now name the action. Cost if wrong: two strings.
+4. **The `idle` and empty states name their next action.** The plan's Exit Criterion says every state names a next action; the `idle` bridge detail ("The local bridge is not running. Select the bridge row to connect.") and the empty-workspace label named only a state. They now name the action. Cost if wrong: two strings.
 5. **The command ids are imported, not re-typed.** `model.ts` and `model.test.ts` now import `COMMAND_IDS` from `commands.ts` instead of carrying literal copies, so a renamed command cannot leave a tree row pointing at a command that does not exist. Cost if wrong: none.
 6. **The host returns folder PATHS, and the model derives the label from them.** The plan contradicted itself (the model spec says the detail is the path; the adapter spec said the folder name). The adapter now returns `folder.uri.fsPath`; the model's base name is the label and the path is the detail, so the two are consistent. Cost if wrong: one adapter expression.
 7. **The `warning` flag is rendered.** A warning row's tree icon carries the warning theme color, so the state is not carried by the glyph alone. Cost if wrong: one argument.
