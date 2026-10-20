@@ -136,19 +136,9 @@ const main = async (): Promise<void> => {
   });
   const server = createBridgeServer({ token, workspaces, logger });
 
-  // The socket listens before the session file appears, so a client that reads
-  // the file never finds a socket that is not there yet.
-  await server.listen(socketPath);
-  const sessionFile = writeSessionFile(sessionDirectory, {
-    socketPath,
-    token,
-    protocolVersion: BRIDGE_PROTOCOL_VERSION,
-    bridgeVersion: BRIDGE_VERSION,
-    pid: process.pid,
-    workspaces: workspaces.workspaces,
-  });
-  process.stdout.write(`${sessionFile}\n`);
-
+  // The session file appears when it is written; a signal that arrives before
+  // that leaves nothing to remove.
+  let sessionFile: string | undefined;
   const ignoreFailure = (error: unknown): void => {
     logger.error("bridge.shutdown.failed", {
       errorClass: error instanceof Error ? error.name : "unknown",
@@ -162,10 +152,12 @@ const main = async (): Promise<void> => {
     }
     // The session file carries a live token, so it goes even when the server
     // could not be closed cleanly.
-    try {
-      removeSessionFile(sessionFile);
-    } catch (error) {
-      ignoreFailure(error);
+    if (sessionFile !== undefined) {
+      try {
+        removeSessionFile(sessionFile);
+      } catch (error) {
+        ignoreFailure(error);
+      }
     }
     try {
       rmSync(socketPath, { force: true });
@@ -180,8 +172,25 @@ const main = async (): Promise<void> => {
       process.exit(0);
     });
   };
+  // The handlers are in place before the bridge serves and before it
+  // announces itself. A signal that arrives in the first moments of the
+  // bridge's life must still clean up, or a session file with a live token
+  // and a stale socket are left behind.
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
+
+  // The socket listens before the session file appears, so a client that reads
+  // the file never finds a socket that is not there yet.
+  await server.listen(socketPath);
+  sessionFile = writeSessionFile(sessionDirectory, {
+    socketPath,
+    token,
+    protocolVersion: BRIDGE_PROTOCOL_VERSION,
+    bridgeVersion: BRIDGE_VERSION,
+    pid: process.pid,
+    workspaces: workspaces.workspaces,
+  });
+  process.stdout.write(`${sessionFile}\n`);
 };
 
 try {

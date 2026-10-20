@@ -567,6 +567,41 @@ test("the bridge keeps its session file in a private session directory", async (
   assert.equal(existsSync(path.join(sessionDirectory, "bridge.sock")), false);
 });
 
+test("a signal that arrives right after the bridge announces itself still cleans up", async (t) => {
+  // The bridge used to register its signal handlers after it printed the
+  // session file, so a signal that arrived in that window killed the process
+  // with the default disposition and left a session file with a live token
+  // and a stale socket behind. The race is narrow, so it is run repeatedly.
+  for (let round = 0; round < 10; round += 1) {
+    const base = tempDir(t);
+    const sessionDirectory = path.join(base, "session");
+    const socketPath = path.join(sessionDirectory, "bridge.sock");
+    const workspace = path.join(base, "workspace");
+    mkdirSync(workspace);
+    const bridge = startBridgeProcess(t, [
+      "--socket",
+      socketPath,
+      "--session-dir",
+      sessionDirectory,
+      "--workspace",
+      workspace,
+    ]);
+
+    // The signal is sent in the same tick the announcement arrives in, which
+    // is the window in which the handlers used to be registered too late.
+    (bridge.child.stdout as NodeJS.ReadableStream).on("data", () => {
+      bridge.child.kill("SIGTERM");
+    });
+
+    assert.equal(
+      await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"),
+      0,
+      `round ${round}`,
+    );
+    assert.equal(existsSync(path.join(sessionDirectory, "session.json")), false, `round ${round}`);
+    assert.equal(existsSync(socketPath), false, `round ${round}`);
+  }
+});
 test("the bridge refuses a socket outside the session directory", async (t) => {
   const base = tempDir(t);
   const shared = path.join(base, "shared");
