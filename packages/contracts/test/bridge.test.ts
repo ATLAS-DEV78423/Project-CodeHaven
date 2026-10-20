@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_PROTOCOL_VERSION,
   bridgeCommandSchema,
   bridgeRequestSchema,
@@ -31,6 +32,10 @@ const LAUNCH_PAYLOAD = {
 
 test("the protocol version is 1", () => {
   assert.equal(BRIDGE_PROTOCOL_VERSION, 1);
+});
+
+test("the frame cap is 64 KiB", () => {
+  assert.equal(BRIDGE_MAX_MESSAGE_BYTES, 65_536);
 });
 
 test("a command is one of the known ones", () => {
@@ -164,10 +169,43 @@ test("a launch payload carries no environment", () => {
 test("a launch argument is capped in length", () => {
   const result = processLaunchPayloadSchema.safeParse({
     ...LAUNCH_PAYLOAD,
-    args: ["x".repeat(4097)],
+    args: ["x".repeat(1025)],
   });
 
   assert.equal(result.success, false);
+});
+
+test("a launch carries a bounded number of arguments", () => {
+  const result = processLaunchPayloadSchema.safeParse({
+    ...LAUNCH_PAYLOAD,
+    args: Array.from({ length: 33 }, () => "x"),
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("a legal launch payload fits a legal frame", () => {
+  const payload = {
+    ...LAUNCH_PAYLOAD,
+    args: Array.from({ length: 32 }, () => "x".repeat(1024)),
+  };
+
+  const frame = JSON.stringify({ id: "r1", command: "process.launch", payload });
+
+  assert.equal(Buffer.byteLength(frame, "utf8") <= BRIDGE_MAX_MESSAGE_BYTES, true);
+});
+
+test("a legal workspace list fits a legal frame", () => {
+  const payload = {
+    workspaces: Array.from({ length: 16 }, () => ({
+      workspaceId: UUID,
+      root: `/${"r".repeat(1023)}`,
+    })),
+  };
+
+  const frame = JSON.stringify({ id: "r1", command: "workspace.list", payload });
+
+  assert.equal(Buffer.byteLength(frame, "utf8") <= BRIDGE_MAX_MESSAGE_BYTES, true);
 });
 
 test("an ok response parses", () => {

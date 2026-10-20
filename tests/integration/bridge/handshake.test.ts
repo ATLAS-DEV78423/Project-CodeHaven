@@ -74,6 +74,8 @@ interface RunningBridge {
   stderr: () => string;
   /** Stop the bridge and wait for it to exit. */
   stop: () => Promise<void>;
+  /** Kill the bridge without letting it clean up, as a crash would. */
+  crash: () => Promise<void>;
 }
 
 /**
@@ -88,9 +90,8 @@ const startBridge = async (
   workspace: string,
 ): Promise<RunningBridge> => {
   const socketPath = path.join(sessionDir, "bridge.sock");
-  // The socket must be free for the bridge to bind: a socket a previous run
-  // left behind would make the bridge refuse to start.
-  rmSync(socketPath, { force: true });
+  // The socket is not removed here: a socket a previous run left behind is
+  // what a crashed bridge leaves, and the bridge has to take it over.
   const child = spawn(
     process.execPath,
     [BRIDGE_ENTRY, "--session-dir", sessionDir, "--socket", socketPath, "--workspace", workspace],
@@ -144,6 +145,15 @@ const startBridge = async (
     await exited;
     clearTimeout(killer);
   };
+  const crash = async (): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return;
+    }
+    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    // A killed bridge never cleans up: its socket file stays behind.
+    child.kill("SIGKILL");
+    await exited;
+  };
   t.after(() => stop());
 
   const file = await sessionFile;
@@ -153,6 +163,7 @@ const startBridge = async (
     stdout: () => stdout,
     stderr: () => stderr,
     stop,
+    crash,
   };
 };
 
@@ -456,4 +467,61 @@ test("restarting the bridge issues a new token and refuses the old one", async (
   );
   await assert.rejects(connectBridge({ sessionFilePath: patched }), isBridgeError("unauthorized"));
   await second.stop();
+});
+
+test("the bridge starts again after a crash and refuses the old token", async (t) => {
+  const base = tempDir(t);
+  const sessionDir = path.join(base, "session");
+  const root = workspaceRoot(base);
+  const first = await startBridge(t, sessionDir, root);
+  const firstToken = readSession(first.sessionFile).token;
+
+  // A crash leaves the socket file behind: the bridge is killed, so nothing
+  // cleans up after it.
+  await first.crash();
+  assert.equal(existsSync(first.socketPath), true);
+
+  // The new bridge takes the socket path over and starts again.
+  const second = await startBridge(t, sessionDir, root);
+  assert.notEqual(readSession(second.sessionFile).token, firstToken);
+
+  // The bridge refuses the token of the crashed run.
+  const patched = path.join(base, "crashed-token.json");
+  writeFileSync(
+    patched,
+    JSON.stringify({ ...readSession(second.sessionFile), token: firstToken }),
+    { mode: 0o600 },
+  );
+  await assert.rejects(connectBridge({ sessionFilePath: patched }), isBridgeError("unauthorized"));
+
+  // The new bridge serves a handshake.
+  const client = await connectBridge({ sessionFilePath: second.sessionFile });
+  t.after(() => client.close());
+  const workspaces = await client.listWorkspaces();
+  assert.equal(workspaces.length, 1);
+  await client.close();
+  await second.stop();
+});
+
+test("a secret-shaped argument never reaches the bridge's output", async (t) => {
+  const base = tempDir(t);
+  const root = workspaceRoot(base);
+  const bridge = await startBridge(t, path.join(base, "session"), root);
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+  const workspaceId = (await client.listWorkspaces())[0]?.workspaceId ?? "";
+  const secret = "sk-abcdefghijklmnopqrstuvwxyz012345";
+
+  await client.launchProcess({
+    workspaceId,
+    executable: process.execPath,
+    args: ["-e", "setTimeout(() => {}, 60000)", secret],
+    cwd: root,
+    approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+  });
+
+  assert.equal(bridge.stdout().includes(secret), false);
+  assert.equal(bridge.stderr().includes(secret), false);
+  await client.close();
+  await bridge.stop();
 });

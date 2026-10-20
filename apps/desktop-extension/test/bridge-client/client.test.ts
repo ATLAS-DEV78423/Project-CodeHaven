@@ -302,6 +302,33 @@ test("the client refuses an unterminated frame that is longer than the limit", a
   await bridge.closed();
 });
 
+test("the client refuses a request that is longer than the frame limit", async (t) => {
+  const root = workspaceRoot(t);
+  const bridge = await startBridge(t, [root]);
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  await assert.rejects(
+    client.launchProcess({
+      workspaceId: bridge.workspaces[0]?.workspaceId ?? "",
+      executable: process.execPath,
+      args: ["-e", "setTimeout(() => {}, 60000)", "x".repeat(BRIDGE_MAX_MESSAGE_BYTES)],
+      cwd: root,
+      approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof BridgeError, `expected a BridgeError, got ${String(error)}`);
+      assert.equal(error.code, "invalid_request");
+      assert.match(error.message, /frame limit/);
+      return true;
+    },
+  );
+
+  // The frame was never written, and the connection is still usable.
+  const workspaces = await client.listWorkspaces();
+  assert.equal(workspaces.length, 1);
+});
+
 test("the client refuses a payload that does not match the contract", async (t) => {
   const bridge = await fakeBridge(t, (frame, socket) => {
     socket.write(

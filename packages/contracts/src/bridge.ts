@@ -9,6 +9,16 @@ export const BRIDGE_PROTOCOL_VERSION = 1;
 /** The maximum length of one frame line on the wire. */
 export const BRIDGE_MAX_MESSAGE_BYTES = 65_536;
 
+/**
+ * The caps of the shapes below keep a legal payload inside a legal frame.
+ *
+ * A request or a result that fits the schema must also fit the frame the
+ * bridge and the client exchange, or a legal payload would be refused as an
+ * oversized frame. The workspace root, the argument list, and the workspace
+ * count are therefore capped so that the largest legal payload stays well
+ * below `BRIDGE_MAX_MESSAGE_BYTES`.
+ */
+
 export const bridgeCommandSchema = z.enum([
   "handshake",
   "workspace.list",
@@ -19,7 +29,7 @@ export const bridgeCommandSchema = z.enum([
 
 export const bridgeWorkspaceSchema = z.strictObject({
   workspaceId: workspaceIdSchema,
-  root: z.string().min(1).max(4096),
+  root: z.string().min(1).max(1024),
 });
 
 /** A launch is approved by a person, never by the bridge itself. */
@@ -40,17 +50,17 @@ export const handshakePayloadSchema = z.strictObject({
 export const handshakeResultSchema = z.strictObject({
   protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
   bridgeVersion: z.string().min(1).max(64),
-  workspaces: z.array(bridgeWorkspaceSchema).max(64),
+  workspaces: z.array(bridgeWorkspaceSchema).max(16),
 });
 
 export const workspaceListResultSchema = z.strictObject({
-  workspaces: z.array(bridgeWorkspaceSchema).max(64),
+  workspaces: z.array(bridgeWorkspaceSchema).max(16),
 });
 
 export const processLaunchPayloadSchema = z.strictObject({
   workspaceId: workspaceIdSchema,
   executable: z.string().min(1).max(4096),
-  args: z.array(z.string().max(4096)).max(256),
+  args: z.array(z.string().max(1024)).max(32),
   cwd: z.string().min(1).max(4096),
   approval: bridgeApprovalSchema,
 });

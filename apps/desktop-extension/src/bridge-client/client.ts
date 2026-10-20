@@ -261,6 +261,15 @@ export const connectBridge = async (options: {
       throw new BridgeError("internal", "the bridge client is closed");
     }
     const id = randomUUID();
+    const frame = `${JSON.stringify({ id, command, payload })}\n`;
+    // A frame the bridge would refuse as oversized is refused here instead:
+    // the frame is never written, and the connection stays open.
+    if (Buffer.byteLength(frame, "utf8") > BRIDGE_MAX_MESSAGE_BYTES) {
+      throw new BridgeError(
+        "invalid_request",
+        "the request is longer than the bridge's frame limit",
+      );
+    }
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
@@ -276,7 +285,7 @@ export const connectBridge = async (options: {
           reject(error);
         },
       });
-      socket.write(`${JSON.stringify({ id, command, payload })}\n`);
+      socket.write(frame);
     });
   };
 

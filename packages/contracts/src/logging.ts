@@ -73,18 +73,22 @@ const ALLOWED_KEYS = new Set([
   "updatedAt",
   "errorCode",
   "errorClass",
+  "exitCode",
 ]);
 
 /**
  * A key ending with one of these suffixes may reach a log line.
  *
- * The suffixes cover the result codes, durations, and byte counts a bridge
- * reports. A timestamp is allowed by its exact key only, never by a suffix:
- * a broad `At` suffix would let a path or free text through under a key like
- * `pathAt`. `executable`, `cwd`, `args`, `stdout`, and `stderr` end with none
- * of these suffixes and stay redacted.
+ * The suffixes cover the identifiers, the counts, the versions, the durations,
+ * and the byte counts a bridge reports. A result code is allowed by its exact
+ * key only, never by a suffix: a broad `Code` suffix would let a secret
+ * through under a key like `inviteCode` or `verificationCode`. A timestamp is
+ * allowed by its exact key only, never by a suffix: a broad `At` suffix would
+ * let a path or free text through under a key like `pathAt`. `executable`,
+ * `cwd`, `args`, `stdout`, and `stderr` end with none of these suffixes and
+ * stay redacted.
  */
-const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Code", "Ms", "Bytes"];
+const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Ms", "Bytes"];
 
 /** Maximum length of an event name in a log line. */
 const MAX_EVENT_LENGTH = 64;

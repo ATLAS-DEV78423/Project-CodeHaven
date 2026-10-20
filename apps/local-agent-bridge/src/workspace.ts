@@ -3,6 +3,9 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { type BridgeWorkspace, workspaceIdSchema } from "@codehaven/contracts";
 
+/** The protocol carries at most this many workspaces in one frame. */
+const MAX_WORKSPACES = 16;
+
 /** The approved workspaces, and the rule that keeps a cwd inside one of their roots. */
 export class WorkspaceRegistry {
   readonly workspaces: BridgeWorkspace[];
@@ -11,6 +14,10 @@ export class WorkspaceRegistry {
   constructor(roots: string[]) {
     if (roots.length === 0) {
       throw new Error("at least one workspace root is required");
+    }
+    if (roots.length > MAX_WORKSPACES) {
+      // A list of workspaces that does not fit one frame cannot be reported.
+      throw new Error("too many workspace roots");
     }
     const workspaces: BridgeWorkspace[] = [];
     const rootsById = new Map<string, string>();
@@ -40,14 +47,18 @@ export class WorkspaceRegistry {
 
   /**
    * The absolute cwd when it lies inside the workspace root, otherwise null.
-   * A cwd that leaves the root by `..` or by an unrelated absolute path is rejected.
+   *
+   * A relative cwd is resolved against the workspace root, not against the
+   * bridge's working directory, so a request that names a subdirectory of the
+   * workspace means that subdirectory. A cwd that leaves the root by `..` or
+   * by an unrelated absolute path is rejected.
    */
   resolveCwd(workspaceId: string, cwd: string): string | null {
     const root = this.#roots.get(workspaceId);
     if (root === undefined) {
       return null;
     }
-    const resolved = path.resolve(cwd);
+    const resolved = path.resolve(root, cwd);
     const relative = path.relative(root, resolved);
     if (relative.startsWith("..") || path.isAbsolute(relative)) {
       return null;

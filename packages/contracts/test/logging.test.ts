@@ -199,9 +199,20 @@ test("redactValue keeps result codes", () => {
   assert.equal(redacted.code, "abc");
 });
 
-test("redactValue keeps a result code by suffix", () => {
+test("redactValue keeps an exit code", () => {
   const redacted = redactValue({ exitCode: 137 }) as Record<string, unknown>;
   assert.equal(redacted.exitCode, 137);
+});
+
+test("redactValue redacts a secret that only looks like a result code", () => {
+  const redacted = redactValue({
+    inviteCode: "invite-1234",
+    verificationCode: "verify-1234",
+    oneTimeCode: "otp-1234",
+  }) as Record<string, unknown>;
+  for (const key of ["inviteCode", "verificationCode", "oneTimeCode"]) {
+    assert.equal(redacted[key], "[redacted]");
+  }
 });
 
 test("redactValue keeps a duration by suffix", () => {

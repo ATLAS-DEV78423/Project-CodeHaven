@@ -34,6 +34,18 @@ test("a registry needs at least one existing directory root", () => {
   assert.throws(() => createWorkspaceRegistry(["/definitely/not/here"]));
 });
 
+test("a registry refuses more workspaces than one frame can carry", (t) => {
+  const base = tempDir(t);
+  const roots = Array.from({ length: 17 }, (_value, index) => {
+    const root = path.join(base, `workspace-${index}`);
+    mkdirSync(root);
+    return root;
+  });
+
+  assert.throws(() => createWorkspaceRegistry(roots));
+  assert.equal(createWorkspaceRegistry(roots.slice(0, 16)).workspaces.length, 16);
+});
+
 test("a rejected root never echoes its path", (t) => {
   const base = tempDir(t);
   const file = path.join(base, "a-file");
@@ -70,6 +82,24 @@ test("resolveCwd accepts a path inside the root", (t) => {
     registry.resolveCwd(workspaceId, path.join(root, "sub")),
     path.join(path.resolve(root), "sub"),
   );
+});
+
+test("resolveCwd resolves a relative path against the root", (t) => {
+  const root = workspaceRoot(t);
+  const registry = createWorkspaceRegistry([root]);
+  const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
+
+  assert.equal(registry.resolveCwd(workspaceId, "sub"), path.join(path.resolve(root), "sub"));
+  assert.equal(registry.resolveCwd(workspaceId, "."), path.resolve(root));
+});
+
+test("resolveCwd refuses a relative path that leaves the root", (t) => {
+  const root = workspaceRoot(t);
+  const registry = createWorkspaceRegistry([root]);
+  const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
+
+  assert.equal(registry.resolveCwd(workspaceId, "../outside"), null);
+  assert.equal(registry.resolveCwd(workspaceId, "sub/../../outside"), null);
 });
 
 test("resolveCwd rejects a path that leaves the root", (t) => {

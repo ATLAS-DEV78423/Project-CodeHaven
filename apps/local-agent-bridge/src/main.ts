@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
 import { BRIDGE_VERSION, createBridgeServer } from "./server.ts";
-import { removeSessionFile, writeSessionFile } from "./session-file.ts";
+import { removeSessionFile, SESSION_FILE_NAME, writeSessionFile } from "./session-file.ts";
 import { createWorkspaceRegistry } from "./workspace.ts";
 
 interface Options {
@@ -28,6 +28,20 @@ const USAGE =
 /** The private per-user directory the bridge keeps its session file in. */
 const defaultSessionDir = (): string =>
   path.join(os.tmpdir(), `codehaven-bridge-${os.userInfo().username}`);
+
+/**
+ * A startup failure the bridge explains itself.
+ *
+ * Its message is written by the bridge and carries no path, so it can be
+ * printed. A system error carries a filesystem path in its message and is
+ * never printed.
+ */
+class StartupError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StartupError";
+  }
+}
 
 /**
  * The session directory must be a real directory that this user owns.
@@ -46,14 +60,14 @@ const assertSessionDirectory = (directory: string): void => {
     return;
   }
   if (stats.isSymbolicLink()) {
-    throw new Error("the session directory must not be a symbolic link");
+    throw new StartupError("the session directory must not be a symbolic link");
   }
   if (!stats.isDirectory()) {
-    throw new Error("the session directory must be a directory");
+    throw new StartupError("the session directory must be a directory");
   }
   const uid = process.getuid?.();
   if (uid !== undefined && statSync(directory).uid !== uid) {
-    throw new Error("the session directory must be owned by this user");
+    throw new StartupError("the session directory must be owned by this user");
   }
 };
 
@@ -111,7 +125,7 @@ const main = async (): Promise<void> => {
   // down by the bridge, so the socket may not live in one.
   const relative = path.relative(sessionDirectory, socketPath);
   if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new Error("the socket must be inside the session directory");
+    throw new StartupError("the socket must be inside the session directory");
   }
   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
   chmodSync(sessionDirectory, 0o700);
@@ -122,11 +136,11 @@ const main = async (): Promise<void> => {
   try {
     realSocketDirectory = realpathSync(path.dirname(socketPath));
   } catch {
-    throw new Error("the socket's directory does not exist");
+    throw new StartupError("the socket's directory does not exist");
   }
   const realRelative = path.relative(realSessionDirectory, realSocketDirectory);
   if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
-    throw new Error("the socket must be inside the session directory");
+    throw new StartupError("the socket must be inside the session directory");
   }
 
   const workspaces = createWorkspaceRegistry(options.workspaces);
@@ -179,6 +193,13 @@ const main = async (): Promise<void> => {
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
 
+  // A bridge that crashed leaves its socket file behind: Node unlinks a Unix
+  // socket on a clean close, but a killed process never gets to. The socket
+  // path lives inside the bridge's own private directory, so removing what a
+  // previous run left behind is safe, and the bridge can start again.
+  rmSync(socketPath, { force: true });
+  rmSync(path.join(sessionDirectory, SESSION_FILE_NAME), { force: true });
+
   // The socket listens before the session file appears, so a client that reads
   // the file never finds a socket that is not there yet.
   await server.listen(socketPath);
@@ -196,8 +217,18 @@ const main = async (): Promise<void> => {
 try {
   await main();
 } catch (error) {
+  // A system error carries a filesystem path in its message, so only the
+  // bridge's own message is printed and the log line carries the class alone.
+  const logger = createLogger((line) => {
+    process.stderr.write(`${line}\n`);
+  });
+  logger.error("bridge.startup.failed", {
+    errorClass: error instanceof Error ? error.name : "unknown",
+  });
   process.stderr.write(
-    `the bridge could not start: ${error instanceof Error ? error.message : "unknown error"}\n`,
+    error instanceof StartupError
+      ? `the bridge could not start: ${error.message}\n`
+      : "the bridge could not start\n",
   );
   process.exit(1);
 }

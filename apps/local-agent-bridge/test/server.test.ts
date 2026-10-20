@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -26,6 +27,7 @@ import {
 } from "@codehaven/contracts";
 import { ProcessRegistry } from "../src/process-registry.ts";
 import { createBridgeServer } from "../src/server.ts";
+import { readSessionFile } from "../src/session-file.ts";
 import { createWorkspaceRegistry } from "../src/workspace.ts";
 
 const TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -602,6 +604,81 @@ test("a signal that arrives right after the bridge announces itself still cleans
     assert.equal(existsSync(socketPath), false, `round ${round}`);
   }
 });
+
+test("the bridge starts again after a crash and refuses the old token", async (t) => {
+  const base = tempDir(t);
+  const sessionDirectory = path.join(base, "session");
+  const socketPath = path.join(sessionDirectory, "bridge.sock");
+  const workspace = path.join(base, "workspace");
+  mkdirSync(workspace);
+  const bridgeArguments = [
+    "--socket",
+    socketPath,
+    "--session-dir",
+    sessionDirectory,
+    "--workspace",
+    workspace,
+  ];
+
+  const first = startBridgeProcess(t, bridgeArguments);
+  const firstSession = await withTimeout(
+    first.stdout,
+    ANSWER_TIMEOUT_MS,
+    "the bridge never printed its session file",
+  );
+  const firstToken = readSessionFile(firstSession).token;
+
+  // A crash leaves the socket file behind: the process is killed, so nothing
+  // cleans up after it.
+  first.child.kill("SIGKILL");
+  await withTimeout(first.code, ANSWER_TIMEOUT_MS, "the bridge never died");
+  assert.equal(existsSync(socketPath), true);
+
+  // The new bridge takes the socket path over and starts again.
+  const second = startBridgeProcess(t, bridgeArguments);
+  const secondSession = await withTimeout(
+    second.stdout,
+    ANSWER_TIMEOUT_MS,
+    "the bridge never started again",
+  );
+  assert.notEqual(readSessionFile(secondSession).token, firstToken);
+
+  // The token of the crashed run is refused.
+  const client = connectClient(socketPath);
+  client.send({
+    id: "r1",
+    command: "handshake",
+    payload: { token: firstToken, protocolVersion: 1, clientVersion: CLIENT_VERSION },
+  });
+  const response = await client.next();
+
+  assert.equal(response.status, "error");
+  assert.equal(response.error?.code, "unauthorized");
+});
+
+test("a startup failure never prints a filesystem path", async (t) => {
+  const base = tempDir(t);
+  const blocker = path.join(base, "blocker");
+  writeFileSync(blocker, "not a directory");
+  const workspace = path.join(base, "workspace");
+  mkdirSync(workspace);
+
+  // The session directory cannot be created: its parent is a file.
+  const bridge = startBridgeProcess(t, [
+    "--socket",
+    path.join(blocker, "session", "bridge.sock"),
+    "--session-dir",
+    path.join(blocker, "session"),
+    "--workspace",
+    workspace,
+  ]);
+
+  assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 1);
+  const stderr = await bridge.stderr;
+  assert.equal(stderr.includes(base), false);
+  assert.match(stderr, /bridge\.startup\.failed/);
+});
+
 test("the bridge refuses a socket outside the session directory", async (t) => {
   const base = tempDir(t);
   const shared = path.join(base, "shared");
