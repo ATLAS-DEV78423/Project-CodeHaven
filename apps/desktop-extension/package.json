@@ -15,6 +15,14 @@
   ],
   "main": "./dist/extension.cjs",
   "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "restrictedConfigurations": [
+        "codehaven.bridge.sessionFilePath"
+      ]
+    }
+  },
   "exports": {
     ".": "./src/bridge-client/client.ts",
     "./errors": "./src/bridge-client/errors.ts"

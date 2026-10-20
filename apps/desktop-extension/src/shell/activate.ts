@@ -57,6 +57,9 @@ export const activateShell = (
   // The client the connect callback opened. The manager never sees it.
   let client: ShellClient | null = null;
   let disposed = false;
+  // Counts the connect attempts the wiring made. A completion that carries an
+  // older number is stale: a disconnect or a newer attempt has overtaken it.
+  let connectSeq = 0;
 
   /** Close one transport handle, whether the shell holds it or not. */
   const closeHandle = (handle: ShellClient | null): void => {
@@ -98,17 +101,26 @@ export const activateShell = (
     sessionFilePath: options.sessionFilePath,
     isTrusted: () => host.isWorkspaceTrusted(),
     connect: async (sessionFilePath) => {
+      // The attempt number is taken before the await, so a completion that
+      // arrives after a newer attempt started can be told apart from the
+      // live one.
+      const seq = ++connectSeq;
       const opened = (await options.connect(sessionFilePath)) ?? null;
-      if (disposed) {
-        // The shell went away while the connect was in flight. The handle
-        // arrives too late to be stored, so it is closed here: a transport
-        // the shell no longer wants must not stay open.
+      if (disposed || seq !== connectSeq) {
+        // The shell went away while the connect was in flight, or a newer
+        // attempt has overtaken this one. The handle arrives too late to be
+        // stored, so it is closed here: a transport the shell no longer
+        // wants must not stay open.
         closeHandle(opened);
         return;
       }
-      // ponytail: a connect abandoned by a disconnect may still open its
-      // socket; the client is closed by the next attempt or by dispose().
+      // The new handle takes the place of the old one, and the old one is
+      // closed: a transport the shell no longer holds must not stay open.
+      const previous = client;
       client = opened;
+      closeHandle(previous);
+      // ponytail: a connect that never settles holds its socket until it
+      // does; the bridge client's own timeout bounds the wait.
     },
     onChange: (state) => {
       if (state.status !== "connected") {

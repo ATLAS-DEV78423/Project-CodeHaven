@@ -29,7 +29,12 @@ const toTreeItem = (item: ShellViewItem): vscode.TreeItem => {
   const treeItem = new vscode.TreeItem(item.label);
   treeItem.description = item.description;
   treeItem.tooltip = item.tooltip;
-  treeItem.iconPath = new vscode.ThemeIcon(item.iconId);
+  // A warning row wears the warning color, so the state is not carried by
+  // the glyph alone.
+  treeItem.iconPath = new vscode.ThemeIcon(
+    item.iconId,
+    item.warning ? new vscode.ThemeColor("statusBarItem.warningForeground") : undefined,
+  );
   if (item.commandId !== undefined) {
     // A command carries a title, and the row's label is the title of the
     // action it names.
@@ -99,7 +104,10 @@ export const createVsCodeHost = (): VsCodeHost => {
   disposables.push(statusBar);
 
   return {
-    workspaceFolders: () => vscode.workspace.workspaceFolders?.map((folder) => folder.name) ?? [],
+    // The paths, so the model's label is the folder's base name and its
+    // detail is where the folder is.
+    workspaceFolders: () =>
+      vscode.workspace.workspaceFolders?.map((folder) => folder.uri.fsPath) ?? [],
     isWorkspaceTrusted: () => vscode.workspace.isTrusted,
     onWorkspaceTrustGranted: (listener) => {
       const disposable = vscode.workspace.onDidGrantWorkspaceTrust(listener);

@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { COMMAND_IDS } from "./commands.ts";
 
 /** What the local bridge is doing right now. */
 export type BridgeStatus = "idle" | "connecting" | "connected" | "failed" | "refused";
@@ -39,6 +40,26 @@ export interface StatusBarPresentation {
 const WARNING_COLOR = "statusBarItem.warningForeground";
 
 /**
+ * The action the bridge row names, per status.
+ *
+ * A bridge that is not running waits for the user, and the row says what
+ * they can do about it. The other statuses already name their own next
+ * action in the detail they carry.
+ */
+const BRIDGE_ACTION: Partial<Record<BridgeStatus, string>> = {
+  idle: "Select the bridge row to connect.",
+};
+
+/**
+ * The bridge detail with its action.
+ *
+ * The detail says what the bridge is doing; the action says what the user
+ * can do about it. A row that waits for the user says both.
+ */
+const describeBridge = (detail: string, action?: string): string =>
+  action === undefined ? detail : `${detail} ${action}`.trim();
+
+/**
  * Derive the shell state from the editor's state.
  *
  * The folders arrive as paths, so the label names the folder and the detail
@@ -56,7 +77,7 @@ export const deriveShellState = (input: {
   const firstName = folders.length > 0 ? path.basename(folders[0] ?? "") : "";
   const workspaceLabel =
     workspace === "empty"
-      ? "No folder open"
+      ? "No folder open. Open a folder to collaborate."
       : workspace === "single"
         ? firstName
         : `${firstName} +${folders.length - 1} more`;
@@ -66,7 +87,7 @@ export const deriveShellState = (input: {
     workspaceDetail: folders.join(", "),
     isTrusted: input.isTrusted,
     bridge: input.bridge,
-    bridgeDetail: input.bridgeDetail ?? "",
+    bridgeDetail: describeBridge(input.bridgeDetail ?? "", BRIDGE_ACTION[input.bridge]),
   };
 };
 
@@ -88,13 +109,13 @@ const BRIDGE_ITEM: Record<
     label: "Local bridge: Not running",
     iconId: "vm-outline",
     warning: false,
-    commandId: "codehaven.connectBridge",
+    commandId: COMMAND_IDS.connectBridge,
   },
   failed: {
     label: "Local bridge: Unavailable",
     iconId: "error",
     warning: true,
-    commandId: "codehaven.connectBridge",
+    commandId: COMMAND_IDS.connectBridge,
   },
   refused: {
     label: "Local bridge: Blocked — workspace is not trusted",
@@ -155,7 +176,7 @@ export const shellViewItems = (state: ShellState): ShellViewItem[] => {
       description: "Not signed in",
       tooltip: "Not signed in",
       iconId: "sign-in",
-      commandId: "codehaven.signIn",
+      commandId: COMMAND_IDS.signIn,
       warning: false,
     },
     {
@@ -164,7 +185,7 @@ export const shellViewItems = (state: ShellState): ShellViewItem[] => {
       description: "Session overview, lanes, and plan appear here",
       tooltip: "Session overview, lanes, and plan appear here",
       iconId: "dashboard",
-      commandId: "codehaven.openMissionControl",
+      commandId: COMMAND_IDS.openMissionControl,
       warning: false,
     },
   ];

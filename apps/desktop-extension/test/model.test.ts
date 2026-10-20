@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { COMMAND_IDS } from "../src/shell/commands.ts";
 import {
   type BridgeStatus,
   deriveShellState,
@@ -8,13 +9,8 @@ import {
   statusBarPresentation,
 } from "../src/shell/model.ts";
 
-/** The command ids the manifest contributes; a view item may only name one of them. */
-const COMMAND_IDS = [
-  "codehaven.connectBridge",
-  "codehaven.disconnectBridge",
-  "codehaven.signIn",
-  "codehaven.openMissionControl",
-];
+/** The command ids the shell contributes; a view item may only name one of them. */
+const CONTRIBUTED_COMMAND_IDS: readonly string[] = Object.values(COMMAND_IDS);
 
 const derive = (
   workspaceFolders: readonly string[],
@@ -48,7 +44,7 @@ const STATES = {
 
 test("deriveShellState maps the open folders to a workspace kind and a label", async (t) => {
   const cases = [
-    { folders: [], kind: "empty", label: "No folder open" },
+    { folders: [], kind: "empty", label: "No folder open. Open a folder to collaborate." },
     { folders: ["/home/ada/project"], kind: "single", label: "project" },
     { folders: ["/home/ada/alpha", "/home/ada/beta"], kind: "multi", label: "alpha +1 more" },
   ];
@@ -79,11 +75,34 @@ test("deriveShellState lists the open folders as the workspace detail", async (t
 test("the empty state names the missing folder and the trust state", () => {
   const labels = shellViewItems(STATES.empty).map((entry) => entry.label);
 
-  assert.ok(labels.includes("No folder open"), `no "No folder open" item in ${labels.join(", ")}`);
+  assert.ok(
+    labels.includes("No folder open. Open a folder to collaborate."),
+    `no "No folder open" item in ${labels.join(", ")}`,
+  );
   assert.ok(
     labels.some((label) => /trust/i.test(label)),
     `no trust item in ${labels.join(", ")}`,
   );
+});
+
+test("the empty workspace names the next action", () => {
+  assert.match(STATES.empty.workspaceLabel, /open a folder to collaborate/i);
+});
+
+test("the idle bridge detail names the next action", () => {
+  const state = derive(["/home/ada/project"], true, "idle", "The local bridge is not running.");
+
+  assert.equal(
+    state.bridgeDetail,
+    "The local bridge is not running. Select the bridge row to connect.",
+  );
+  assert.equal(item(state, "bridge").description, state.bridgeDetail);
+});
+
+test("a state that waits for nothing keeps its detail as it is", () => {
+  const state = derive(["/home/ada/project"], true, "connected", "The local bridge is connected.");
+
+  assert.equal(state.bridgeDetail, "The local bridge is connected.");
 });
 
 test("the untrusted state warns and names the trust state", () => {
@@ -120,14 +139,14 @@ test("the bridge row names the state of the bridge", async (t) => {
       label: "Local bridge: Not running",
       iconId: "vm-outline",
       warning: false,
-      commandId: "codehaven.connectBridge",
+      commandId: COMMAND_IDS.connectBridge,
     },
     {
       bridge: "failed",
       label: "Local bridge: Unavailable",
       iconId: "error",
       warning: true,
-      commandId: "codehaven.connectBridge",
+      commandId: COMMAND_IDS.connectBridge,
     },
     {
       bridge: "refused",
@@ -170,7 +189,7 @@ test("every view item names an icon and only a contributed command", async (t) =
         assert.ok(entry.iconId.length > 0, `the item "${entry.id}" has no icon`);
         if (entry.commandId !== undefined) {
           assert.ok(
-            COMMAND_IDS.includes(entry.commandId),
+            CONTRIBUTED_COMMAND_IDS.includes(entry.commandId),
             `the item "${entry.id}" names the unknown command "${entry.commandId}"`,
           );
         }
@@ -183,9 +202,9 @@ test("the sign-in and mission-control items carry their commands", () => {
   const signIn = item(STATES.empty, "signIn");
   const missionControl = item(STATES.empty, "missionControl");
 
-  assert.equal(signIn.commandId, "codehaven.signIn");
+  assert.equal(signIn.commandId, COMMAND_IDS.signIn);
   assert.equal(signIn.description, "Not signed in");
-  assert.equal(missionControl.commandId, "codehaven.openMissionControl");
+  assert.equal(missionControl.commandId, COMMAND_IDS.openMissionControl);
   assert.equal(missionControl.description, "Session overview, lanes, and plan appear here");
 });
 

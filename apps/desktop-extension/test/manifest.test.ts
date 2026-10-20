@@ -14,6 +14,12 @@ const manifest = JSON.parse(manifestText) as {
   main: string;
   type?: string;
   engines?: { vscode?: string };
+  capabilities?: {
+    untrustedWorkspaces?: {
+      supported?: boolean;
+      restrictedConfigurations?: string[];
+    };
+  };
   contributes?: {
     viewsContainers?: { activitybar?: Array<{ id: string }> };
     views?: Record<string, Array<{ id: string }>>;
@@ -66,6 +72,19 @@ test("the manifest contributes the bridge session file setting", () => {
     manifest.contributes?.configuration?.properties?.["codehaven.bridge.sessionFilePath"];
   assert.ok(property !== undefined, "the manifest has no codehaven.bridge.sessionFilePath setting");
   assert.equal(property.type, "string");
+});
+
+test("the manifest keeps the extension alive in an untrusted workspace", () => {
+  // Without the capability the editor DISABLES the extension in a Restricted
+  // Mode workspace: the extension host never loads it, so the whole refusal
+  // path — the blocked row, the warning, the trust-grant reset — would be
+  // dead code and the view would be blank.
+  const untrusted = manifest.capabilities?.untrustedWorkspaces;
+  assert.ok(untrusted !== undefined, "the manifest has no untrustedWorkspaces capability");
+  assert.equal(untrusted.supported, true);
+
+  // An untrusted workspace may not choose the bridge session file.
+  assert.deepEqual(untrusted.restrictedConfigurations, ["codehaven.bridge.sessionFilePath"]);
 });
 
 test("every codicon in the manifest is a plain identifier", () => {

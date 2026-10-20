@@ -305,6 +305,67 @@ test("a transport that arrives after the dispose is closed", async () => {
   assert.equal(transport.isClosed(), true);
 });
 
+test("an abandoned connect closes its transport and keeps the live one", async () => {
+  const fake = createFakeHost();
+  const opened: ReturnType<typeof createFakeClient>[] = [];
+  const gates: Array<() => void> = [];
+  const controller = activateShell(fake.host, {
+    sessionFilePath: SESSION_FILE_PATH,
+    connect: async () => {
+      const transport = createFakeClient();
+      opened.push(transport);
+      await new Promise<void>((resolve) => gates.push(resolve));
+      return transport.client;
+    },
+  });
+
+  // The first connect is in flight.
+  const first = fake.run(COMMAND_IDS.connectBridge);
+  // The user gives up on it and connects again.
+  await fake.run(COMMAND_IDS.disconnectBridge);
+  const second = fake.run(COMMAND_IDS.connectBridge);
+
+  assert.equal(opened.length, 2, "two transports were opened");
+
+  // Both attempts finish, the abandoned one first.
+  gates[0]?.();
+  gates[1]?.();
+  await Promise.all([first, second]);
+
+  // The abandoned attempt's transport is closed: it arrives too late to be
+  // the handle the shell holds.
+  assert.equal(opened[0]?.isClosed(), true, "the abandoned transport is still open");
+  // The live one is still open: it is the handle the shell holds.
+  assert.equal(opened[1]?.isClosed(), false, "the live transport was closed early");
+
+  await fake.run(COMMAND_IDS.disconnectBridge);
+  assert.equal(opened[1]?.isClosed(), true, "the live transport was not closed");
+
+  controller.dispose();
+});
+
+test("a connect that replaces another closes the one it replaces", async () => {
+  const fake = createFakeHost();
+  const opened: ReturnType<typeof createFakeClient>[] = [];
+  const controller = activateShell(fake.host, {
+    sessionFilePath: SESSION_FILE_PATH,
+    connect: async () => {
+      const transport = createFakeClient();
+      opened.push(transport);
+      return transport.client;
+    },
+  });
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.connectBridge);
+
+  assert.equal(opened.length, 2, "two transports were opened");
+  assert.equal(opened[0]?.isClosed(), true, "the replaced transport is still open");
+  assert.equal(opened[1]?.isClosed(), false, "the live transport was closed early");
+
+  controller.dispose();
+});
+
 test("a command that runs after the dispose does nothing", async () => {
   const { run, connectCalls, callsOf, controller } = setup();
 
