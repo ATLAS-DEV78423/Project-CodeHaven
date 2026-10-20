@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
+  chownSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -202,6 +203,27 @@ const exited = (child: ChildProcess): Promise<number | null> =>
   new Promise((resolve) => {
     child.once("exit", (code) => resolve(code));
   });
+
+interface BridgeProcess {
+  child: ChildProcess;
+  code: Promise<number | null>;
+  stdout: Promise<string>;
+  stderr: Promise<string>;
+}
+
+/** Start the real bridge as a child process. */
+const startBridgeProcess = (t: TestContext, args: string[]): BridgeProcess => {
+  const child = spawn(process.execPath, [MAIN, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => {
+    child.kill("SIGKILL");
+  });
+  return {
+    child,
+    code: exited(child),
+    stdout: readLine(child.stdout as NodeJS.ReadableStream),
+    stderr: readAll(child.stderr as NodeJS.ReadableStream),
+  };
+};
 
 test("a valid handshake is answered with the approved workspaces", async (t) => {
   const root = workspaceRoot(t);
@@ -520,26 +542,17 @@ test("the bridge keeps its session file in a private session directory", async (
   const base = tempDir(t);
   const sessionDirectory = path.join(base, "session");
   const root = workspaceRoot(t);
-  const child = spawn(
-    process.execPath,
-    [
-      MAIN,
-      "--socket",
-      path.join(sessionDirectory, "bridge.sock"),
-      "--session-dir",
-      sessionDirectory,
-      "--workspace",
-      root,
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-  t.after(() => {
-    child.kill("SIGKILL");
-  });
-  const code = exited(child);
+  const bridge = startBridgeProcess(t, [
+    "--socket",
+    path.join(sessionDirectory, "bridge.sock"),
+    "--session-dir",
+    sessionDirectory,
+    "--workspace",
+    root,
+  ]);
 
   const sessionFile = await withTimeout(
-    readLine(child.stdout as NodeJS.ReadableStream),
+    bridge.stdout,
     ANSWER_TIMEOUT_MS,
     "the bridge never printed its session file",
   );
@@ -548,8 +561,8 @@ test("the bridge keeps its session file in a private session directory", async (
   assert.equal(statSync(sessionDirectory).mode & 0o777, 0o700);
   assert.equal(statSync(sessionFile).mode & 0o777, 0o600);
 
-  child.kill("SIGTERM");
-  assert.equal(await withTimeout(code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 0);
+  bridge.child.kill("SIGTERM");
+  assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 0);
   assert.equal(existsSync(sessionFile), false);
   assert.equal(existsSync(path.join(sessionDirectory, "bridge.sock")), false);
 });
@@ -560,27 +573,130 @@ test("the bridge refuses a socket outside the session directory", async (t) => {
   mkdirSync(shared);
   chmodSync(shared, 0o755);
 
-  const child = spawn(
-    process.execPath,
-    [
-      MAIN,
-      "--socket",
-      path.join(shared, "bridge.sock"),
-      "--session-dir",
-      path.join(base, "session"),
-      "--workspace",
-      workspaceRoot(t),
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-  t.after(() => {
-    child.kill("SIGKILL");
-  });
-  const code = exited(child);
-  const stderr = readAll(child.stderr as NodeJS.ReadableStream);
+  const bridge = startBridgeProcess(t, [
+    "--socket",
+    path.join(shared, "bridge.sock"),
+    "--session-dir",
+    path.join(base, "session"),
+    "--workspace",
+    workspaceRoot(t),
+  ]);
 
-  assert.equal(await withTimeout(code, ANSWER_TIMEOUT_MS, "the bridge never refused to start"), 1);
-  assert.match(await stderr, /session directory/);
+  assert.equal(
+    await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never refused to start"),
+    1,
+  );
+  assert.match(await bridge.stderr, /session directory/);
   // The bridge never locks down a directory it does not own.
   assert.equal(statSync(shared).mode & 0o777, 0o755);
+});
+
+test("the bridge refuses a session directory that is a symbolic link", async (t) => {
+  const base = tempDir(t);
+  const target = path.join(base, "target");
+  mkdirSync(target);
+  chmodSync(target, 0o755);
+  const link = path.join(base, "session");
+  symlinkSync(target, link);
+
+  const bridge = startBridgeProcess(t, [
+    "--socket",
+    path.join(link, "bridge.sock"),
+    "--session-dir",
+    link,
+    "--workspace",
+    workspaceRoot(t),
+  ]);
+
+  assert.equal(
+    await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never refused to start"),
+    1,
+  );
+  assert.match(await bridge.stderr, /symbolic link/);
+  // The target of the link is never touched.
+  assert.equal(statSync(target).mode & 0o777, 0o755);
+  assert.equal(existsSync(path.join(target, "session.json")), false);
+});
+
+test("the bridge refuses a session directory owned by another user", async (t) => {
+  const uid = process.getuid?.();
+  if (uid === undefined) {
+    t.skip("the platform has no user id");
+    return;
+  }
+  if (uid !== 0) {
+    t.skip("only root can hand a directory to another user");
+    return;
+  }
+  const base = tempDir(t);
+  const foreign = path.join(base, "foreign");
+  mkdirSync(foreign);
+  chownSync(foreign, 65534, 65534);
+
+  const bridge = startBridgeProcess(t, [
+    "--socket",
+    path.join(foreign, "bridge.sock"),
+    "--session-dir",
+    foreign,
+    "--workspace",
+    workspaceRoot(t),
+  ]);
+
+  assert.equal(
+    await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never refused to start"),
+    1,
+  );
+  assert.match(await bridge.stderr, /owned by this user/);
+});
+
+test("the bridge refuses a socket inside a symlinked subdirectory", async (t) => {
+  const base = tempDir(t);
+  const sessionDirectory = path.join(base, "session");
+  mkdirSync(sessionDirectory);
+  const outside = path.join(base, "outside");
+  mkdirSync(outside);
+  symlinkSync(outside, path.join(sessionDirectory, "link"));
+
+  const bridge = startBridgeProcess(t, [
+    "--socket",
+    path.join(sessionDirectory, "link", "bridge.sock"),
+    "--session-dir",
+    sessionDirectory,
+    "--workspace",
+    workspaceRoot(t),
+  ]);
+
+  assert.equal(
+    await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never refused to start"),
+    1,
+  );
+  assert.match(await bridge.stderr, /session directory/);
+  // The socket never lands outside the private directory.
+  assert.equal(existsSync(path.join(outside, "bridge.sock")), false);
+});
+
+test("the bridge accepts a socket in a nested directory of the session directory", async (t) => {
+  const base = tempDir(t);
+  const sessionDirectory = path.join(base, "session");
+  mkdirSync(sessionDirectory);
+  const nested = path.join(sessionDirectory, "nested");
+  mkdirSync(nested);
+
+  const bridge = startBridgeProcess(t, [
+    "--socket",
+    path.join(nested, "bridge.sock"),
+    "--session-dir",
+    sessionDirectory,
+    "--workspace",
+    workspaceRoot(t),
+  ]);
+
+  const sessionFile = await withTimeout(
+    bridge.stdout,
+    ANSWER_TIMEOUT_MS,
+    "the bridge never printed its session file",
+  );
+
+  assert.equal(sessionFile, path.join(sessionDirectory, "session.json"));
+  assert.equal(existsSync(path.join(nested, "bridge.sock")), true);
 });

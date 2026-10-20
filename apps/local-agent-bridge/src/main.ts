@@ -1,5 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  type Stats,
+  statSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
@@ -20,6 +28,34 @@ const USAGE =
 /** The private per-user directory the bridge keeps its session file in. */
 const defaultSessionDir = (): string =>
   path.join(os.tmpdir(), `codehaven-bridge-${os.userInfo().username}`);
+
+/**
+ * The session directory must be a real directory that this user owns.
+ *
+ * The default lives in a world-writable temp dir, where a symlink of the same
+ * name would send the session file and the socket into a foreign directory.
+ * A directory owned by another user is not the bridge's to lock down either.
+ * Both are refused before the directory is created or changed.
+ */
+const assertSessionDirectory = (directory: string): void => {
+  let stats: Stats;
+  try {
+    stats = lstatSync(directory);
+  } catch {
+    // The directory does not exist yet: the bridge creates it and owns it.
+    return;
+  }
+  if (stats.isSymbolicLink()) {
+    throw new Error("the session directory must not be a symbolic link");
+  }
+  if (!stats.isDirectory()) {
+    throw new Error("the session directory must be a directory");
+  }
+  const uid = process.getuid?.();
+  if (uid !== undefined && statSync(directory).uid !== uid) {
+    throw new Error("the session directory must be owned by this user");
+  }
+};
 
 /**
  * Read the command line.
@@ -69,6 +105,7 @@ const main = async (): Promise<void> => {
 
   const sessionDirectory = path.resolve(options.sessionDir ?? defaultSessionDir());
   const socketPath = path.resolve(options.socket);
+  assertSessionDirectory(sessionDirectory);
   // The socket lives in the bridge's own private directory, next to the
   // session file that holds the token. A shared directory is never locked
   // down by the bridge, so the socket may not live in one.
@@ -78,6 +115,19 @@ const main = async (): Promise<void> => {
   }
   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
   chmodSync(sessionDirectory, 0o700);
+  // The real paths decide: a symlinked subdirectory would put the socket
+  // outside the private directory the bridge just locked down.
+  const realSessionDirectory = realpathSync(sessionDirectory);
+  let realSocketDirectory: string;
+  try {
+    realSocketDirectory = realpathSync(path.dirname(socketPath));
+  } catch {
+    throw new Error("the socket's directory does not exist");
+  }
+  const realRelative = path.relative(realSessionDirectory, realSocketDirectory);
+  if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
+    throw new Error("the socket must be inside the session directory");
+  }
 
   const workspaces = createWorkspaceRegistry(options.workspaces);
   const token = randomBytes(32).toString("hex");
