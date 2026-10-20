@@ -98,7 +98,12 @@ export const createBridgeManager = (options: {
       }
       return;
     } finally {
-      inFlight = false;
+      if (mine === attempt) {
+        // Only the attempt that owns the flag may release it: a stale attempt
+        // that settles after a disconnect must not release the flag of the
+        // attempt that replaced it.
+        inFlight = false;
+      }
     }
     if (mine !== attempt) {
       // A disconnect overtook this attempt while it was in flight, so its
@@ -115,10 +120,12 @@ export const createBridgeManager = (options: {
 
   /** Drop the connection and go back to idle. */
   const disconnect = (): void => {
-    // A pending connect may no longer land. It stays in flight until it
-    // settles: the manager cannot close a transport it never opened, so it
-    // does not open a second one either.
+    // A pending connect may no longer land: the counter invalidates it, so
+    // its resolution cannot overwrite a later state. The in-flight flag is
+    // released as well, so a fresh connect can start right away — an explicit
+    // disconnect is the user's intent to connect again.
     attempt++;
+    inFlight = false;
     setState({ status: "idle", detail: DETAILS.idle });
   };
 

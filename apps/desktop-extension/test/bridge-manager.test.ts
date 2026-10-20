@@ -202,6 +202,36 @@ test("a disconnect during a pending connect wins over the completion", async () 
   );
 });
 
+test("a new connect can start right after a disconnect", async () => {
+  const stale = defer();
+  const fresh = defer();
+  let calls = 0;
+  const { manager, connectCalls, states } = setup(() => {
+    calls++;
+    return calls === 1 ? stale.promise : fresh.promise;
+  });
+
+  const abandoned = manager.connectNow();
+  manager.disconnect();
+  const started = manager.connectNow();
+
+  assert.deepEqual(connectCalls, [SESSION_FILE_PATH, SESSION_FILE_PATH]);
+
+  // The abandoned attempt resolves first, and lands on nothing.
+  stale.resolve();
+  await abandoned;
+  assert.equal(manager.state.status, "connecting");
+
+  fresh.resolve();
+  await started;
+
+  assert.equal(manager.state.status, "connected");
+  assert.deepEqual(
+    states.map((state) => state.status),
+    ["connecting", "idle", "connecting", "connected"],
+  );
+});
+
 test("a second connect during a pending connect opens no second connection", async () => {
   const pending = defer();
   const { manager, connectCalls, states } = setup(() => pending.promise);
