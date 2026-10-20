@@ -142,7 +142,10 @@ editor core from here.
 
 ### Current checkpoint
 
-CP1 — CP1.1 (platform toolchain) and CP1.2 (versioned contracts) in progress.
+CP1 — CP1.1 (toolchain), CP1.2 (versioned contracts), CP1.4 (local bridge) and CP1.3 (extension
+shell) are implemented, reviewed, and pushed. Next: CP1.5 (editor seam, CI artifact, editor-hosted
+smoke tests), then CP2 (identity, workspaces, invitations, roles). The current session handoff —
+state, rulings, open decisions, environment gotchas — is `docs/handoffs/2026-10-20-cp1-session-handoff.md`.
 
 ### Open CP1.1 items (need a human decision)
 
