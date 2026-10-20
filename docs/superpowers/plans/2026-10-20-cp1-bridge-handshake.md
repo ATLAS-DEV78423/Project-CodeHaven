@@ -295,7 +295,7 @@ git commit -m "feat(bridge): add session file, token auth, and workspace registr
   - `createBridgeServer(options: { token: string; workspaces: WorkspaceRegistry; logger: Logger }): { listen(socketPath: string): Promise<void>; close(): Promise<void>; }` — the NDJSON server.
   - `class ProcessRegistry` with `launch(input: { executable: string; args: string[]; cwd: string; logger: Logger }): { processId: string; pid: number; startedAt: string }`, `stop(processId: string, timeoutMs?: number): Promise<{ processId: string; exitCode: number | null; signal: string | null }>`, `has(processId: string): boolean`, and `terminateAll(): Promise<void>`.
   - `gitStatus(workspaceRoot: string): Promise<{ repositoryRoot: string; branch: string | null; head: string | null }>` — runs `git rev-parse --show-toplevel`, `git rev-parse --abbrev-ref HEAD`, and `git rev-parse HEAD` with argument arrays inside `workspaceRoot`; a non-repository yields `repositoryRoot: workspaceRoot, branch: null, head: null`.
-  - `main.ts` — the process entry point. Arguments: `--socket <path>`, `--workspace <root>` (repeatable), `--version`. It creates the workspace registry, generates a 32-byte hex token with `crypto.randomBytes(32).toString("hex")`, writes the session file next to the socket, starts the server, prints the session file path to stdout, and on `SIGINT`/`SIGTERM` closes the server, terminates launched processes, removes the session file, and exits 0.
+  - `main.ts` — the process entry point. Arguments: `--socket <path>`, `--session-dir <path>` (the bridge's own private directory; the socket must live inside it), `--workspace <root>` (repeatable), `--version`. It creates the workspace registry, generates a 32-byte hex token with `crypto.randomBytes(32).toString("hex")`, writes the session file next to the socket, starts the server, prints the session file path to stdout, and on `SIGINT`/`SIGTERM` closes the server, terminates launched processes, removes the session file, and exits 0.
 
 **Server behavior (must hold):**
 - One JSON object per line, UTF-8, newline-terminated. A line longer than `BRIDGE_MAX_MESSAGE_BYTES` (65536) is a protocol error: the connection is closed with an `invalid_request` error and the server keeps running.
@@ -477,7 +477,7 @@ git commit -m "feat(extension): add the local bridge client"
 
 - [ ] **Step 1: Write the test**
 
-`tests/integration/bridge/handshake.test.ts` — the suite starts the REAL bridge as a child process (`node apps/local-agent-bridge/src/main.ts --socket <path> --workspace <tempdir>`), waits for its session file, and drives it with the real client:
+`tests/integration/bridge/handshake.test.ts` — the suite starts the REAL bridge as a child process (`node apps/local-agent-bridge/src/main.ts --session-dir <tempdir> --socket <tempdir>/bridge.sock --workspace <tempdir>` — the socket must live inside the session directory), waits for its session file, and drives it with the real client:
 
 - The bridge writes a session file with mode `0600` inside a directory with mode `0700`, and the file validates against `bridgeSessionFileSchema`.
 - A valid handshake succeeds and returns the approved workspace.
