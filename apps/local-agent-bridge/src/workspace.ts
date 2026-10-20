@@ -16,8 +16,15 @@ export class WorkspaceRegistry {
     const rootsById = new Map<string, string>();
     for (const root of roots) {
       const resolved = path.resolve(root);
-      if (!statSync(resolved).isDirectory()) {
-        throw new Error(`workspace root is not a directory: ${resolved}`);
+      let isDirectory: boolean;
+      try {
+        isDirectory = statSync(resolved).isDirectory();
+      } catch {
+        // The rejected value is never echoed: a path must not reach a log or a wire error.
+        throw new Error("workspace root does not exist");
+      }
+      if (!isDirectory) {
+        throw new Error("workspace root is not a directory");
       }
       const workspaceId = workspaceIdSchema.parse(randomUUID());
       workspaces.push({ workspaceId, root: resolved });

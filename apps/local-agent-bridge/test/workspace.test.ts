@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -32,6 +32,33 @@ test("a registry turns one existing directory into one approved workspace", (t) 
 test("a registry needs at least one existing directory root", () => {
   assert.throws(() => createWorkspaceRegistry([]));
   assert.throws(() => createWorkspaceRegistry(["/definitely/not/here"]));
+});
+
+test("a rejected root never echoes its path", (t) => {
+  const base = tempDir(t);
+  const file = path.join(base, "a-file");
+  writeFileSync(file, "not a directory");
+  const missing = path.join(base, "missing");
+
+  assert.throws(
+    () => createWorkspaceRegistry([file]),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, "workspace root is not a directory");
+      assert.equal(error.message.includes(path.resolve(file)), false);
+      return true;
+    },
+  );
+
+  assert.throws(
+    () => createWorkspaceRegistry([missing]),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, "workspace root does not exist");
+      assert.equal(error.message.includes(path.resolve(missing)), false);
+      return true;
+    },
+  );
 });
 
 test("resolveCwd accepts a path inside the root", (t) => {

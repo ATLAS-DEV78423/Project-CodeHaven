@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -28,6 +39,35 @@ test("writeSessionFile creates a 0700 directory and a 0600 session file", (t) =>
 
   assert.equal(file, path.join(directory, "session.json"));
   assert.equal(statSync(directory).mode & 0o777, 0o700);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+});
+
+test("writeSessionFile corrects the modes of a pre-existing directory and file", (t) => {
+  const directory = path.join(tempDir(t), "session-dir");
+  mkdirSync(directory);
+  chmodSync(directory, 0o755);
+  const file = path.join(directory, "session.json");
+  writeFileSync(file, "{}");
+  chmodSync(file, 0o644);
+
+  writeSessionFile(directory, SESSION);
+
+  assert.equal(statSync(directory).mode & 0o777, 0o700);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+});
+
+test("writeSessionFile replaces a planted symlink instead of writing through it", (t) => {
+  const base = tempDir(t);
+  const directory = path.join(base, "session-dir");
+  mkdirSync(directory);
+  const victim = path.join(base, "victim.txt");
+  writeFileSync(victim, "original");
+  symlinkSync(victim, path.join(directory, "session.json"));
+
+  const file = writeSessionFile(directory, SESSION);
+
+  assert.equal(readFileSync(victim, "utf8"), "original");
+  assert.equal(lstatSync(file).isFile(), true);
   assert.equal(statSync(file).mode & 0o777, 0o600);
 });
 
