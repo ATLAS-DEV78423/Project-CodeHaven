@@ -70,12 +70,32 @@ export const deriveShellState = (input: {
   };
 };
 
-/** The view item of the bridge, per status. */
-const BRIDGE_ITEM: Record<BridgeStatus, { label: string; iconId: string; warning: boolean }> = {
+/**
+ * The view item of the bridge, per status.
+ *
+ * A bridge that is not running or that failed names the next action: the
+ * connect command. A bridge that is connecting or connected has nothing to
+ * do, and a blocked bridge is unblocked by trusting the workspace, which the
+ * user does in the editor.
+ */
+const BRIDGE_ITEM: Record<
+  BridgeStatus,
+  { label: string; iconId: string; warning: boolean; commandId?: string }
+> = {
   connected: { label: "Local bridge: Connected", iconId: "vm-connect", warning: false },
   connecting: { label: "Local bridge: Connecting…", iconId: "vm-connect", warning: false },
-  idle: { label: "Local bridge: Not running", iconId: "vm-outline", warning: false },
-  failed: { label: "Local bridge: Unavailable", iconId: "error", warning: true },
+  idle: {
+    label: "Local bridge: Not running",
+    iconId: "vm-outline",
+    warning: false,
+    commandId: "codehaven.connectBridge",
+  },
+  failed: {
+    label: "Local bridge: Unavailable",
+    iconId: "error",
+    warning: true,
+    commandId: "codehaven.connectBridge",
+  },
   refused: {
     label: "Local bridge: Blocked — workspace is not trusted",
     iconId: "lock",
@@ -127,6 +147,7 @@ export const shellViewItems = (state: ShellState): ShellViewItem[] => {
       tooltip: state.bridgeDetail.length > 0 ? state.bridgeDetail : bridge.label,
       iconId: bridge.iconId,
       warning: bridge.warning,
+      ...(bridge.commandId === undefined ? {} : { commandId: bridge.commandId }),
     },
     {
       id: "signIn",
@@ -196,7 +217,9 @@ const STATUS_BAR: Record<
 export const statusBarPresentation = (state: ShellState): StatusBarPresentation => {
   const base = STATUS_BAR[state.bridge];
   if (state.isTrusted) {
-    return base;
+    // A copy: a caller that mutates the presentation it got must not corrupt
+    // the table for every later call.
+    return { ...base };
   }
   return {
     ...base,

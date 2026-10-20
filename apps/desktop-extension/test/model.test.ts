@@ -93,12 +93,61 @@ test("the untrusted state warns and names the trust state", () => {
   assert.match(trust.label, /trust/i);
 });
 
-test("the connected bridge state says so", () => {
-  const bridge = item(STATES.connected, "bridge");
+test("the bridge row names the state of the bridge", async (t) => {
+  const cases: {
+    bridge: BridgeStatus;
+    label: string;
+    iconId: string;
+    warning: boolean;
+    commandId: string | undefined;
+  }[] = [
+    {
+      bridge: "connected",
+      label: "Local bridge: Connected",
+      iconId: "vm-connect",
+      warning: false,
+      commandId: undefined,
+    },
+    {
+      bridge: "connecting",
+      label: "Local bridge: Connecting…",
+      iconId: "vm-connect",
+      warning: false,
+      commandId: undefined,
+    },
+    {
+      bridge: "idle",
+      label: "Local bridge: Not running",
+      iconId: "vm-outline",
+      warning: false,
+      commandId: "codehaven.connectBridge",
+    },
+    {
+      bridge: "failed",
+      label: "Local bridge: Unavailable",
+      iconId: "error",
+      warning: true,
+      commandId: "codehaven.connectBridge",
+    },
+    {
+      bridge: "refused",
+      label: "Local bridge: Blocked — workspace is not trusted",
+      iconId: "lock",
+      warning: true,
+      commandId: undefined,
+    },
+  ];
 
-  assert.match(bridge.label, /bridge/i);
-  assert.match(bridge.label, /connected/i);
-  assert.equal(bridge.warning, false);
+  for (const expected of cases) {
+    await t.test(expected.bridge, () => {
+      const bridge = item(derive(["/home/ada/project"], true, expected.bridge), "bridge");
+
+      assert.equal(bridge.label, expected.label);
+      assert.equal(bridge.iconId, expected.iconId);
+      assert.equal(bridge.warning, expected.warning);
+      assert.equal(bridge.commandId, expected.commandId);
+    });
+  }
 });
 
 test("the failed bridge state warns and carries the detail", () => {
@@ -108,11 +157,10 @@ test("the failed bridge state warns and carries the detail", () => {
   assert.equal(bridge.description, "The local bridge could not be reached.");
 });
 
-test("the refused bridge state warns and names the trust state", () => {
-  const bridge = item(STATES.refused, "bridge");
+test("the view rows come in a fixed order", () => {
+  const ids = shellViewItems(STATES.empty).map((entry) => entry.id);
 
-  assert.equal(bridge.warning, true);
-  assert.match(bridge.label, /trust/i);
+  assert.deepEqual(ids, ["workspace", "trust", "bridge", "signIn", "missionControl"]);
 });
 
 test("every view item names an icon and only a contributed command", async (t) => {
@@ -193,4 +241,11 @@ test("the status bar warns about an untrusted workspace", () => {
 
   assert.equal(status.themeColorId, "statusBarItem.warningForeground");
   assert.match(status.tooltip, /not trusted|untrusted/i);
+});
+
+test("the status bar presentation is a copy, not the shared table entry", () => {
+  const first = statusBarPresentation(STATES.connected);
+  first.text = "mutated";
+
+  assert.equal(statusBarPresentation(STATES.connected).text, "$(vm-connect) Codehaven");
 });
