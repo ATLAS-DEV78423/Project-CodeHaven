@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { type BuildOptions, build } from "esbuild";
+import { build } from "esbuild";
 import { options } from "../esbuild.config.mjs";
 
 /** The package directory the shipped bundle is built from. */
 const packageDirectory = path.resolve(import.meta.dirname, "..");
+
+/** The extension manifest, read the way the editor reads it. */
+const manifest = JSON.parse(readFileSync(path.join(packageDirectory, "package.json"), "utf8")) as {
+  main: string;
+  type?: string;
+};
 
 /** Bundle the extension with the shipped options and hand back the JavaScript. */
 const bundle = async (): Promise<string> => {
@@ -15,15 +22,24 @@ const bundle = async (): Promise<string> => {
     // The build script runs in the package directory, the test runs in the
     // repository root: the entry point must resolve the same way in both.
     absWorkingDir: packageDirectory,
-    outfile: path.join(tmpdir(), "codehaven-extension-bundle.js"),
+    outfile: path.join(tmpdir(), "codehaven-extension-bundle.cjs"),
     write: false,
     logLevel: "silent",
-  } as BuildOptions);
+  });
 
-  const output = result.outputFiles?.find((file) => file.path.endsWith(".js"));
+  const output = result.outputFiles?.find((file) => file.path.endsWith(".cjs"));
   assert.ok(output !== undefined, "the bundle produced no JavaScript");
   return output.text;
 };
+
+test("the manifest's entry point loads as CommonJS", () => {
+  // The editor loads a ".js" entry point of a "type": "module" package with
+  // import(), and the bundle's require("vscode") has no require in scope.
+  assert.ok(
+    manifest.main.endsWith(".cjs") || manifest.type !== "module",
+    "the entry point must load as CommonJS",
+  );
+});
 
 test("the bundle keeps vscode external", async () => {
   const output = await bundle();

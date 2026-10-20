@@ -13,7 +13,7 @@
   "categories": [
     "Other"
   ],
-  "main": "./dist/extension.js",
+  "main": "./dist/extension.cjs",
   "activationEvents": [],
   "exports": {
     ".": "./src/bridge-client/client.ts",
@@ -25,7 +25,7 @@
         {
           "id": "codehaven",
           "title": "Codehaven",
-          "icon": "organization"
+          "icon": "$(organization)"
         }
       ]
     },

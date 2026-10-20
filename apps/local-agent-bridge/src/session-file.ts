@@ -1,9 +1,18 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { type BridgeSessionFile, bridgeSessionFileSchema } from "@codehaven/contracts";
+import {
+  type BridgeSessionFile,
+  bridgeSessionFileSchema,
+  BRIDGE_SESSION_FILE_NAME as SESSION_FILE_NAME,
+} from "@codehaven/contracts";
 
-/** The name of the session file inside the session directory. */
-export const SESSION_FILE_NAME = "session.json";
+/**
+ * The name of the session file inside the session directory.
+ *
+ * The convention lives in the contracts, so the bridge and the extension
+ * cannot drift apart.
+ */
+export { SESSION_FILE_NAME };
 
 /**
  * Write the session file into `directory` and return its path.

@@ -1,9 +1,10 @@
 import { pathToFileURL } from "node:url";
 import { build, context } from "esbuild";
 
+/** @type {import("esbuild").BuildOptions} */
 export const options = {
   entryPoints: ["src/extension.ts"],
-  outfile: "dist/extension.js",
+  outfile: "dist/extension.cjs",
   bundle: true,
   platform: "node",
   target: "node20",
