@@ -119,8 +119,9 @@ export const activateShell = (
       const previous = client;
       client = opened;
       closeHandle(previous);
-      // ponytail: a connect that never settles holds its socket until it
-      // does; the bridge client's own timeout bounds the wait.
+      // ponytail: a connect that a disconnect abandoned, with no later
+      // connect to overtake it, keeps its socket open until dispose() closes
+      // it: a disconnect does not invalidate the attempt that is in flight.
     },
     onChange: (state) => {
       if (state.status !== "connected") {

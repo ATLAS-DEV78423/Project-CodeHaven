@@ -37,7 +37,7 @@ export interface StatusBarPresentation {
 }
 
 /** The warning color the shell uses for a state the user has to act on. */
-const WARNING_COLOR = "statusBarItem.warningForeground";
+export const WARNING_COLOR = "statusBarItem.warningForeground";
 
 /**
  * The action the bridge row names, per status.

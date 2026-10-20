@@ -9,7 +9,12 @@ export type { ShellViewItem, StatusBarPresentation };
  * never imports the editor API, so the whole shell runs against a fake host.
  */
 export interface ShellHost {
-  /** The names of the open folders. */
+  /**
+   * The paths of the open folders.
+   *
+   * The host returns the paths, and the model derives the label from them:
+   * the base name is the label, the path is the detail.
+   */
   workspaceFolders(): readonly string[];
   /** Whether the workspace is trusted. */
   isWorkspaceTrusted(): boolean;

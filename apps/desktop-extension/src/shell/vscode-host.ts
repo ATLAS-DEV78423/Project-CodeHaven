@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { COMMAND_IDS } from "./commands.ts";
 import type { ShellHost, ShellViewItem } from "./host.ts";
+import { WARNING_COLOR } from "./model.ts";
 
 /** The view the shell paints. */
 const VIEW_ID = "codehaven.collaboration";
@@ -33,7 +34,7 @@ const toTreeItem = (item: ShellViewItem): vscode.TreeItem => {
   // the glyph alone.
   treeItem.iconPath = new vscode.ThemeIcon(
     item.iconId,
-    item.warning ? new vscode.ThemeColor("statusBarItem.warningForeground") : undefined,
+    item.warning ? new vscode.ThemeColor(WARNING_COLOR) : undefined,
   );
   if (item.commandId !== undefined) {
     // A command carries a title, and the row's label is the title of the
