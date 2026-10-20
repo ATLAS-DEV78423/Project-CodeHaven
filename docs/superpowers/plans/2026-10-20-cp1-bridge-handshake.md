@@ -148,7 +148,7 @@ Exactly:
 
 - [ ] **Step 4: Extend the logging allow list**
 
-In `packages/contracts/src/logging.ts`, add these suffix rules to the allow list so a bridge can log result codes, durations, and timestamps: a key ending in `Code` (e.g. `exitCode`), `Ms` (e.g. `durationMs` — already exact, but `latencyMs` and friends), `At` (e.g. `startedAt`), or `Bytes` (e.g. `payloadBytes`). Keep the exact-key list unchanged. Do not add any rule that would allow a path, a command line, or free text: `executable`, `cwd`, `args`, `stdout`, and `stderr` must stay redacted.
+In `packages/contracts/src/logging.ts`, add these suffix rules to the allow list so a bridge can log result codes, durations, and timestamps: a key ending in `Code` (e.g. `exitCode`), `Ms` (e.g. `latencyMs`), or `Bytes` (e.g. `payloadBytes`). The `At` suffix was rejected in review as too broad (a key like `pathAt` would pass through unredacted) — the exact keys `detectedAt`, `createdAt`, and `updatedAt` were added instead; `startedAt`, `endedAt`, and `occurredAt` were already exact keys. Keep the exact-key list unchanged. Do not add any rule that would allow a path, a command line, or free text: `executable`, `cwd`, `args`, `stdout`, and `stderr` must stay redacted.
 
 Add a test in `packages/contracts/test/logging.test.ts`: `exitCode` passes through, `latencyMs` passes through, `executable` is redacted, `cwd` is redacted, `stderr` is redacted.
 
@@ -583,3 +583,9 @@ git commit -m "test(contracts): round-trip a fixture through the bridge and the 
 1. **CP1.3 — Extension shell.** Activation, workspace and trust detection, the collaboration activity-bar entry, the status bar, the sign-in placeholder, and the empty/offline states, all built on the client this plan delivers. Needs the VS Code extension toolchain (`@types/vscode`, a bundle step) and the roadmap's extension smoke tests.
 2. **CP1.5 — Fork integration seam.** Pins the editor build, installs the first-party extension artifact in CI, and records the fork patch inventory.
 3. **CP1 exit-gate remainder.** The API consumer of `@codehaven/contracts` (the round-trip assertion names three consumers: extension, bridge, API) and the roadmap's remaining CP1 evidence.
+
+---
+
+## Implementation Amendments (recorded after execution)
+
+1. **The `*At` logging allow-list suffix was replaced with exact timestamp keys.** The Task 1 text specified an `At` suffix, but any key ending in `At` (`pathAt`, `textAt`) would then pass through unredacted, and neither the allow list nor the value-level secret patterns catch a path or free text under such a key. The shipped rule adds the exact keys `detectedAt`, `createdAt`, and `updatedAt`; `startedAt`, `endedAt`, and `occurredAt` were already exact keys. Cost if wrong: a future timestamp key must be added by name.
