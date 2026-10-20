@@ -418,6 +418,7 @@ git commit -m "feat(extension): add the local bridge state manager"
     - `showInformation(message: string): void`;
     - `showWarning(message: string): void`;
   - `src/shell/activate.ts` exporting `activateShell(host: ShellHost, options: { sessionFilePath: string; connect: (sessionFilePath: string) => Promise<void> }): { dispose(): void }` and the command handlers it registers.
+  - The wiring OWNS the transport: the `connect` callback stores the client it opened, and the shell closes that client whenever the bridge state leaves `"connected"` (so a disconnect, a failure, or a trust refusal does not leave a socket open). The manager's contract stays `Promise<void>` — the transport handle lives in the wiring.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -428,7 +429,7 @@ git commit -m "feat(extension): add the local bridge state manager"
 - Activation does not call `registerCommand` for anything outside the four ids.
 - Running the `codehaven.connectBridge` command in an UNTRUSTED workspace shows a warning, does NOT call `connect`, and the view items then show the refused state.
 - Running `codehaven.connectBridge` in a TRUSTED workspace calls `connect` exactly once and the view items then show the connected state.
-- Running `codehaven.disconnectBridge` returns the state to idle.
+- Running `codehaven.disconnectBridge` returns the state to idle AND closes the client that the `connect` callback opened (the wiring owns the transport).
 - Running `codehaven.signIn` shows an INFORMATION message that says sign-in is not available yet, and calls nothing else.
 - Running `codehaven.openMissionControl` shows an INFORMATION message that the session overview is not available yet.
 - The trust listener: granting trust re-derives the state and updates the view items.
@@ -452,6 +453,7 @@ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/shell/activate.ts`.
     - `signIn` → `host.showInformation("Sign-in is not available in this build yet. It arrives with the identity checkpoint.")`;
     - `openMissionControl` → `host.showInformation("Mission Control is not available in this build yet. It arrives with the session checkpoint.")`.
   - It subscribes to `host.onWorkspaceTrustGranted(...)` and repaints on trust change.
+  - It keeps the client opened by the `connect` callback and closes it when the bridge state is anything other than `"connected"`. The `disconnectBridge` command therefore closes the socket as well as resetting the state.
   - `dispose()` removes the trust subscription.
 
 - [ ] **Step 4: Run the test to verify it passes**
