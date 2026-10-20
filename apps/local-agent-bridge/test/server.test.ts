@@ -656,6 +656,65 @@ test("the bridge starts again after a crash and refuses the old token", async (t
   assert.equal(response.error?.code, "unauthorized");
 });
 
+test("a second bridge refuses to take over a live bridge's socket", async (t) => {
+  const base = tempDir(t);
+  const sessionDirectory = path.join(base, "session");
+  const socketPath = path.join(sessionDirectory, "bridge.sock");
+  const workspace = path.join(base, "workspace");
+  mkdirSync(workspace);
+  const bridgeArguments = [
+    "--socket",
+    socketPath,
+    "--session-dir",
+    sessionDirectory,
+    "--workspace",
+    workspace,
+  ];
+
+  const first = startBridgeProcess(t, bridgeArguments);
+  await withTimeout(first.stdout, ANSWER_TIMEOUT_MS, "the bridge never printed its session file");
+
+  // The second bridge finds a live socket and refuses to start.
+  const second = startBridgeProcess(t, bridgeArguments);
+  assert.equal(await withTimeout(second.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 1);
+  assert.match(await second.stderr, /already listening/);
+
+  // The first bridge is untouched and still serves a handshake.
+  const client = connectClient(socketPath);
+  client.send({
+    id: "r1",
+    command: "handshake",
+    payload: {
+      token: readSessionFile(path.join(sessionDirectory, "session.json")).token,
+      protocolVersion: 1,
+      clientVersion: CLIENT_VERSION,
+    },
+  });
+  const response = await client.next();
+
+  assert.equal(response.status, "ok");
+});
+
+test("a startup failure names the reason without naming a path", async (t) => {
+  const base = tempDir(t);
+  const missing = path.join(base, "not-a-workspace");
+
+  const bridge = startBridgeProcess(t, [
+    "--socket",
+    path.join(base, "session", "bridge.sock"),
+    "--session-dir",
+    path.join(base, "session"),
+    "--workspace",
+    missing,
+  ]);
+
+  assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 1);
+  const stderr = await bridge.stderr;
+  assert.match(stderr, /workspace root does not exist/);
+  assert.equal(stderr.includes(missing), false);
+  assert.equal(stderr.includes(base), false);
+});
+
 test("a startup failure never prints a filesystem path", async (t) => {
   const base = tempDir(t);
   const blocker = path.join(base, "blocker");

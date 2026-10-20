@@ -47,6 +47,8 @@ const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 /** Every public value name the barrel must export, and nothing else. */
 const PUBLIC_NAMES = [
   "BRIDGE_MAX_MESSAGE_BYTES",
+  "BRIDGE_MAX_WORKSPACE_ROOT_LENGTH",
+  "BRIDGE_MAX_WORKSPACES",
   "BRIDGE_PROTOCOL_VERSION",
   "ContractValidationError",
   "EVENT_PAYLOAD_MAX_BYTES",

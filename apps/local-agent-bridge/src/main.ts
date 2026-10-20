@@ -8,12 +8,13 @@ import {
   type Stats,
   statSync,
 } from "node:fs";
+import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
 import { BRIDGE_VERSION, createBridgeServer } from "./server.ts";
 import { removeSessionFile, SESSION_FILE_NAME, writeSessionFile } from "./session-file.ts";
-import { createWorkspaceRegistry } from "./workspace.ts";
+import { createWorkspaceRegistry, type WorkspaceRegistry } from "./workspace.ts";
 
 interface Options {
   socket: string | null;
@@ -70,6 +71,24 @@ const assertSessionDirectory = (directory: string): void => {
     throw new StartupError("the session directory must be owned by this user");
   }
 };
+
+/**
+ * True when a bridge is already listening on the socket path.
+ *
+ * A crashed bridge leaves its socket file behind, and that file has to go
+ * before the bridge can start again. A bridge that is still running must not
+ * be taken over: the second start refuses instead.
+ */
+const isSocketInUse = (socketPath: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = connect(socketPath);
+    const finish = (inUse: boolean): void => {
+      socket.destroy();
+      resolve(inUse);
+    };
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
 
 /**
  * Read the command line.
@@ -143,7 +162,16 @@ const main = async (): Promise<void> => {
     throw new StartupError("the socket must be inside the session directory");
   }
 
-  const workspaces = createWorkspaceRegistry(options.workspaces);
+  let workspaces: WorkspaceRegistry;
+  try {
+    workspaces = createWorkspaceRegistry(options.workspaces);
+  } catch (error) {
+    // The registry's own messages name no path, so the operator learns why
+    // the bridge refused to start.
+    throw new StartupError(
+      error instanceof Error ? error.message : "the workspace roots are not usable",
+    );
+  }
   const token = randomBytes(32).toString("hex");
   const logger = createLogger((line) => {
     process.stderr.write(`${line}\n`);
@@ -194,9 +222,12 @@ const main = async (): Promise<void> => {
   process.on("SIGTERM", handleSignal);
 
   // A bridge that crashed leaves its socket file behind: Node unlinks a Unix
-  // socket on a clean close, but a killed process never gets to. The socket
-  // path lives inside the bridge's own private directory, so removing what a
-  // previous run left behind is safe, and the bridge can start again.
+  // socket on a clean close, but a killed process never gets to. A bridge
+  // that is still running must not be taken over, so the socket is probed
+  // before anything is removed.
+  if (await isSocketInUse(socketPath)) {
+    throw new StartupError("another bridge is already listening on the socket");
+  }
   rmSync(socketPath, { force: true });
   rmSync(path.join(sessionDirectory, SESSION_FILE_NAME), { force: true });
 

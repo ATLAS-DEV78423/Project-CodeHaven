@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BRIDGE_MAX_MESSAGE_BYTES,
+  BRIDGE_MAX_WORKSPACE_ROOT_LENGTH,
+  BRIDGE_MAX_WORKSPACES,
   BRIDGE_PROTOCOL_VERSION,
   bridgeCommandSchema,
   bridgeRequestSchema,
@@ -36,6 +38,43 @@ test("the protocol version is 1", () => {
 
 test("the frame cap is 64 KiB", () => {
   assert.equal(BRIDGE_MAX_MESSAGE_BYTES, 65_536);
+});
+
+test("the workspace caps are the exported limits", () => {
+  const workspaces = Array.from({ length: BRIDGE_MAX_WORKSPACES }, () => ({
+    workspaceId: UUID,
+    root: "/tmp/ws",
+  }));
+  const result = {
+    protocolVersion: 1,
+    bridgeVersion: "0.1.0",
+    workspaces,
+  };
+
+  assert.equal(handshakeResultSchema.safeParse(result).success, true);
+  assert.equal(
+    handshakeResultSchema.safeParse({
+      ...result,
+      workspaces: [...workspaces, ...workspaces].slice(0, BRIDGE_MAX_WORKSPACES + 1),
+    }).success,
+    false,
+  );
+  assert.equal(
+    handshakeResultSchema.safeParse({
+      ...result,
+      workspaces: [{ workspaceId: UUID, root: `/${"r".repeat(BRIDGE_MAX_WORKSPACE_ROOT_LENGTH)}` }],
+    }).success,
+    false,
+  );
+  assert.equal(
+    handshakeResultSchema.safeParse({
+      ...result,
+      workspaces: [
+        { workspaceId: UUID, root: `/${"r".repeat(BRIDGE_MAX_WORKSPACE_ROOT_LENGTH - 1)}` },
+      ],
+    }).success,
+    true,
+  );
 });
 
 test("a command is one of the known ones", () => {

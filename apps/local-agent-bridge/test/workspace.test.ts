@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { workspaceIdSchema } from "@codehaven/contracts";
+import { BRIDGE_MAX_WORKSPACE_ROOT_LENGTH, workspaceIdSchema } from "@codehaven/contracts";
 import { tokensMatch } from "../src/auth.ts";
 import { createWorkspaceRegistry } from "../src/workspace.ts";
 
@@ -44,6 +44,22 @@ test("a registry refuses more workspaces than one frame can carry", (t) => {
 
   assert.throws(() => createWorkspaceRegistry(roots));
   assert.equal(createWorkspaceRegistry(roots.slice(0, 16)).workspaces.length, 16);
+});
+
+test("a registry refuses a root that is longer than one frame can carry", (t) => {
+  const base = tempDir(t);
+  const long = path.join(base, "r".repeat(BRIDGE_MAX_WORKSPACE_ROOT_LENGTH));
+
+  assert.throws(
+    () => createWorkspaceRegistry([long]),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, new RegExp(String(BRIDGE_MAX_WORKSPACE_ROOT_LENGTH)));
+      // The rejected value is never echoed.
+      assert.equal(error.message.includes(long), false);
+      return true;
+    },
+  );
 });
 
 test("a rejected root never echoes its path", (t) => {

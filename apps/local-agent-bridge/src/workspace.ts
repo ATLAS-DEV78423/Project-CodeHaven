@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
-import { type BridgeWorkspace, workspaceIdSchema } from "@codehaven/contracts";
-
-/** The protocol carries at most this many workspaces in one frame. */
-const MAX_WORKSPACES = 16;
+import {
+  BRIDGE_MAX_WORKSPACE_ROOT_LENGTH,
+  BRIDGE_MAX_WORKSPACES,
+  type BridgeWorkspace,
+  workspaceIdSchema,
+} from "@codehaven/contracts";
 
 /** The approved workspaces, and the rule that keeps a cwd inside one of their roots. */
 export class WorkspaceRegistry {
@@ -15,7 +17,7 @@ export class WorkspaceRegistry {
     if (roots.length === 0) {
       throw new Error("at least one workspace root is required");
     }
-    if (roots.length > MAX_WORKSPACES) {
+    if (roots.length > BRIDGE_MAX_WORKSPACES) {
       // A list of workspaces that does not fit one frame cannot be reported.
       throw new Error("too many workspace roots");
     }
@@ -23,6 +25,13 @@ export class WorkspaceRegistry {
     const rootsById = new Map<string, string>();
     for (const root of roots) {
       const resolved = path.resolve(root);
+      if (resolved.length > BRIDGE_MAX_WORKSPACE_ROOT_LENGTH) {
+        // A root this long does not fit the frame that carries it, and the
+        // rejected value is never echoed.
+        throw new Error(
+          `a workspace root must be at most ${BRIDGE_MAX_WORKSPACE_ROOT_LENGTH} characters`,
+        );
+      }
       let isDirectory: boolean;
       try {
         isDirectory = statSync(resolved).isDirectory();

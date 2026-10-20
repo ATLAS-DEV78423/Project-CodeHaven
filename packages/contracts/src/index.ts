@@ -17,6 +17,8 @@ export type {
 } from "./bridge.ts";
 export {
   BRIDGE_MAX_MESSAGE_BYTES,
+  BRIDGE_MAX_WORKSPACE_ROOT_LENGTH,
+  BRIDGE_MAX_WORKSPACES,
   BRIDGE_PROTOCOL_VERSION,
   bridgeApprovalSchema,
   bridgeCommandSchema,
