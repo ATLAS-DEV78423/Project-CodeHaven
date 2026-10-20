@@ -27,7 +27,7 @@
 - **Only `src/extension.ts` and the VS Code adapter may import `vscode`.** Every other module in the extension package is testable without an editor.
 - **Activation must not start a process, run a Git command, connect to the bridge, or touch the network.** The bridge is connected only by an explicit user command, and never in an untrusted workspace.
 - Semantic UI states map to VS Code theme tokens and Codicons. No hard-coded colors, no inline hex.
-- The extension package is bundled with esbuild into a CommonJS `dist/extension.js` with `vscode` marked external.
+- The extension package is bundled with esbuild into a CommonJS `dist/extension.cjs` with `vscode` marked external. The `.cjs` extension is REQUIRED: the package is `"type": "module"`, and the editor decides how to load an extension entry point by its extension (`.cjs` means CommonJS, anything else means ESM) — a `.js` entry point under `"type": "module"` would be loaded as ESM and the bundle's `require("vscode")` would throw.
 - One logical conventional commit per task. No grouped commits.
 - The VS Code fork in `vscode/` stays outside this workspace, outside Biome's scan, and outside every build.
 
@@ -82,8 +82,8 @@ apps/desktop-extension/
 - Produces:
   - `BRIDGE_SESSION_FILE_NAME = "session.json"` and `bridgeSessionDirectoryName(username: string): string` (returns `codehaven-bridge-<username>`) in `packages/contracts/src/bridge.ts`, re-exported from the barrel.
   - The extension manifest: `main` → `./dist/extension.js`, `engines.vscode` → `^1.140.0`, `contributes` (activity bar container, a tree view, four commands, one configuration property), and the scripts `build` (esbuild) and `watch` (esbuild --watch).
-  - `apps/desktop-extension/esbuild.config.mjs` exporting the esbuild options object.
-  - `dist/extension.js` — a CommonJS bundle with `vscode` external.
+  - `apps/desktop-extension/esbuild.config.mjs` exporting the esbuild options object (typed with a `/** @type {import("esbuild").BuildOptions} */` annotation).
+  - `dist/extension.cjs` — a CommonJS bundle with `vscode` external.
 
 - [ ] **Step 1: Write the failing bundle test**
 
@@ -92,7 +92,7 @@ apps/desktop-extension/
 - Import `build` from `esbuild` and run the bundle programmatically into a temp outfile using the exported options from `esbuild.config.mjs` (override `outfile` and `write: false`).
 - Assert the output is non-empty and contains `require("vscode")` — the editor provides that module, so it must stay external.
 - Assert the output does NOT contain the string `@codehaven/contracts` — the workspace package must be BUNDLED, not resolved at runtime.
-- Assert the output does not contain the string `node_modules` — no dependency is left to be resolved at runtime.
+- Assert the output does not contain the string `node_modules` — no dependency is left to be resolved at runtime. (esbuild writes a path comment per bundled file, and pnpm's store path contains `node_modules`; assert the intent instead — no `node_modules` in the emitted CODE, and every `require()` targets a builtin or `vscode`.)
 
 - [ ] **Step 2: Run the test to verify it fails**
 
@@ -129,7 +129,7 @@ Rewrite `apps/desktop-extension/package.json` as BOTH the VS Code extension mani
   "type": "module",
   "engines": { "vscode": "^1.140.0" },
   "categories": ["Other"],
-  "main": "./dist/extension.js",
+  "main": "./dist/extension.cjs",
   "activationEvents": [],
   "exports": {
     ".": "./src/bridge-client/client.ts",
@@ -141,7 +141,7 @@ Rewrite `apps/desktop-extension/package.json` as BOTH the VS Code extension mani
         {
           "id": "codehaven",
           "title": "Codehaven",
-          "icon": "organization"
+          "icon": "$(organization)"
         }
       ]
     },
@@ -218,7 +218,7 @@ import { pathToFileURL } from "node:url";
 
 export const options = {
   entryPoints: ["src/extension.ts"],
-  outfile: "dist/extension.js",
+  outfile: "dist/extension.cjs",
   bundle: true,
   platform: "node",
   target: "node20",
@@ -488,8 +488,9 @@ git commit -m "feat(extension): add the shell activation and commands"
 `apps/desktop-extension/test/manifest.test.ts`:
 
 - Read `apps/desktop-extension/package.json` and assert:
-  - `main` is `"./dist/extension.js"`;
+  - `main` is `"./dist/extension.cjs"`;
   - `engines.vscode` is present;
+  - the manifest's `type`/`main` pair is loadable: `main.endsWith(".cjs")` OR `type !== "module"`;
   - the four contributed command ids are exactly `COMMAND_IDS`' values (imported from `../src/shell/commands.ts`);
   - the contributed view id is `codehaven.collaboration` and the view container id is `codehaven`;
   - the configuration property `codehaven.bridge.sessionFilePath` exists with type `string`;
@@ -546,7 +547,7 @@ Expected: PASS.
 
 Run: `pnpm --filter @codehaven/desktop-extension build && node --test apps/desktop-extension/test/bundle.test.ts`
 
-Expected: the bundle is written and the test passes. Confirm `apps/desktop-extension/dist/extension.js` contains `require("vscode")` and does not contain `@codehaven/contracts`.
+Expected: the bundle is written and the test passes. Confirm `apps/desktop-extension/dist/extension.cjs` contains `require("vscode")` and does not contain `@codehaven/contracts`.
 
 - [ ] **Step 6: Run the full check set**
 
@@ -581,4 +582,6 @@ git commit -m "feat(extension): add the VS Code adapter and extension entry poin
 
 ## Implementation Amendments (recorded after execution)
 
-_(filled in as the plan is executed)_
+1. **The bundle is `dist/extension.cjs`, not `dist/extension.js`.** The package is `"type": "module"` and the editor decides how to load an extension entry point by its file extension: a `.cjs` entry point is loaded with `require`, anything else with `import()`. A `.js` entry point under `"type": "module"` would therefore be loaded as ESM, and the bundle's `require("vscode")` would throw `ReferenceError: require is not defined in ES module scope` on activation. The alternative remedies (a nested `dist/package.json` with `{"type":"commonjs"}`, or an ESM bundle) either depend on Node's CommonJS named-export detection — which can fail SILENTLY, leaving an extension that never activates — or contradict the CommonJS constraint. Cost if wrong: the bundle file name changes and `main` follows it.
+2. **The activity-bar container icon is `$(organization)`, not `organization`.** A bare string is not a codicon reference: the editor's `ThemeIcon.fromString` only matches the `$(name)` form, so a bare value is treated as a FILE PATH relative to the extension and the container renders no icon. Cost if wrong: one manifest value.
+3. **The bundle test asserts the INTENT of "no `node_modules`", not the literal string.** esbuild writes a path comment per bundled file and pnpm's store path contains `node_modules`, so the literal assertion can never hold. The shipped test strips the comments and asserts that no `node_modules` appears in the emitted code and that every `require()` targets a builtin or `vscode` — a stronger check than the original wording.
