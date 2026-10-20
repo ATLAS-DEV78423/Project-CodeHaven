@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
 import { BRIDGE_VERSION, createBridgeServer } from "./server.ts";
@@ -8,11 +9,17 @@ import { createWorkspaceRegistry } from "./workspace.ts";
 
 interface Options {
   socket: string | null;
+  sessionDir: string | null;
   workspaces: string[];
   version: boolean;
 }
 
-const USAGE = "usage: --socket <path> --workspace <root> [--workspace <root> ...]";
+const USAGE =
+  "usage: --socket <path> [--session-dir <path>] --workspace <root> [--workspace <root> ...]";
+
+/** The private per-user directory the bridge keeps its session file in. */
+const defaultSessionDir = (): string =>
+  path.join(os.tmpdir(), `codehaven-bridge-${os.userInfo().username}`);
 
 /**
  * Read the command line.
@@ -21,14 +28,14 @@ const USAGE = "usage: --socket <path> --workspace <root> [--workspace <root> ...
  * argument is never interpreted as a command.
  */
 const parseArgs = (argv: string[]): Options => {
-  const options: Options = { socket: null, workspaces: [], version: false };
+  const options: Options = { socket: null, sessionDir: null, workspaces: [], version: false };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === "--version") {
       options.version = true;
       continue;
     }
-    if (argument === "--socket" || argument === "--workspace") {
+    if (argument === "--socket" || argument === "--session-dir" || argument === "--workspace") {
       const value = argv[index + 1];
       if (value === undefined) {
         throw new Error(`${argument} needs a value`);
@@ -36,6 +43,8 @@ const parseArgs = (argv: string[]): Options => {
       index += 1;
       if (argument === "--socket") {
         options.socket = value;
+      } else if (argument === "--session-dir") {
+        options.sessionDir = value;
       } else {
         options.workspaces.push(value);
       }
@@ -58,9 +67,18 @@ const main = async (): Promise<void> => {
     return;
   }
 
+  const sessionDirectory = path.resolve(options.sessionDir ?? defaultSessionDir());
   const socketPath = path.resolve(options.socket);
-  const sessionDirectory = path.dirname(socketPath);
+  // The socket lives in the bridge's own private directory, next to the
+  // session file that holds the token. A shared directory is never locked
+  // down by the bridge, so the socket may not live in one.
+  const relative = path.relative(sessionDirectory, socketPath);
+  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error("the socket must be inside the session directory");
+  }
   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
+  chmodSync(sessionDirectory, 0o700);
+
   const workspaces = createWorkspaceRegistry(options.workspaces);
   const token = randomBytes(32).toString("hex");
   const logger = createLogger((line) => {
@@ -81,18 +99,39 @@ const main = async (): Promise<void> => {
   });
   process.stdout.write(`${sessionFile}\n`);
 
+  const ignoreFailure = (error: unknown): void => {
+    logger.error("bridge.shutdown.failed", {
+      errorClass: error instanceof Error ? error.name : "unknown",
+    });
+  };
   const shutdown = async (): Promise<void> => {
-    await server.close();
-    removeSessionFile(sessionFile);
-    rmSync(socketPath, { force: true });
+    try {
+      await server.close();
+    } catch (error) {
+      ignoreFailure(error);
+    }
+    // The session file carries a live token, so it goes even when the server
+    // could not be closed cleanly.
+    try {
+      removeSessionFile(sessionFile);
+    } catch (error) {
+      ignoreFailure(error);
+    }
+    try {
+      rmSync(socketPath, { force: true });
+    } catch (error) {
+      ignoreFailure(error);
+    }
     process.exit(0);
   };
-  process.on("SIGINT", () => {
-    void shutdown();
-  });
-  process.on("SIGTERM", () => {
-    void shutdown();
-  });
+  const handleSignal = (): void => {
+    void shutdown().catch((error: unknown) => {
+      ignoreFailure(error);
+      process.exit(0);
+    });
+  };
+  process.on("SIGINT", handleSignal);
+  process.on("SIGTERM", handleSignal);
 };
 
 try {

@@ -60,14 +60,26 @@ test("a handshake request needs a full token", () => {
   assert.equal(result.success, false);
 });
 
-test("a handshake request needs the agreed protocol version", () => {
-  const result = bridgeRequestSchema.safeParse({
+test("a handshake request carries a positive protocol version", () => {
+  // The shape accepts any positive version. Which version a bridge supports is
+  // the server's policy, so the version is compared there and not pinned here.
+  const accepted = bridgeRequestSchema.safeParse({
     id: "r1",
     command: "handshake",
     payload: { ...HANDSHAKE_PAYLOAD, protocolVersion: 2 },
   });
 
-  assert.equal(result.success, false);
+  assert.equal(accepted.success, true);
+
+  for (const version of [0, -1, 1.5]) {
+    const rejected = bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "handshake",
+      payload: { ...HANDSHAKE_PAYLOAD, protocolVersion: version },
+    });
+
+    assert.equal(rejected.success, false);
+  }
 });
 
 test("a handshake request needs a client version", () => {

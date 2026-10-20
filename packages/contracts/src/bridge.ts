@@ -30,7 +30,10 @@ export const bridgeApprovalSchema = z.strictObject({
 
 export const handshakePayloadSchema = z.strictObject({
   token: z.string().min(16).max(256),
-  protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
+  // The shape carries any positive protocol version. Which version a bridge
+  // supports is the server's policy, so the version is compared there and not
+  // pinned by the shape.
+  protocolVersion: z.number().int().positive(),
   clientVersion: z.string().min(1).max(64),
 });
 

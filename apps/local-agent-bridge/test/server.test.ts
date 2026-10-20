@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,11 +23,14 @@ import {
   processLaunchResultSchema,
   processStopResultSchema,
 } from "@codehaven/contracts";
+import { ProcessRegistry } from "../src/process-registry.ts";
 import { createBridgeServer } from "../src/server.ts";
 import { createWorkspaceRegistry } from "../src/workspace.ts";
 
 const TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const CLIENT_VERSION = "1.0.0";
+const MAIN = path.join(import.meta.dirname, "..", "src", "main.ts");
+const ANSWER_TIMEOUT_MS = 5000;
 
 const tempDir = (t: TestContext): string => {
   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
@@ -95,17 +108,21 @@ const connectClient = (socketPath: string): Client => {
       socket.write(data);
     },
     next: () =>
-      new Promise<BridgeResponse>((resolve) => {
-        const take = (line: string): void => {
-          resolve(JSON.parse(line) as BridgeResponse);
-        };
-        const pending = lines.shift();
-        if (pending !== undefined) {
-          take(pending);
-          return;
-        }
-        waiters.push(take);
-      }),
+      withTimeout(
+        new Promise<BridgeResponse>((resolve) => {
+          const take = (line: string): void => {
+            resolve(JSON.parse(line) as BridgeResponse);
+          };
+          const pending = lines.shift();
+          if (pending !== undefined) {
+            take(pending);
+            return;
+          }
+          waiters.push(take);
+        }),
+        ANSWER_TIMEOUT_MS,
+        "the bridge never answered",
+      ),
     closed: () => closed,
   };
 };
@@ -142,6 +159,49 @@ const handshake = async (client: Client, token = TOKEN): Promise<void> => {
   const response = await client.next();
   assert.equal(response.status, "ok");
 };
+
+/** The pid a helper process wrote into its file, once the file appears. */
+const readPidFile = async (file: string): Promise<number> => {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (existsSync(file)) {
+      const pid = Number.parseInt(readFileSync(file, "utf8").trim(), 10);
+      if (Number.isInteger(pid) && pid > 0) {
+        return pid;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("the helper never wrote its pid");
+};
+
+/** The first line a child process writes to its standard output. */
+const readLine = (stream: NodeJS.ReadableStream): Promise<string> =>
+  new Promise((resolve) => {
+    let buffered = "";
+    stream.on("data", (chunk: Buffer | string) => {
+      buffered += chunk.toString();
+      const index = buffered.indexOf("\n");
+      if (index >= 0) {
+        resolve(buffered.slice(0, index));
+      }
+    });
+  });
+
+/** Everything a child process writes to a stream. */
+const readAll = (stream: NodeJS.ReadableStream): Promise<string> =>
+  new Promise((resolve) => {
+    let buffered = "";
+    stream.on("data", (chunk: Buffer | string) => {
+      buffered += chunk.toString();
+    });
+    stream.on("end", () => resolve(buffered));
+  });
+
+/** The exit code of a child process. */
+const exited = (child: ChildProcess): Promise<number | null> =>
+  new Promise((resolve) => {
+    child.once("exit", (code) => resolve(code));
+  });
 
 test("a valid handshake is answered with the approved workspaces", async (t) => {
   const root = workspaceRoot(t);
@@ -414,4 +474,113 @@ test("git.status reports the repository of a workspace and nothing for a plain d
   const plainPayload = gitStatusResultSchema.parse(plainResponse.payload);
   assert.equal(plainPayload.branch, null);
   assert.equal(plainPayload.head, null);
+});
+
+test("stopping a child that ignores SIGTERM settles on the kill deadline", async (t) => {
+  const root = workspaceRoot(t);
+  const pidFile = path.join(root, "grandchild.pid");
+  const registry = new ProcessRegistry();
+  // The child ignores SIGTERM, and its grandchild holds the child's output
+  // pipe open, so the child never closes. A stop that waited for the close
+  // would never settle.
+  const script = [
+    'const { spawn } = require("node:child_process");',
+    'const { writeFileSync } = require("node:fs");',
+    'const grandchild = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ["ignore", "inherit", "inherit"] });',
+    "writeFileSync(process.argv[1], String(grandchild.pid));",
+    'process.on("SIGTERM", () => {});',
+    "setTimeout(() => {}, 60000);",
+  ].join("\n");
+  const launched = registry.launch({
+    executable: process.execPath,
+    args: ["-e", script, pidFile],
+    cwd: root,
+    logger: createLogger(() => {}),
+  });
+  const grandchild = await readPidFile(pidFile);
+  t.after(() => {
+    try {
+      process.kill(grandchild, "SIGKILL");
+    } catch {
+      // The grandchild is already gone.
+    }
+  });
+
+  const stopped = await withTimeout(
+    registry.stop(launched.processId, 100),
+    2000,
+    "the stop never settled",
+  );
+
+  assert.equal(stopped.exitCode, null);
+  assert.equal(stopped.signal, "SIGKILL");
+});
+
+test("the bridge keeps its session file in a private session directory", async (t) => {
+  const base = tempDir(t);
+  const sessionDirectory = path.join(base, "session");
+  const root = workspaceRoot(t);
+  const child = spawn(
+    process.execPath,
+    [
+      MAIN,
+      "--socket",
+      path.join(sessionDirectory, "bridge.sock"),
+      "--session-dir",
+      sessionDirectory,
+      "--workspace",
+      root,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  t.after(() => {
+    child.kill("SIGKILL");
+  });
+  const code = exited(child);
+
+  const sessionFile = await withTimeout(
+    readLine(child.stdout as NodeJS.ReadableStream),
+    ANSWER_TIMEOUT_MS,
+    "the bridge never printed its session file",
+  );
+
+  assert.equal(sessionFile, path.join(sessionDirectory, "session.json"));
+  assert.equal(statSync(sessionDirectory).mode & 0o777, 0o700);
+  assert.equal(statSync(sessionFile).mode & 0o777, 0o600);
+
+  child.kill("SIGTERM");
+  assert.equal(await withTimeout(code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 0);
+  assert.equal(existsSync(sessionFile), false);
+  assert.equal(existsSync(path.join(sessionDirectory, "bridge.sock")), false);
+});
+
+test("the bridge refuses a socket outside the session directory", async (t) => {
+  const base = tempDir(t);
+  const shared = path.join(base, "shared");
+  mkdirSync(shared);
+  chmodSync(shared, 0o755);
+
+  const child = spawn(
+    process.execPath,
+    [
+      MAIN,
+      "--socket",
+      path.join(shared, "bridge.sock"),
+      "--session-dir",
+      path.join(base, "session"),
+      "--workspace",
+      workspaceRoot(t),
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  t.after(() => {
+    child.kill("SIGKILL");
+  });
+  const code = exited(child);
+  const stderr = readAll(child.stderr as NodeJS.ReadableStream);
+
+  assert.equal(await withTimeout(code, ANSWER_TIMEOUT_MS, "the bridge never refused to start"), 1);
+  assert.match(await stderr, /session directory/);
+  // The bridge never locks down a directory it does not own.
+  assert.equal(statSync(shared).mode & 0o777, 0o755);
 });

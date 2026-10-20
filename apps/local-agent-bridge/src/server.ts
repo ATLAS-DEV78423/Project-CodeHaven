@@ -18,7 +18,7 @@ import {
 } from "@codehaven/contracts";
 import { tokensMatch } from "./auth.ts";
 import { gitStatus } from "./commands/git.ts";
-import { ProcessRegistry, ProcessSpawnError } from "./process-registry.ts";
+import { ProcessRegistry, ProcessSpawnError, type StoppedProcess } from "./process-registry.ts";
 import type { WorkspaceRegistry } from "./workspace.ts";
 
 /** The version the bridge reports in a handshake and in the session file. */
@@ -46,14 +46,13 @@ const readId = (frame: unknown): string => {
 };
 
 /**
- * The token and the protocol version of a handshake frame, however malformed
- * the frame is.
+ * The token of a handshake frame, however malformed the frame is.
  *
- * The strict request schema pins the protocol version, so a version mismatch
- * never reaches the dispatcher. Reading the two values loosely lets a handshake
- * be answered with its own error code instead of a generic one.
+ * The strict request schema accepts any positive protocol version, so the
+ * version is compared in the strict path. A frame whose shape cannot be parsed
+ * at all is still refused on its token: a wrong token never reaches a handler.
  */
-const readHandshake = (frame: unknown): { token: string; protocolVersion: number } | null => {
+const readHandshakeToken = (frame: unknown): string | null => {
   if (typeof frame !== "object" || frame === null) {
     return null;
   }
@@ -66,11 +65,7 @@ const readHandshake = (frame: unknown): { token: string; protocolVersion: number
     return null;
   }
   const token = (payload as { token?: unknown }).token;
-  const protocolVersion = (payload as { protocolVersion?: unknown }).protocolVersion;
-  if (typeof token !== "string" || typeof protocolVersion !== "number") {
-    return null;
-  }
-  return { token, protocolVersion };
+  return typeof token === "string" ? token : null;
 };
 
 /** True when `candidate` is `root` itself or lies inside it. */
@@ -137,24 +132,21 @@ export const createBridgeServer = (options: {
     const id = readId(frame);
     const request = bridgeRequestSchema.safeParse(frame);
     if (!request.success) {
-      const handshake = readHandshake(frame);
-      if (handshake !== null) {
-        if (!tokensMatch(token, handshake.token)) {
-          refuse(socket, id, "unauthorized", "the handshake token is not valid", true);
-          return;
-        }
-        if (handshake.protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
-          refuse(socket, id, "unsupported", "the protocol version is not supported", true);
-          return;
-        }
+      // A frame whose shape cannot be parsed at all is still refused on its
+      // token: a wrong token never reaches a handler.
+      const presented = readHandshakeToken(frame);
+      if (presented !== null && !tokensMatch(token, presented)) {
+        refuse(socket, id, "unauthorized", "the handshake token is not valid", true);
+        return;
       }
       refuse(socket, id, "invalid_request", "the frame is not a valid bridge request", false);
       return;
     }
 
     const { command, payload } = request.data;
+    const requestId = request.data.id;
     if (command !== "handshake" && !state.authenticated) {
-      refuse(socket, request.data.id, "unauthorized", "the connection must handshake first", true);
+      refuse(socket, requestId, "unauthorized", "the connection must handshake first", true);
       return;
     }
 
@@ -162,13 +154,11 @@ export const createBridgeServer = (options: {
       switch (command) {
         case "handshake": {
           if (!tokensMatch(token, payload.token)) {
-            refuse(
-              socket,
-              request.data.id,
-              "unauthorized",
-              "the handshake token is not valid",
-              true,
-            );
+            refuse(socket, requestId, "unauthorized", "the handshake token is not valid", true);
+            return;
+          }
+          if (payload.protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
+            refuse(socket, requestId, "unsupported", "the protocol version is not supported", true);
             return;
           }
           const result = parseContract(handshakeResultSchema, {
@@ -177,7 +167,7 @@ export const createBridgeServer = (options: {
             workspaces: workspaces.workspaces,
           });
           state.authenticated = true;
-          send(socket, { id: request.data.id, status: "ok", payload: result });
+          send(socket, { id: requestId, status: "ok", payload: result });
           logger.info("bridge.handshake.accepted", { count: result.workspaces.length });
           return;
         }
@@ -185,7 +175,7 @@ export const createBridgeServer = (options: {
           const result = parseContract(workspaceListResultSchema, {
             workspaces: workspaces.workspaces,
           });
-          send(socket, { id: request.data.id, status: "ok", payload: result });
+          send(socket, { id: requestId, status: "ok", payload: result });
           return;
         }
         case "process.launch": {
@@ -193,20 +183,14 @@ export const createBridgeServer = (options: {
             (entry) => entry.workspaceId === payload.workspaceId,
           );
           if (workspace === undefined) {
-            refuse(
-              socket,
-              request.data.id,
-              "invalid_request",
-              "the workspace is not approved",
-              false,
-            );
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
             return;
           }
           const resolved = workspaces.resolveCwd(payload.workspaceId, payload.cwd);
           if (resolved === null) {
             refuse(
               socket,
-              request.data.id,
+              requestId,
               "invalid_request",
               "the cwd is outside the approved workspace",
               false,
@@ -222,13 +206,13 @@ export const createBridgeServer = (options: {
             realRoot = realpathSync(workspace.root);
             realCwd = realpathSync(resolved);
           } catch {
-            refuse(socket, request.data.id, "invalid_request", "the cwd does not exist", false);
+            refuse(socket, requestId, "invalid_request", "the cwd does not exist", false);
             return;
           }
           if (!isInside(realRoot, realCwd)) {
             refuse(
               socket,
-              request.data.id,
+              requestId,
               "invalid_request",
               "the cwd is outside the approved workspace",
               false,
@@ -245,21 +229,31 @@ export const createBridgeServer = (options: {
             await processes.waitForSpawn(launched.processId);
           } catch (error) {
             const code = error instanceof ProcessSpawnError ? error.code : "internal";
-            refuse(socket, request.data.id, code, "the process could not be started", false);
+            refuse(socket, requestId, code, "the process could not be started", false);
             return;
           }
           const result = parseContract(processLaunchResultSchema, launched);
-          send(socket, { id: request.data.id, status: "ok", payload: result });
+          send(socket, { id: requestId, status: "ok", payload: result });
           return;
         }
         case "process.stop": {
           if (!processes.has(payload.processId)) {
-            refuse(socket, request.data.id, "not_found", "the process is not known", false);
+            refuse(socket, requestId, "not_found", "the process is not known", false);
             return;
           }
-          const stopped = await processes.stop(payload.processId);
+          let stopped: StoppedProcess;
+          try {
+            stopped = await processes.stop(payload.processId);
+          } catch (error) {
+            const code =
+              error instanceof ProcessSpawnError && error.code === "not_found"
+                ? "not_found"
+                : "internal";
+            refuse(socket, requestId, code, "the process could not be stopped", false);
+            return;
+          }
           const result = parseContract(processStopResultSchema, stopped);
-          send(socket, { id: request.data.id, status: "ok", payload: result });
+          send(socket, { id: requestId, status: "ok", payload: result });
           logger.info("bridge.process.stopped", {
             processId: result.processId,
             exitCode: result.exitCode,
@@ -271,13 +265,7 @@ export const createBridgeServer = (options: {
             (entry) => entry.workspaceId === payload.workspaceId,
           );
           if (workspace === undefined) {
-            refuse(
-              socket,
-              request.data.id,
-              "invalid_request",
-              "the workspace is not approved",
-              false,
-            );
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
             return;
           }
           const status = await gitStatus(workspace.root);
@@ -287,7 +275,13 @@ export const createBridgeServer = (options: {
             branch: status.branch,
             head: status.head,
           });
-          send(socket, { id: request.data.id, status: "ok", payload: result });
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        default: {
+          // A command the contract knows but this server does not answer is
+          // refused, so the client never waits for a response that never comes.
+          refuse(socket, requestId, "invalid_request", "the command is not supported", false);
           return;
         }
       }
@@ -295,7 +289,7 @@ export const createBridgeServer = (options: {
       logger.error("bridge.request.failed", {
         errorClass: error instanceof Error ? error.name : "unknown",
       });
-      refuse(socket, request.data.id, "internal", "the request could not be completed", false);
+      refuse(socket, requestId, "internal", "the request could not be completed", false);
     }
   };
 

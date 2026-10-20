@@ -79,9 +79,15 @@ export class ProcessRegistry {
       tracked.exitCode = code;
       tracked.signal = signal ?? null;
       tracked.exited = true;
+      // The child is gone: the registry does not keep it.
+      this.#processes.delete(processId);
     });
     const spawned = new Promise<void>((resolve, reject) => {
-      child.once("spawn", () => resolve());
+      child.once("spawn", () => {
+        // The outcome is known here, so the launch is logged only now.
+        input.logger.info("bridge.process.launched", { processId });
+        resolve();
+      });
       child.once("error", (error: NodeJS.ErrnoException) => {
         reject(new ProcessSpawnError(error.code === "ENOENT" ? "not_found" : "internal"));
       });
@@ -91,7 +97,6 @@ export class ProcessRegistry {
     spawned.catch(() => {});
     this.#spawned.set(processId, spawned);
 
-    input.logger.info("bridge.process.launched", { processId });
     return { processId, pid: child.pid ?? 0, startedAt: new Date().toISOString() };
   }
 
@@ -117,7 +122,9 @@ export class ProcessRegistry {
   /**
    * Stop a tracked process: SIGTERM first, SIGKILL after the grace period.
    *
-   * The result carries the exit code or the signal that ended the process.
+   * The result carries the exit code or the signal that ended the process. A
+   * child that cannot be reaped never closes, so the stop settles on the
+   * deadline with the signal it sent.
    */
   async stop(
     processId: string,
@@ -128,14 +135,19 @@ export class ProcessRegistry {
       throw new ProcessSpawnError("not_found");
     }
     if (!tracked.exited) {
+      let settle: (result: { code: number | null; signal: NodeJS.Signals | null }) => void = () => {
+        // The promise executor replaces this before the promise is awaited.
+      };
       const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
         (resolve) => {
+          settle = resolve;
           tracked.child.once("close", (code, signal) => resolve({ code, signal }));
         },
       );
       tracked.child.kill("SIGTERM");
       const timer = setTimeout(() => {
         tracked.child.kill("SIGKILL");
+        settle({ code: null, signal: "SIGKILL" });
       }, timeoutMs);
       timer.unref();
       const { code, signal } = await closed;
