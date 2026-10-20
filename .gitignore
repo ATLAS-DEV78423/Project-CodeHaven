@@ -1,6 +1,6 @@
-# Independent checkout of microsoft/vscode; tracked by its own repo.
-/vscode/
-node_modules/
+# Independent checkout of microsoft/vscode: its working tree is vendored in this
+# repository, but its own git directory is not (git never tracks a .git dir).
+/vscode/.git-local/
 
 # graphify runtime state (keep the graph + report)
 .graphify/studio/
@@ -11,11 +11,14 @@ node_modules/
 .graphify/scope.json
 .graphify/cost.json
 .graphify/manifest.json
+.graphify/.graphify_describe_pending
 
 # toolchain output
-node_modules/
 dist/
 *.tsbuildinfo
 .pnpm-store/
 .superpowers/
-.graphify/.graphify_describe_pending
+
+# pnpm regenerates these on every install (machine-specific paths)
+node_modules/.modules.yaml
+node_modules/.pnpm-workspace-state-v1.json
