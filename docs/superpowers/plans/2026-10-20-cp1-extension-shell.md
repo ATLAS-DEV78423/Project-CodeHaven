@@ -39,7 +39,7 @@ The five failure classes most likely to hurt a user even when the happy path wor
 2. **Local execution without an explicit user action.** Opening a workspace, granting trust, or activating the window must not start the bridge, spawn a process, run Git, or make a network request. A user who never asks for collaboration gets a static editor.
 3. **The untrusted-workspace boundary.** In an untrusted workspace the extension must refuse to connect the bridge, must say why, and must not be recoverable into a connected state without trust being granted.
 4. **A state the user cannot act on.** Every state shown in the view or the status bar must name the next action, and every action must be reachable. The status bar is never the only place an error appears.
-5. **A shipped bundle that does not match the source.** The packaged `dist/extension.js` must contain the shell's code, must keep `vscode` external (the editor provides it), and must not resolve the workspace packages at runtime.
+5. **A shipped bundle that does not match the source.** The packaged `dist/extension.cjs` must contain the shell's code, must keep `vscode` external (the editor provides it), and must not resolve the workspace packages at runtime.
 
 ---
 
@@ -481,7 +481,7 @@ git commit -m "feat(extension): add the shell activation and commands"
 
 **Interfaces:**
 - Consumes: `ShellHost`, `activateShell`, `COMMAND_IDS`, the model, and the bridge client (`connectBridge` from `./bridge-client/client.ts`).
-- Produces: `dist/extension.js` — the packaged extension.
+- Produces: `dist/extension.cjs` — the packaged extension.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -582,6 +582,6 @@ git commit -m "feat(extension): add the VS Code adapter and extension entry poin
 
 ## Implementation Amendments (recorded after execution)
 
-1. **The bundle is `dist/extension.cjs`, not `dist/extension.js`.** The package is `"type": "module"` and the editor decides how to load an extension entry point by its file extension: a `.cjs` entry point is loaded with `require`, anything else with `import()`. A `.js` entry point under `"type": "module"` would therefore be loaded as ESM, and the bundle's `require("vscode")` would throw `ReferenceError: require is not defined in ES module scope` on activation. The alternative remedies (a nested `dist/package.json` with `{"type":"commonjs"}`, or an ESM bundle) either depend on Node's CommonJS named-export detection — which can fail SILENTLY, leaving an extension that never activates — or contradict the CommonJS constraint. Cost if wrong: the bundle file name changes and `main` follows it.
+1. **The bundle is `dist/extension.cjs`, not `dist/extension.cjs`.** The package is `"type": "module"` and the editor decides how to load an extension entry point by its file extension: a `.cjs` entry point is loaded with `require`, anything else with `import()`. A `.js` entry point under `"type": "module"` would therefore be loaded as ESM, and the bundle's `require("vscode")` would throw `ReferenceError: require is not defined in ES module scope` on activation. The alternative remedies (a nested `dist/package.json` with `{"type":"commonjs"}`, or an ESM bundle) either depend on Node's CommonJS named-export detection — which can fail SILENTLY, leaving an extension that never activates — or contradict the CommonJS constraint. Cost if wrong: the bundle file name changes and `main` follows it.
 2. **The activity-bar container icon is `$(organization)`, not `organization`.** A bare string is not a codicon reference: the editor's `ThemeIcon.fromString` only matches the `$(name)` form, so a bare value is treated as a FILE PATH relative to the extension and the container renders no icon. Cost if wrong: one manifest value.
 3. **The bundle test asserts the INTENT of "no `node_modules`", not the literal string.** esbuild writes a path comment per bundled file and pnpm's store path contains `node_modules`, so the literal assertion can never hold. The shipped test strips the comments and asserts that no `node_modules` appears in the emitted code and that every `require()` targets a builtin or `vscode` — a stronger check than the original wording.
