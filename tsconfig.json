@@ -1,4 +1,8 @@
 {
   "files": [],
-  "references": [{ "path": "packages/contracts" }, { "path": "apps/local-agent-bridge" }]
+  "references": [
+    { "path": "packages/contracts" },
+    { "path": "apps/local-agent-bridge" },
+    { "path": "apps/desktop-extension" }
+  ]
 }

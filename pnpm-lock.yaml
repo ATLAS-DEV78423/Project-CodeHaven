@@ -176,6 +176,12 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  apps/desktop-extension:
+    dependencies:
+      '@codehaven/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+
   apps/local-agent-bridge:
     dependencies:
       '@codehaven/contracts':
