@@ -7,5 +7,5 @@
     "declarationMap": false,
     "types": ["node"]
   },
-  "include": ["packages/*/test/**/*.ts", "tests/**/*.ts"]
+  "include": ["packages/*/test/**/*.ts", "apps/*/test/**/*.ts", "tests/**/*.ts"]
 }

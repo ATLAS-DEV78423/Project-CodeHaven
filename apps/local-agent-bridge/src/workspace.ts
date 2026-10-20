@@ -1,0 +1,54 @@
+import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
+import path from "node:path";
+import { type BridgeWorkspace, workspaceIdSchema } from "@codehaven/contracts";
+
+/** The approved workspaces, and the rule that keeps a cwd inside one of their roots. */
+export class WorkspaceRegistry {
+  readonly workspaces: BridgeWorkspace[];
+  readonly #roots: Map<string, string>;
+
+  constructor(roots: string[]) {
+    if (roots.length === 0) {
+      throw new Error("at least one workspace root is required");
+    }
+    const workspaces: BridgeWorkspace[] = [];
+    const rootsById = new Map<string, string>();
+    for (const root of roots) {
+      const resolved = path.resolve(root);
+      if (!statSync(resolved).isDirectory()) {
+        throw new Error(`workspace root is not a directory: ${resolved}`);
+      }
+      const workspaceId = workspaceIdSchema.parse(randomUUID());
+      workspaces.push({ workspaceId, root: resolved });
+      rootsById.set(workspaceId, resolved);
+    }
+    this.workspaces = workspaces;
+    this.#roots = rootsById;
+  }
+
+  has(workspaceId: string): boolean {
+    return this.#roots.has(workspaceId);
+  }
+
+  /**
+   * The absolute cwd when it lies inside the workspace root, otherwise null.
+   * A cwd that leaves the root by `..` or by an unrelated absolute path is rejected.
+   */
+  resolveCwd(workspaceId: string, cwd: string): string | null {
+    const root = this.#roots.get(workspaceId);
+    if (root === undefined) {
+      return null;
+    }
+    const resolved = path.resolve(cwd);
+    const relative = path.relative(root, resolved);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      return null;
+    }
+    return resolved;
+  }
+}
+
+/** Build a registry over the given roots, one workspace id per root. */
+export const createWorkspaceRegistry = (roots: string[]): WorkspaceRegistry =>
+  new WorkspaceRegistry(roots);

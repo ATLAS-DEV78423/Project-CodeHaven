@@ -11,7 +11,7 @@
     "format": "biome format --write .",
     "format:check": "biome format .",
     "typecheck": "tsc --build && tsc -p tsconfig.test.json",
-    "test": "node --test \"packages/*/test/**/*.test.ts\"",
+    "test": "node --test \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
     "test:integration": "node --test \"tests/integration/**/*.test.ts\"",
     "test:e2e": "node --test \"tests/e2e/**/*.test.ts\"",
     "build": "tsc --build"
