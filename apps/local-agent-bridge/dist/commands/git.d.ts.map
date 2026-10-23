@@ -1,0 +1,1 @@
+{"version":3,"file":"git.d.ts","sourceRoot":"","sources":["../../src/commands/git.ts"],"names":[],"mappings":"AAEA,yEAAyE;AACzE,MAAM,WAAW,SAAS;IACxB,cAAc,EAAE,MAAM,CAAC;IACvB,MAAM,EAAE,MAAM,GAAG,IAAI,CAAC;IACtB,IAAI,EAAE,MAAM,GAAG,IAAI,CAAC;CACrB;AAoBD;;;;;GAKG;AACH,eAAO,MAAM,SAAS,GAAU,eAAe,MAAM,KAAG,OAAO,CAAC,SAAS,CAaxE,CAAC"}

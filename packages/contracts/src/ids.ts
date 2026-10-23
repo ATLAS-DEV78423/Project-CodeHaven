@@ -12,6 +12,11 @@ export const laneIdSchema = uuidSchema.brand<"LaneId">();
 export const planStepIdSchema = uuidSchema.brand<"PlanStepId">();
 export const eventIdSchema = uuidSchema.brand<"EventId">();
 export const snapshotIdSchema = uuidSchema.brand<"SnapshotId">();
+// An agent is not a user: the memory fabric keeps the two apart so an agent
+// can never be mistaken for the human who owns it.
+export const agentIdSchema = uuidSchema.brand<"AgentId">();
+// A system actor speaks for the platform itself, not for any user or agent.
+export const systemActorIdSchema = uuidSchema.brand<"SystemActorId">();
 
 export type UserId = z.infer<typeof userIdSchema>;
 export type DeviceId = z.infer<typeof deviceIdSchema>;
@@ -21,10 +26,18 @@ export type LaneId = z.infer<typeof laneIdSchema>;
 export type PlanStepId = z.infer<typeof planStepIdSchema>;
 export type EventId = z.infer<typeof eventIdSchema>;
 export type SnapshotId = z.infer<typeof snapshotIdSchema>;
+export type AgentId = z.infer<typeof agentIdSchema>;
+export type SystemActorId = z.infer<typeof systemActorIdSchema>;
 
 const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;
 
-const hasControlCharacter = (value: string): boolean =>
+/**
+ * Whether a value carries a control character.
+ *
+ * Shared by every schema that accepts free text: a control character in a
+ * path, a name, or a symbol is how a terminal escape or a NUL rides along.
+ */
+export const hasControlCharacter = (value: string): boolean =>
   [...value].some((character) => (character.codePointAt(0) ?? 0) < 0x20);
 
 export const repoRelativePathSchema = z

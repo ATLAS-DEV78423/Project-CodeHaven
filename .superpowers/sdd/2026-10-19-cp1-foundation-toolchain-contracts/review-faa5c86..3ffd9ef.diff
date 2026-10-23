@@ -1,0 +1,823 @@
+# Review package: faa5c86..HEAD
+
+## Commits
+3ffd9ef chore: establish platform toolchain and workspace skeleton
+00f5d5a docs: use zod v4 strictObject in plan schemas
+
+## Files changed
+ .github/workflows/ci.yml                           |  26 ++
+ .gitignore                                         |   7 +
+ AGENTS.md                                          |  18 +-
+ LOOPS.md                                           |   8 +
+ biome.json                                         |  22 ++
+ ...026-10-19-cp1-foundation-toolchain-contracts.md |  20 +-
+ package.json                                       |  24 ++
+ packages/contracts/package.json                    |  20 ++
+ packages/contracts/src/index.ts                    |   1 +
+ packages/contracts/test/smoke.test.ts              |   7 +
+ packages/contracts/tsconfig.json                   |   9 +
+ pnpm-lock.yaml                                     | 316 +++++++++++++++++++++
+ pnpm-workspace.yaml                                |   4 +
+ tests/integration/package.json                     |   9 +
+ tests/integration/smoke.test.ts                    |   7 +
+ tsconfig.base.json                                 |  24 ++
+ tsconfig.json                                      |   4 +
+ tsconfig.test.json                                 |  11 +
+ 18 files changed, 523 insertions(+), 14 deletions(-)
+
+## Diff
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..86042fb
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,26 @@
++name: ci
++
++on:
++  push:
++  pull_request:
++
++jobs:
++  check:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: pnpm/action-setup@v4
++        with:
++          version: 12.14.0
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 26
++          cache: pnpm
++      - run: pnpm install --frozen-lockfile
++      - run: pnpm lint
++      - run: pnpm format:check
++      - run: pnpm typecheck
++      - run: pnpm test
++      - run: pnpm test:integration
++      - run: pnpm test:e2e
++      - run: pnpm build
+diff --git a/.gitignore b/.gitignore
+index f75ebc3..61d003c 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -4,10 +4,17 @@ node_modules/
+ 
+ # graphify runtime state (keep the graph + report)
+ .graphify/studio/
+ .graphify/cache/
+ .graphify/ontology/
+ .graphify/branch.json
+ .graphify/worktree.json
+ .graphify/scope.json
+ .graphify/cost.json
+ .graphify/manifest.json
++
++# toolchain output
++node_modules/
++dist/
++*.tsbuildinfo
++.pnpm-store/
++.superpowers/
+diff --git a/AGENTS.md b/AGENTS.md
+index 3f830b2..aca9121 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -83,39 +83,49 @@ When a session finishes, call `memorix_session_end` with a short structured summ
+ | `memorix_media` | Inspect or import controlled local media |
+ ## CodeHaven platform (project notes)
+ 
+ This repository is the **platform monorepo** of the Co-Session IDE. The VS Code editor fork is an
+ independent checkout in `vscode/` (gitignored, own repo) — never import from it and never patch the
+ editor core from here.
+ 
+ ### Current layout
+ 
+ - `references and planning/` — architecture blueprint, backend blueprint, roadmap (source of truth)
++- `docs/superpowers/plans/` — implementation plans
+ - `.opencode/` — Memorix integration files (plugin, skills) for this project
++- `packages/contracts/` — the wire-shape authority (zod schemas); source files land with CP1.2
++- `tests/integration/` — cross-package integration suite
+ 
+-### Target layout (planned, not yet created — see the roadmap)
++### Target layout (see the roadmap)
+ 
+ - `apps/*` — desktop extension, local agent bridge, API
+ - `packages/*` — contracts, collaboration-domain, db, git-sync, index-core, agent-core, context-core
+ - `tests/*` — integration and e2e suites
+ - `tasks/` — PRDs
+ 
+-### Planned toolchain
++### Toolchain
+ 
+ - pnpm workspaces, Node 26, TypeScript 6 with project references.
+-- Tests use the Node built-in test runner (`node --test`) — do not add a test framework dependency.
+-- Lint and format use Biome; the editor fork keeps its own ESLint setup.
++- Stable commands: `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm build`.
++- Biome is the only linter and formatter — do not add ESLint or Prettier; the editor fork keeps its own ESLint setup.
++- `node --test` is the only test runner — do not add a test framework dependency.
+ - Source is ESM with `nodenext`; relative imports must carry the explicit `.ts` extension.
++- The editor fork in `vscode/` stays outside the workspace, outside Biome's scan, and outside every build.
+ 
+ ### Architecture constraints (non-negotiable)
+ 
+ - Repository source, prompts, transcripts, and provider credentials never reach the backend or logs.
+ - Logs carry IDs, timings, counts, and result codes only.
+ - Local process launch uses an argument array, never a shell string, and only inside a trusted workspace.
+ - `packages/contracts` owns every wire shape and validates at runtime on both ends.
+ - Every write endpoint and realtime channel is authenticated, workspace-scoped, and authorized.
+ 
+ ### Reference documents
+ 
+ - `references and planning/development-roadmap-and-checkpoints.md` — checkpoints and exit gates
+ - `references and planning/implementation-plan.md` — phase task lists
+ - `references and planning/architecture-blueprint.md` — module boundaries and locked decisions
++- `docs/superpowers/plans/2026-10-19-cp1-foundation-toolchain-contracts.md` — the active CP1 plan
++
++### Current checkpoint
++
++CP1 — CP1.1 (platform toolchain) and CP1.2 (versioned contracts) in progress.
+diff --git a/LOOPS.md b/LOOPS.md
+new file mode 100644
+index 0000000..8ecef22
+--- /dev/null
++++ b/LOOPS.md
+@@ -0,0 +1,8 @@
++# Project loops
++
++## Plan → implement → review → verify
++
++One bounded pass over one task of the current implementation plan.
++
++Prompt:
++> Implement exactly one task from the plan in this repository. Run the plan's narrow test, then the full check set (`pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm build`), fix what fails, and commit with a conventional commit message. Review the diff for secrets, source uploads, authorization gaps, and unsafe process execution. Stop when the task's tests pass and the commit exists, or when the same failure survives three attempts — then report the blocker instead of guessing.
+diff --git a/biome.json b/biome.json
+new file mode 100644
+index 0000000..ed7ce91
+--- /dev/null
++++ b/biome.json
+@@ -0,0 +1,22 @@
++{
++  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
++  "files": {
++    "includes": [
++      "**",
++      "!vscode",
++      "!.graphify",
++      "!.opencode",
++      "!pnpm-lock.yaml",
++      "!**/dist",
++      "!**/node_modules"
++    ]
++  },
++  "formatter": {
++    "enabled": true,
++    "indentStyle": "space",
++    "indentWidth": 2,
++    "lineWidth": 100
++  },
++  "linter": { "enabled": true, "rules": { "recommended": true } },
++  "assist": { "actions": { "source": { "organizeImports": "on" } } }
++}
+diff --git a/docs/superpowers/plans/2026-10-19-cp1-foundation-toolchain-contracts.md b/docs/superpowers/plans/2026-10-19-cp1-foundation-toolchain-contracts.md
+index 0995084..f043753 100644
+--- a/docs/superpowers/plans/2026-10-19-cp1-foundation-toolchain-contracts.md
++++ b/docs/superpowers/plans/2026-10-19-cp1-foundation-toolchain-contracts.md
+@@ -427,21 +427,21 @@ Requirements, exactly:
+ - `export const uuidSchema = z.string().regex(UUID_PATTERN, "must be a lowercase canonical UUID");`
+ - Each domain identifier schema is `uuidSchema.brand<"<Name>">()` with the brand name matching the schema name minus `Schema`: `userIdSchema` → `'UserId'`, `deviceIdSchema` → `'DeviceId'`, `workspaceIdSchema` → `'WorkspaceId'`, `sessionIdSchema` → `'SessionId'`, `laneIdSchema` → `'LaneId'`, `planStepIdSchema` → `'PlanStepId'`, `eventIdSchema` → `'EventId'`, `snapshotIdSchema` → `'SnapshotId'`.
+ - Each identifier type is exported as `export type UserId = z.infer<typeof userIdSchema>;` (and the same for the other seven).
+ - `repoRelativePathSchema` is a `z.string()` with `.min(1).max(1024)` and one `.refine()` whose predicate returns `true` only when ALL of these hold:
+   - the string contains no character with code point `< 0x20` (this rejects NUL and other control characters);
+   - the string contains no `\` (backslash);
+   - the string does not start with `/`;
+   - the string does not match `/^[A-Za-z]:/` (no Windows drive letter);
+   - splitting on `/` yields no segment that is `""`, `"."`, or `".."`.
+   The refine message must be `"must be a repository-relative path"`.
+-- `workspaceIdentitySchema` is `z.object({ workspaceId: workspaceIdSchema, repositoryRoot: z.string().min(1).max(4096).refine((v) => v.startsWith("/") || /^[A-Za-z]:[\\/]/.test(v), "must be an absolute path") }).strict()`.
++- `workspaceIdentitySchema` is `z.strictObject({ workspaceId: workspaceIdSchema, repositoryRoot: z.string().min(1).max(4096).refine((v) => v.startsWith("/") || /^[A-Za-z]:[\\/]/.test(v), "must be an absolute path") })`.
+ 
+ No `enum`, no `namespace`, no parameter properties (the package is `erasableSyntaxOnly`).
+ 
+ - [ ] **Step 4: Run the test to verify it passes**
+ 
+ Run: `node --test packages/contracts/test/ids.test.ts`
+ 
+ Expected: PASS, 1 test file, all assertions green.
+ 
+ - [ ] **Step 5: Run the package checks**
+@@ -493,24 +493,24 @@ git commit -m "feat(contracts): add identifier and repository path schemas"
+ Run: `node --test packages/contracts/test/schemas.test.ts`
+ 
+ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/schemas.ts`.
+ 
+ - [ ] **Step 3: Implement `packages/contracts/src/schemas.ts`**
+ 
+ Exactly:
+ 
+ - `export const workspaceRoleSchema = z.enum(["owner", "editor", "commenter", "viewer"]);`
+ - `export const sessionLifecycleSchema = z.enum(["draft", "active", "review", "completed", "archived"]);`
+-- `indexHitSchema` = `z.object({ id: z.string().min(1).max(128), path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/), reason: z.enum(["exact_path", "name_match", "fts", "symbol", "recent_session"]), excerpt: z.string().max(2000) }).strict()`
+-- `contextManifestSchema` = `z.object({ entries: z.array(z.object({ path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/), category: z.enum(["prompt", "instruction", "memory", "index_hit", "plan"]), reason: z.string().min(1).max(200), memoryIds: z.array(z.string().min(1).max(64)).max(50) })).max(500), approxBytes: z.number().int().nonnegative() }).strict()`
++- `indexHitSchema` = `z.strictObject({ id: z.string().min(1).max(128), path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/), reason: z.enum(["exact_path", "name_match", "fts", "symbol", "recent_session"]), excerpt: z.string().max(2000) })`
++- `contextManifestSchema` = `z.strictObject({ entries: z.array(z.strictObject({ path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/), category: z.enum(["prompt", "instruction", "memory", "index_hit", "plan"]), reason: z.string().min(1).max(200), memoryIds: z.array(z.string().min(1).max(64)).max(50) })).max(500), approxBytes: z.number().int().nonnegative() })`
+   - The manifest carries hashes, ranges, categories, and reasons only — never raw source text.
+-- `snapshotMetadataSchema` = `z.object({ snapshotId: snapshotIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema, laneId: laneIdSchema, baseCommit: z.string().regex(/^[0-9a-f]{40}$/), commit: z.string().regex(/^[0-9a-f]{40}$/), tree: z.string().regex(/^[0-9a-f]{40}$/), ref: z.string().min(1).max(255), authorId: userIdSchema, deviceId: deviceIdSchema, idempotencyKey: z.string().min(1).max(128), createdAt: isoTimestampSchema, state: z.enum(["local", "published", "reviewed", "applied", "merged", "conflicted"]) }).strict()`
++- `snapshotMetadataSchema` = `z.strictObject({ snapshotId: snapshotIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema, laneId: laneIdSchema, baseCommit: z.string().regex(/^[0-9a-f]{40}$/), commit: z.string().regex(/^[0-9a-f]{40}$/), tree: z.string().regex(/^[0-9a-f]{40}$/), ref: z.string().min(1).max(255), authorId: userIdSchema, deviceId: deviceIdSchema, idempotencyKey: z.string().min(1).max(128), createdAt: isoTimestampSchema, state: z.enum(["local", "published", "reviewed", "applied", "merged", "conflicted"]) })`
+ - `isoTimestampSchema` is `z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/)` — UTC only, `Z` suffix. Define it in `src/schemas.ts` and export it.
+ - Export the inferred types from this file: `WorkspaceRole`, `SessionLifecycle`, `IndexHit`, `ContextManifest`, `SnapshotMetadata` (each `z.infer<typeof ...Schema>`).
+ 
+ - [ ] **Step 4: Run the test to verify it passes**
+ 
+ Run: `node --test packages/contracts/test/schemas.test.ts`
+ 
+ Expected: PASS, all assertions green.
+ 
+ - [ ] **Step 5: Run the package checks**
+@@ -563,24 +563,24 @@ Run: `node --test packages/contracts/test/events.test.ts`
+ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/events.ts`.
+ 
+ - [ ] **Step 3: Implement `packages/contracts/src/events.ts`**
+ 
+ Exactly:
+ 
+ - `export const EVENT_PAYLOAD_MAX_BYTES = 65_536;` (64 KiB)
+ - `export const EVENT_PAYLOAD_MAX_KEYS = 64;`
+ - `export const eventSchemaVersionSchema = z.literal(1);` — the only supported version. A future version bumps this constant and the schema; it never widens silently.
+ - `export const eventTypeSchema = z.string().min(1).max(64).regex(/^[a-z]+(?:\.[a-z_]+)+$/, "must be a lowercase dotted event type");`
+-- `durableEventSchema` = `z.object({ eventId: eventIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema.optional(), sequence: z.number().int().nonnegative(), type: eventTypeSchema, schemaVersion: eventSchemaVersionSchema, actorId: userIdSchema, occurredAt: isoTimestampSchema, payload: z.record(z.string(), z.unknown()) }).strict().refine((event) => Object.keys(event.payload).length <= EVENT_PAYLOAD_MAX_KEYS, "payload has too many keys").refine((event) => Buffer.byteLength(JSON.stringify(event.payload), "utf8") <= EVENT_PAYLOAD_MAX_BYTES, "payload is too large")`
++- `durableEventSchema` = `z.strictObject({ eventId: eventIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema.optional(), sequence: z.number().int().nonnegative(), type: eventTypeSchema, schemaVersion: eventSchemaVersionSchema, actorId: userIdSchema, occurredAt: isoTimestampSchema, payload: z.record(z.string(), z.unknown()) }).refine((event) => Object.keys(event.payload).length <= EVENT_PAYLOAD_MAX_KEYS, "payload has too many keys").refine((event) => Buffer.byteLength(JSON.stringify(event.payload), "utf8") <= EVENT_PAYLOAD_MAX_BYTES, "payload is too large")`
+   - The byte cap uses `Buffer.byteLength(JSON.stringify(...), "utf8")`. If `Buffer` typing is unavailable in the package's tsconfig, use `new TextEncoder().encode(JSON.stringify(...)).length` — but `@types/node` is a dev dependency of the package, so `Buffer` is available.
+   - `payload` defaults to `{}` when absent: declare it `z.record(z.string(), z.unknown()).default({})`.
+-- `export const eventCursorSchema = z.object({ workspaceId: workspaceIdSchema, lastSequence: z.number().int().nonnegative() }).strict();`
++- `export const eventCursorSchema = z.strictObject({ workspaceId: workspaceIdSchema, lastSequence: z.number().int().nonnegative() });`
+ - Export the inferred types `DurableEvent` and `EventCursor`.
+ 
+ - [ ] **Step 4: Run the test to verify it passes**
+ 
+ Run: `node --test packages/contracts/test/events.test.ts`
+ 
+ Expected: PASS, all assertions green.
+ 
+ - [ ] **Step 5: Run the package checks**
+ 
+@@ -625,21 +625,21 @@ git commit -m "feat(contracts): add durable event envelope and cursor schemas"
+ 
+ Run: `node --test packages/contracts/test/errors.test.ts`
+ 
+ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/errors.ts`.
+ 
+ - [ ] **Step 3: Implement `packages/contracts/src/errors.ts`**
+ 
+ Exactly:
+ 
+ - `export const errorCodeSchema = z.enum(["unauthorized", "forbidden", "not_found", "invalid_request", "conflict", "rate_limited", "unsupported", "internal"]);`
+-- `export const errorEnvelopeSchema = z.object({ code: errorCodeSchema, message: z.string().min(1).max(500), correlationId: uuidSchema.optional(), details: z.record(z.string(), z.unknown()).optional() }).strict();`
++- `export const errorEnvelopeSchema = z.strictObject({ code: errorCodeSchema, message: z.string().min(1).max(500), correlationId: uuidSchema.optional(), details: z.record(z.string(), z.unknown()).optional() });`
+ - `export class ContractValidationError extends Error` with:
+   - `readonly issues: ReadonlyArray<{ path: string; message: string }>;`
+   - constructor takes `issues: ReadonlyArray<{ path: string; message: string }>` and calls `super("contract validation failed")` — the message never embeds the rejected value.
+ - `export function parseContract<T>(schema: z.ZodType<T>, value: unknown): T` — calls `schema.safeParse(value)`; on success returns `result.data`; on failure throws `new ContractValidationError(result.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })))`.
+   - `issue.message` comes from the schema's own messages; the rejected value is not included. zod's default messages never embed the received value; the schema messages in this package are all static strings.
+ - Export the inferred types: `export type ErrorCode = z.infer<typeof errorCodeSchema>;` and `export type ErrorEnvelope = z.infer<typeof errorEnvelopeSchema>;`.
+ 
+ - [ ] **Step 4: Run the test to verify it passes**
+ 
+ Run: `node --test packages/contracts/test/errors.test.ts`
+@@ -690,24 +690,24 @@ git commit -m "feat(contracts): add error envelope and typed validation error"
+ 
+ Run: `node --test packages/contracts/test/capabilities.test.ts`
+ 
+ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/capabilities.ts`.
+ 
+ - [ ] **Step 3: Implement `packages/contracts/src/capabilities.ts`**
+ 
+ Exactly:
+ 
+ - `export const providerIdSchema = z.enum(["opencode", "codex", "claude-code", "generic"]);`
+-- `export const agentCapabilitiesSchema = z.object({ structuredEvents: z.boolean(), approvals: z.boolean(), cancellation: z.boolean(), resume: z.boolean(), hooks: z.boolean(), modelSelection: z.boolean(), transcriptExport: z.boolean(), localOnly: z.literal(true) }).strict();`
+-- `export const agentCapabilityManifestSchema = z.object({ providerId: providerIdSchema, providerVersion: z.string().min(1).max(64), capabilities: agentCapabilitiesSchema, detectedAt: isoTimestampSchema }).strict();`
++- `export const agentCapabilitiesSchema = z.strictObject({ structuredEvents: z.boolean(), approvals: z.boolean(), cancellation: z.boolean(), resume: z.boolean(), hooks: z.boolean(), modelSelection: z.boolean(), transcriptExport: z.boolean(), localOnly: z.literal(true) });`
++- `export const agentCapabilityManifestSchema = z.strictObject({ providerId: providerIdSchema, providerVersion: z.string().min(1).max(64), capabilities: agentCapabilitiesSchema, detectedAt: isoTimestampSchema });`
+ - `export const agentStateSchema = z.enum(["queued", "running", "waiting-approval", "blocked", "completed", "failed"]);`
+-- `export const agentEventSchema = z.object({ type: z.enum(["session_started", "status_changed", "progress_summary", "approval_waiting", "files_changed", "session_finished", "session_error"]), agentState: agentStateSchema, occurredAt: isoTimestampSchema, detail: z.string().max(500).optional(), changedPaths: z.array(repoRelativePathSchema).max(200).optional() }).strict();`
++- `export const agentEventSchema = z.strictObject({ type: z.enum(["session_started", "status_changed", "progress_summary", "approval_waiting", "files_changed", "session_finished", "session_error"]), agentState: agentStateSchema, occurredAt: isoTimestampSchema, detail: z.string().max(500).optional(), changedPaths: z.array(repoRelativePathSchema).max(200).optional() });`
+   - `detail` is a short, non-transcript status line. A provider's native transcript text must never be carried here.
+ - Export the inferred types from this file: `ProviderId`, `AgentCapabilities`, `AgentCapabilityManifest`, `AgentState`, `AgentEvent` (each `z.infer<typeof ...Schema>`).
+ 
+ - [ ] **Step 4: Run the test to verify it passes**
+ 
+ Run: `node --test packages/contracts/test/capabilities.test.ts`
+ 
+ Expected: PASS, all assertions green.
+ 
+ - [ ] **Step 5: Run the package checks**
+diff --git a/package.json b/package.json
+new file mode 100644
+index 0000000..740d419
+--- /dev/null
++++ b/package.json
+@@ -0,0 +1,24 @@
++{
++  "name": "codehaven",
++  "private": true,
++  "type": "module",
++  "packageManager": "pnpm@12.14.0",
++  "engines": {
++    "node": ">=26.7.0"
++  },
++  "scripts": {
++    "lint": "biome lint .",
++    "format": "biome format --write .",
++    "format:check": "biome format .",
++    "typecheck": "tsc --build && tsc -p tsconfig.test.json",
++    "test": "node --test \"packages/*/test/**/*.test.ts\"",
++    "test:integration": "node --test \"tests/integration/**/*.test.ts\"",
++    "test:e2e": "node --test \"tests/e2e/**/*.test.ts\"",
++    "build": "tsc --build"
++  },
++  "devDependencies": {
++    "@biomejs/biome": "2.5.15",
++    "@types/node": "26.6.5",
++    "typescript": "6.0.3"
++  }
++}
+diff --git a/packages/contracts/package.json b/packages/contracts/package.json
+new file mode 100644
+index 0000000..5062fed
+--- /dev/null
++++ b/packages/contracts/package.json
+@@ -0,0 +1,20 @@
++{
++  "name": "@codehaven/contracts",
++  "version": "0.1.0",
++  "private": true,
++  "type": "module",
++  "exports": {
++    ".": "./src/index.ts"
++  },
++  "types": "./src/index.ts",
++  "scripts": {
++    "build": "tsc --build"
++  },
++  "dependencies": {
++    "zod": "4.6.7"
++  },
++  "devDependencies": {
++    "@types/node": "26.6.5",
++    "typescript": "6.0.3"
++  }
++}
+diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
+new file mode 100644
+index 0000000..cb0ff5c
+--- /dev/null
++++ b/packages/contracts/src/index.ts
+@@ -0,0 +1 @@
++export {};
+diff --git a/packages/contracts/test/smoke.test.ts b/packages/contracts/test/smoke.test.ts
+new file mode 100644
+index 0000000..e4951da
+--- /dev/null
++++ b/packages/contracts/test/smoke.test.ts
+@@ -0,0 +1,7 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { z } from "zod";
++
++test("zod is resolvable and validates", () => {
++  assert.equal(z.string().parse("ok"), "ok");
++});
+diff --git a/packages/contracts/tsconfig.json b/packages/contracts/tsconfig.json
+new file mode 100644
+index 0000000..40963af
+--- /dev/null
++++ b/packages/contracts/tsconfig.json
+@@ -0,0 +1,9 @@
++{
++  "extends": "../../tsconfig.base.json",
++  "compilerOptions": {
++    "rootDir": "src",
++    "outDir": "dist",
++    "tsBuildInfoFile": "dist/.tsbuildinfo"
++  },
++  "include": ["src/**/*.ts"]
++}
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+new file mode 100644
+index 0000000..fc4e79c
+--- /dev/null
++++ b/pnpm-lock.yaml
+@@ -0,0 +1,316 @@
++---
++lockfileVersion: '9.0'
++
++importers:
++
++  .:
++    configDependencies: {}
++    packageManagerDependencies:
++      pnpm:
++        specifier: 12.14.0
++        version: 12.14.0
++
++packages:
++
++  '@pnpm/exe.android-arm64@12.14.0':
++    resolution: {integrity: sha512-+iSh7x21C3A2hqc+Z0ZmbKTcn6YNlzrXM142PsnQH/dLj0DYxFzoBvc6XAnL/yfQ5nnH2ebBiRj/zVxr61fZbQ==}
++    cpu: [arm64]
++    os: [android]
++
++  '@pnpm/exe.android-x64@12.14.0':
++    resolution: {integrity: sha512-qT+0LqEr2wBVaxcG2T8cX/R8SSRz2Rvpp8nRR4fh8tnGUZRch87gFmsHUAoSQh7w6j1h0qTjrA384j4xi8frvw==}
++    cpu: [x64]
++    os: [android]
++
++  '@pnpm/exe.darwin-arm64@12.14.0':
++    resolution: {integrity: sha512-tnrdUB8ecJoehuKKqi1YHCBVl61xtJ9XVGcx5EviC6fWO4DeGI8GtXrjvJxDBM3nuVjJeWistgsUp/N142x4sw==}
++    cpu: [arm64]
++    os: [darwin]
++
++  '@pnpm/exe.darwin-x64@12.14.0':
++    resolution: {integrity: sha512-vlBfGkruqQRsEHTW43cPwpYd7QlbIJ//cvpAdb3bVXkI8SgTPoXhCnc05m+ZNiPrrEkBsX/t7KHw9aXpkzPm3Q==}
++    cpu: [x64]
++    os: [darwin]
++
++  '@pnpm/exe.freebsd-x64@12.14.0':
++    resolution: {integrity: sha512-Qg5rxBrGYl6Tfso+EyygPf84fY1Fzy55E/0or+iuYKtnf0vc0MlHJfVIlT7pBukMRntQHRik7hUi0Z4s7AlJsw==}
++    cpu: [x64]
++    os: [freebsd]
++
++  '@pnpm/exe.linux-arm64-musl@12.14.0':
++    resolution: {integrity: sha512-DRIe4yQkXBGA/PhVJdzlbnllxBdAtnMMvTVLLcGpsK5FvJz9kxD2Hyxtn68ovmNkVX06f6p45cQwfm3wx2jn1A==}
++    cpu: [arm64]
++    os: [linux]
++    libc: [musl]
++
++  '@pnpm/exe.linux-arm64@12.14.0':
++    resolution: {integrity: sha512-7joGShZ44Nk3WpNU+60JoOPjCXlgxhJAq11S2UiVtwCUDgTer1yTPPfxGW8pxaD6046actYLIYDbZNlubHWs0A==}
++    cpu: [arm64]
++    os: [linux]
++    libc: [glibc]
++
++  '@pnpm/exe.linux-ppc64@12.14.0':
++    resolution: {integrity: sha512-gSoryn7ySdXd//gjgf3MvvA8ZerJayaSbuMZMtAWq4vb2/wlVEgpl0Kvqt54y58TRj533Qjq2txKgnxd4JyoAQ==}
++    cpu: [ppc64]
++    os: [linux]
++    libc: [glibc]
++
++  '@pnpm/exe.linux-riscv64@12.14.0':
++    resolution: {integrity: sha512-EMjew1H9WqQ7pL+tYqCPwiuB+0PeCiJRV7fyWeuFw0wwYUajFBjcaPO3IGAVu9sdmJDU+e+HYv/Zey6aKae0Vw==}
++    cpu: [riscv64]
++    os: [linux]
++    libc: [glibc]
++
++  '@pnpm/exe.linux-s390x@12.14.0':
++    resolution: {integrity: sha512-shYOj/SFoXD35fHe0pWr2JofwSXulC0BnEIXLj2QokDi0EF//AfKsui35yKIkTEl+s2VJybc3PO4iJNhKIj5Qw==}
++    cpu: [s390x]
++    os: [linux]
++    libc: [glibc]
++
++  '@pnpm/exe.linux-x64-musl@12.14.0':
++    resolution: {integrity: sha512-btZiZ2Ot0llKK1ndSfA5i3IRX7/S0VrmzseNH/BJ4c+Cady+S81H6vvU1zByggHMyqQhC8OgxO5PiIY7D9bH0Q==}
++    cpu: [x64]
++    os: [linux]
++    libc: [musl]
++
++  '@pnpm/exe.linux-x64@12.14.0':
++    resolution: {integrity: sha512-F6K8e/jWxiuEYJaQtRRUG9ynBSTEHa+t7Lf86MKuOO5UA7WVVMbi+oB8nY6iKW++ncWS2yG6T9faXZGxqNsfoQ==}
++    cpu: [x64]
++    os: [linux]
++    libc: [glibc]
++
++  '@pnpm/exe.win32-arm64@12.14.0':
++    resolution: {integrity: sha512-DOjlkVB6TtTKeAAe0hNZXn5S7YqESmo1Z6SGbR4BZNQ4isRg31XVHjX2RFTbY8gnZq68IwzyLmPqlEjMmYxofg==}
++    cpu: [arm64]
++    os: [win32]
++
++  '@pnpm/exe.win32-x64@12.14.0':
++    resolution: {integrity: sha512-/LSX6mew/sLf08XqcjemuklNKf1K/Ftpgj4//hK/HKzI2dKbmxDB27a/2OaQ5a0O3/3OFzlssXDziZsi+yVBwQ==}
++    cpu: [x64]
++    os: [win32]
++
++  pnpm@12.14.0:
++    resolution: {integrity: sha512-wYum2HmT09Fky16JSPMrLAbuhUSH4GzY2GeBNC+z5btGNDZwNHEehoArqpw3vqkGzhkprQjXCITJfYAd8TOJpg==}
++    engines: {node: '>=18.*'}
++    hasBin: true
++
++snapshots:
++
++  '@pnpm/exe.android-arm64@12.14.0':
++    optional: true
++
++  '@pnpm/exe.android-x64@12.14.0':
++    optional: true
++
++  '@pnpm/exe.darwin-arm64@12.14.0':
++    optional: true
++
++  '@pnpm/exe.darwin-x64@12.14.0':
++    optional: true
++
++  '@pnpm/exe.freebsd-x64@12.14.0':
++    optional: true
++
++  '@pnpm/exe.linux-arm64-musl@12.14.0':
++    optional: true
++
++  '@pnpm/exe.linux-arm64@12.14.0':
++    optional: true
++
++  '@pnpm/exe.linux-ppc64@12.14.0':
++    optional: true
++
++  '@pnpm/exe.linux-riscv64@12.14.0':
++    optional: true
++
++  '@pnpm/exe.linux-s390x@12.14.0':
++    optional: true
++
++  '@pnpm/exe.linux-x64-musl@12.14.0':
++    optional: true
++
++  '@pnpm/exe.linux-x64@12.14.0':
++    optional: true
++
++  '@pnpm/exe.win32-arm64@12.14.0':
++    optional: true
++
++  '@pnpm/exe.win32-x64@12.14.0':
++    optional: true
++
++  pnpm@12.14.0:
++    optionalDependencies:
++      '@pnpm/exe.android-arm64': 12.14.0
++      '@pnpm/exe.android-x64': 12.14.0
++      '@pnpm/exe.darwin-arm64': 12.14.0
++      '@pnpm/exe.darwin-x64': 12.14.0
++      '@pnpm/exe.freebsd-x64': 12.14.0
++      '@pnpm/exe.linux-arm64': 12.14.0
++      '@pnpm/exe.linux-arm64-musl': 12.14.0
++      '@pnpm/exe.linux-ppc64': 12.14.0
++      '@pnpm/exe.linux-riscv64': 12.14.0
++      '@pnpm/exe.linux-s390x': 12.14.0
++      '@pnpm/exe.linux-x64': 12.14.0
++      '@pnpm/exe.linux-x64-musl': 12.14.0
++      '@pnpm/exe.win32-arm64': 12.14.0
++      '@pnpm/exe.win32-x64': 12.14.0
++
++---
++lockfileVersion: '9.0'
++
++settings:
++  autoInstallPeers: true
++  excludeLinksFromLockfile: false
++
++importers:
++
++  .:
++    devDependencies:
++      '@biomejs/biome':
++        specifier: 2.5.15
++        version: 2.5.15
++      '@types/node':
++        specifier: 26.6.5
++        version: 26.6.5
++      typescript:
++        specifier: 6.0.3
++        version: 6.0.3
++
++  packages/contracts:
++    dependencies:
++      zod:
++        specifier: 4.6.7
++        version: 4.6.7
++    devDependencies:
++      '@types/node':
++        specifier: 26.6.5
++        version: 26.6.5
++      typescript:
++        specifier: 6.0.3
++        version: 6.0.3
++
++  tests/integration:
++    dependencies:
++      '@codehaven/contracts':
++        specifier: workspace:*
++        version: link:../../packages/contracts
++
++packages:
++
++  '@biomejs/biome@2.5.15':
++    resolution: {integrity: sha512-WZTW4slm/pdkh92K6t/3aEN++44JD1PQ7squ7RCMLI1flHGl43DVOIGXvCjHiZgBMO1V4uYxoFNtqrIA4qGuIQ==}
++    engines: {node: '>=14.21.3'}
++    hasBin: true
++
++  '@biomejs/cli-darwin-arm64@2.5.15':
++    resolution: {integrity: sha512-BZVzFhJ/mUvTLMYbc9x6el0o2Uv5zP7bACYyhFb6fSc1giroXm7PL0a5KqMJ9F+/BnkYRjagD/ROSDVOZ6eapg==}
++    engines: {node: '>=14.21.3'}
++    cpu: [arm64]
++    os: [darwin]
++
++  '@biomejs/cli-darwin-x64@2.5.15':
++    resolution: {integrity: sha512-V5Kw63V+fVGNFhFrizDxMbGXAzZCh8kYzJpy3GI6gTapWDg7bZK9oYC9CbVgQSEdTnupz0U5Efz8Ev+5vdBBXw==}
++    engines: {node: '>=14.21.3'}
++    cpu: [x64]
++    os: [darwin]
++
++  '@biomejs/cli-linux-arm64-musl@2.5.15':
++    resolution: {integrity: sha512-tGzZUTcJCV7tj5Adh/Gn6nR4MycqA3iohq2LEcrarAgRBkU0h0OKd2UzCRkOsOYOuUGaUJb4YmqRqyy2feGGSw==}
++    engines: {node: '>=14.21.3'}
++    cpu: [arm64]
++    os: [linux]
++    libc: [musl]
++
++  '@biomejs/cli-linux-arm64@2.5.15':
++    resolution: {integrity: sha512-XaG7P7eeSLYETD3K9grfB0mQmpLQZjygdbsxekWBJAg4am79fGAtRpfRyNnTvXB2fZFNnJZG3nXm7HBat0+VUw==}
++    engines: {node: '>=14.21.3'}
++    cpu: [arm64]
++    os: [linux]
++    libc: [glibc]
++
++  '@biomejs/cli-linux-x64-musl@2.5.15':
++    resolution: {integrity: sha512-IlxUcyxilVGPsE008x13pWdkTbU3nQpP2i9b5UrbOYj6goBkKsRX1XB7yJLcV+O1H9LBchIIm4adOaVLZBX0ZQ==}
++    engines: {node: '>=14.21.3'}
++    cpu: [x64]
++    os: [linux]
++    libc: [musl]
++
++  '@biomejs/cli-linux-x64@2.5.15':
++    resolution: {integrity: sha512-xE4iEW/3LqlYj9GFgGrFsFSH51dEEpUbYWBfeOv0q87WkUDxK2o/HhreSb7qMJqck70RVM6Lg96hgedcAYcOkA==}
++    engines: {node: '>=14.21.3'}
++    cpu: [x64]
++    os: [linux]
++    libc: [glibc]
++
++  '@biomejs/cli-win32-arm64@2.5.15':
++    resolution: {integrity: sha512-2kPKzhNlm8C+Ru3GcO0Me2ODkCBLrVOUNuyi84RJyWDVKAA4+Kjj3jMjL938lF6BRfvltC4vB2nPY9SvN51Ovg==}
++    engines: {node: '>=14.21.3'}
++    cpu: [arm64]
++    os: [win32]
++
++  '@biomejs/cli-win32-x64@2.5.15':
++    resolution: {integrity: sha512-yAzh4UqEImV6Hcy0zjUqNfJAsUhoD64FBQCdTG8Md/Z2wQeVP/ZmJ3XRYAs1g8J9fjTFyl2fCtc5FB5til47+g==}
++    engines: {node: '>=14.21.3'}
++    cpu: [x64]
++    os: [win32]
++
++  '@types/node@26.6.5':
++    resolution: {integrity: sha512-uMzsv9stDdofIZBx4UGh4Z9ZgXnGC9seRDscilBcTHAeOFk67MZg/k9bWVfO+bk4qZmG+l52hRnLwUiH2LnJTg==}
++
++  typescript@6.0.3:
++    resolution: {integrity: sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==}
++    engines: {node: '>=14.17'}
++    hasBin: true
++
++  undici-types@8.9.0:
++    resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
++
++  zod@4.6.7:
++    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
++
++snapshots:
++
++  '@biomejs/biome@2.5.15':
++    optionalDependencies:
++      '@biomejs/cli-darwin-arm64': 2.5.15
++      '@biomejs/cli-darwin-x64': 2.5.15
++      '@biomejs/cli-linux-arm64': 2.5.15
++      '@biomejs/cli-linux-arm64-musl': 2.5.15
++      '@biomejs/cli-linux-x64': 2.5.15
++      '@biomejs/cli-linux-x64-musl': 2.5.15
++      '@biomejs/cli-win32-arm64': 2.5.15
++      '@biomejs/cli-win32-x64': 2.5.15
++
++  '@biomejs/cli-darwin-arm64@2.5.15':
++    optional: true
++
++  '@biomejs/cli-darwin-x64@2.5.15':
++    optional: true
++
++  '@biomejs/cli-linux-arm64-musl@2.5.15':
++    optional: true
++
++  '@biomejs/cli-linux-arm64@2.5.15':
++    optional: true
++
++  '@biomejs/cli-linux-x64-musl@2.5.15':
++    optional: true
++
++  '@biomejs/cli-linux-x64@2.5.15':
++    optional: true
++
++  '@biomejs/cli-win32-arm64@2.5.15':
++    optional: true
++
++  '@biomejs/cli-win32-x64@2.5.15':
++    optional: true
++
++  '@types/node@26.6.5':
++    dependencies:
++      undici-types: 8.9.0
++
++  typescript@6.0.3: {}
++
++  undici-types@8.9.0: {}
++
++  zod@4.6.7: {}
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+new file mode 100644
+index 0000000..0b97884
+--- /dev/null
++++ b/pnpm-workspace.yaml
+@@ -0,0 +1,4 @@
++packages:
++  - "packages/*"
++  - "apps/*"
++  - "tests/*"
+diff --git a/tests/integration/package.json b/tests/integration/package.json
+new file mode 100644
+index 0000000..d3a4762
+--- /dev/null
++++ b/tests/integration/package.json
+@@ -0,0 +1,9 @@
++{
++  "name": "@codehaven/integration-tests",
++  "version": "0.1.0",
++  "private": true,
++  "type": "module",
++  "dependencies": {
++    "@codehaven/contracts": "workspace:*"
++  }
++}
+diff --git a/tests/integration/smoke.test.ts b/tests/integration/smoke.test.ts
+new file mode 100644
+index 0000000..4852bf6
+--- /dev/null
++++ b/tests/integration/smoke.test.ts
+@@ -0,0 +1,7 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import * as contracts from "@codehaven/contracts";
++
++test("the contracts package resolves across the workspace boundary", () => {
++  assert.ok(contracts);
++});
+diff --git a/tsconfig.base.json b/tsconfig.base.json
+new file mode 100644
+index 0000000..98c05c2
+--- /dev/null
++++ b/tsconfig.base.json
+@@ -0,0 +1,24 @@
++{
++  "compilerOptions": {
++    "target": "ES2023",
++    "lib": ["ES2023"],
++    "module": "nodenext",
++    "moduleResolution": "nodenext",
++    "moduleDetection": "force",
++    "strict": true,
++    "noUncheckedIndexedAccess": true,
++    "exactOptionalPropertyTypes": true,
++    "noImplicitOverride": true,
++    "noFallthroughCasesInSwitch": true,
++    "verbatimModuleSyntax": true,
++    "erasableSyntaxOnly": true,
++    "allowImportingTsExtensions": true,
++    "rewriteRelativeImportExtensions": true,
++    "isolatedModules": true,
++    "skipLibCheck": true,
++    "composite": true,
++    "declaration": true,
++    "declarationMap": true,
++    "sourceMap": true
++  }
++}
+diff --git a/tsconfig.json b/tsconfig.json
+new file mode 100644
+index 0000000..b08d7d4
+--- /dev/null
++++ b/tsconfig.json
+@@ -0,0 +1,4 @@
++{
++  "files": [],
++  "references": [{ "path": "packages/contracts" }]
++}
+diff --git a/tsconfig.test.json b/tsconfig.test.json
+new file mode 100644
+index 0000000..165726d
+--- /dev/null
++++ b/tsconfig.test.json
+@@ -0,0 +1,11 @@
++{
++  "extends": "./tsconfig.base.json",
++  "compilerOptions": {
++    "noEmit": true,
++    "composite": false,
++    "declaration": false,
++    "declarationMap": false,
++    "types": ["node"]
++  },
++  "include": ["packages/*/test/**/*.ts", "tests/**/*.ts"]
++}

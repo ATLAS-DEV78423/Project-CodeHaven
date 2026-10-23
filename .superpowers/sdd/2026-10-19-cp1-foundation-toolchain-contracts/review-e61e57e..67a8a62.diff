@@ -1,0 +1,238 @@
+# Review package: e61e57e..HEAD
+
+## Commits
+67a8a62 fix(contracts): harden redaction patterns and logger metadata
+
+## Files changed
+ packages/contracts/src/logging.ts       | 20 +++++--
+ packages/contracts/test/logging.test.ts | 93 +++++++++++++++++++++++++++++++++
+ 2 files changed, 110 insertions(+), 3 deletions(-)
+
+## Diff
+diff --git a/packages/contracts/src/logging.ts b/packages/contracts/src/logging.ts
+index 7d9e3dc..e402c66 100644
+--- a/packages/contracts/src/logging.ts
++++ b/packages/contracts/src/logging.ts
+@@ -6,25 +6,33 @@
+  * 1. A denied key is replaced wholesale, whatever its value.
+  * 2. A secret-shaped value is replaced even when it hides under an innocent key.
+  *
+  * Repository source, prompts, transcripts, environment values, provider
+  * credentials, and invite tokens must never reach a log line.
+  */
+ 
+ /** The placeholder that replaces every redacted value. */
+ export const REDACTED = "[redacted]";
+ 
++// Value-level redaction is best-effort: it catches known credential shapes, not
++// every secret. The key deny list below is the primary defense. AWS secret
++// access keys have no distinctive shape and are covered only by the deny list.
+ const SECRET_VALUE_PATTERNS: RegExp[] = [
+   /\bsk-[A-Za-z0-9_-]{16,}\b/,
+   /\bgh[pousr]_[A-Za-z0-9]{16,}\b/,
++  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+   /\bAKIA[0-9A-Z]{16}\b/,
+-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
++  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
++  // A whole PEM block, then a block whose END line is missing. The complete
++  // block runs first so it is not half-redacted by the fallback.
++  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/,
++  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*$/,
+   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,
+ ];
+ 
+ const DENIED_KEYS = new Set([
+   "prompt",
+   "source",
+   "sources",
+   "content",
+   "contents",
+   "snippet",
+@@ -81,50 +89,56 @@ export function redactText(text: string): string {
+ export function redactValue(value: unknown): unknown {
+   if (typeof value === "string") {
+     return redactText(value);
+   }
+   if (Array.isArray(value)) {
+     return value.map((entry) => redactValue(entry));
+   }
+   if (typeof value === "object" && value !== null) {
+     const result: Record<string, unknown> = {};
+     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
++      // A `toJSON` key would be invoked by JSON.stringify after redaction and
++      // could re-emit a payload the deny list already removed.
++      if (key === "toJSON") {
++        continue;
++      }
+       result[key] = DENIED_KEYS.has(key.toLowerCase()) ? REDACTED : redactValue(entry);
+     }
+     return result;
+   }
+   return value;
+ }
+ 
+ /** A structured logger that emits one JSON line per call. */
+ export interface Logger {
+   debug(event: string, fields?: Record<string, unknown>): void;
+   info(event: string, fields?: Record<string, unknown>): void;
+   warn(event: string, fields?: Record<string, unknown>): void;
+   error(event: string, fields?: Record<string, unknown>): void;
+ }
+ 
+ /**
+  * Creates a logger that writes one redacted JSON line per call to `sink`.
+  *
+  * The line carries a timestamp, a level, a dotted event name, and the redacted
+- * fields.
++ * fields. The logger's own `ts`, `level`, and `event` are written last, so a
++ * field cannot overwrite them.
+  */
+ export function createLogger(sink: (line: string) => void): Logger {
+   const emit = (level: LogLevel, event: string, fields?: Record<string, unknown>): void => {
+     const redacted = redactValue(fields ?? {}) as Record<string, unknown>;
+     sink(
+       JSON.stringify({
++        ...redacted,
+         ts: new Date().toISOString(),
+         level,
+         event: event.slice(0, MAX_EVENT_LENGTH),
+-        ...redacted,
+       }),
+     );
+   };
+ 
+   return {
+     debug: (event, fields) => emit("debug", event, fields),
+     info: (event, fields) => emit("info", event, fields),
+     warn: (event, fields) => emit("warn", event, fields),
+     error: (event, fields) => emit("error", event, fields),
+   };
+diff --git a/packages/contracts/test/logging.test.ts b/packages/contracts/test/logging.test.ts
+index 8730fe2..9d0afa7 100644
+--- a/packages/contracts/test/logging.test.ts
++++ b/packages/contracts/test/logging.test.ts
+@@ -23,20 +23,60 @@ test("redactText removes a GitHub token", () => {
+   assert.equal(redacted.includes("ghp_0123456789abcdefghijklmnopqrstuvwxyz"), false);
+   assert.equal(redacted.includes("[redacted]"), true);
+ });
+ 
+ test("redactText removes a PEM private key block", () => {
+   const redacted = redactText("-----BEGIN RSA PRIVATE KEY-----");
+   assert.equal(redacted.includes("-----BEGIN RSA PRIVATE KEY-----"), false);
+   assert.equal(redacted.includes("[redacted]"), true);
+ });
+ 
++test("redactText removes a whole PEM private key block", () => {
++  const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
++  const block = ["-----BEGIN RSA PRIVATE KEY-----", body, "-----END RSA PRIVATE KEY-----"].join(
++    "\n",
++  );
++
++  const redacted = redactText(`key follows\n${block}\ntrailing text`);
++
++  assert.equal(redacted.includes(body), false);
++  assert.equal(redacted.includes("BEGIN RSA PRIVATE KEY"), false);
++  assert.equal(redacted.includes("END RSA PRIVATE KEY"), false);
++  assert.equal(redacted.includes("[redacted]"), true);
++});
++
++test("redactText removes a truncated PEM private key block", () => {
++  const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
++  const truncated = `-----BEGIN RSA PRIVATE KEY-----\n${body}`;
++
++  const redacted = redactText(truncated);
++
++  assert.equal(redacted.includes(body), false);
++  assert.equal(redacted.includes("BEGIN RSA PRIVATE KEY"), false);
++  assert.equal(redacted.includes("[redacted]"), true);
++});
++
++test("redactText removes a GitHub fine-grained token", () => {
++  const token =
++    "github_pat_11ABCDEFG0_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
++  const redacted = redactText(`token ${token}`);
++  assert.equal(redacted.includes(token), false);
++  assert.equal(redacted.includes("[redacted]"), true);
++});
++
++test("redactText removes a Slack token", () => {
++  const token = "xoxb-123456789012-abcdefghijklmnopqrstuvwx";
++  const redacted = redactText(`token ${token}`);
++  assert.equal(redacted.includes(token), false);
++  assert.equal(redacted.includes("[redacted]"), true);
++});
++
+ test("redactText removes a bearer token", () => {
+   const redacted = redactText("Bearer abcdefghijklmnopqrstuvwxyz012345");
+   assert.equal(redacted.includes("Bearer abcdefghijklmnopqrstuvwxyz012345"), false);
+   assert.equal(redacted.includes("[redacted]"), true);
+ });
+ 
+ test("redactText masks a Linux home directory", () => {
+   const redacted = redactText("see /home/stanley/projects/repo");
+   assert.equal(redacted.includes("/home/stanley"), false);
+   assert.equal(redacted.includes("[home]"), true);
+@@ -128,10 +168,63 @@ test("createLogger caps the event name at 64 characters", () => {
+   const lines: string[] = [];
+   const logger = createLogger((line) => lines.push(line));
+ 
+   logger.warn("e".repeat(100));
+ 
+   const line = lines[0];
+   assert.ok(line !== undefined);
+   const parsed = JSON.parse(line) as Record<string, unknown>;
+   assert.equal(String(parsed.event).length, 64);
+ });
++
++test("createLogger keeps its own metadata when a field shadows it", () => {
++  const lines: string[] = [];
++  const logger = createLogger((line) => lines.push(line));
++
++  logger.info("bridge.handshake", {
++    event: "spoofed.event",
++    level: "trace",
++    ts: "not-a-timestamp",
++  });
++
++  const line = lines[0];
++  assert.ok(line !== undefined);
++  const parsed = JSON.parse(line) as Record<string, unknown>;
++  assert.equal(parsed.event, "bridge.handshake");
++  assert.equal(parsed.level, "info");
++  assert.match(String(parsed.ts), /^\d{4}-\d{2}-\d{2}T/);
++});
++
++test("createLogger keeps the caller's event when a field shadows it", () => {
++  const lines: string[] = [];
++  const logger = createLogger((line) => lines.push(line));
++
++  logger.warn("e".repeat(100), { event: "x".repeat(100) });
++
++  const line = lines[0];
++  assert.ok(line !== undefined);
++  const parsed = JSON.parse(line) as Record<string, unknown>;
++  assert.equal(parsed.event, "e".repeat(64));
++  assert.equal(String(parsed.event).length, 64);
++});
++
++test("redactValue drops a toJSON key", () => {
++  const redacted = redactValue({ toJSON: () => ({ prompt: "secret prompt" }) }) as Record<
++    string,
++    unknown
++  >;
++  assert.equal("toJSON" in redacted, false);
++  assert.equal(JSON.stringify(redacted).includes("secret prompt"), false);
++});
++
++test("createLogger does not let a toJSON field leak its payload", () => {
++  const lines: string[] = [];
++  const logger = createLogger((line) => lines.push(line));
++
++  logger.info("bridge.handshake", { toJSON: () => ({ prompt: "secret prompt" }) });
++
++  const line = lines[0];
++  assert.ok(line !== undefined);
++  assert.equal(line.includes("secret prompt"), false);
++  const parsed = JSON.parse(line) as Record<string, unknown>;
++  assert.equal(parsed.event, "bridge.handshake");
++});

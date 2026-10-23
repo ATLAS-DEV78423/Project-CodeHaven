@@ -37,7 +37,27 @@ test("providerIdSchema rejects unknown providers", () => {
 });
 
 test("agentCapabilitiesSchema accepts a capability set", () => {
-  assert.deepEqual(agentCapabilitiesSchema.parse(capabilities), capabilities);
+  assert.deepEqual(agentCapabilitiesSchema.parse(capabilities), {
+    ...capabilities,
+    memoryContext: false,
+    structuredMemoryProposals: false,
+  });
+});
+
+test("a capability set without the memory fields parses with both disabled", () => {
+  const parsed = agentCapabilitiesSchema.parse(capabilities);
+  assert.equal(parsed.memoryContext, false);
+  assert.equal(parsed.structuredMemoryProposals, false);
+});
+
+test("a capability set can enable structured memory proposals", () => {
+  const parsed = agentCapabilitiesSchema.parse({
+    ...capabilities,
+    memoryContext: true,
+    structuredMemoryProposals: true,
+  });
+  assert.equal(parsed.memoryContext, true);
+  assert.equal(parsed.structuredMemoryProposals, true);
 });
 
 test("agentCapabilitiesSchema rejects a non-local agent", () => {

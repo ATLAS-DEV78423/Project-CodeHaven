@@ -1,0 +1,2033 @@
+# Review package: db87c2a..HEAD
+
+## Commits
+3364245 feat(extension): add the VS Code adapter and extension entry point
+c94a7d2 fix(extension): close a late transport and reset a refused bridge on trust
+2cdab5a docs: fix the extension entry snippet in the CP1.3 plan
+1ac3d11 docs: align the CP1.3 plan with the shell host and transport contracts
+b903187 feat(extension): add the shell activation and commands
+d58ccd4 docs: make the extension wiring own the bridge transport
+5a5f2c6 fix(extension): allow a new connect right after a disconnect
+2d70c31 fix(extension): guard the bridge manager against stale and concurrent connects
+f890f47 feat(extension): add the local bridge state manager
+017352a test(extension): pin every bridge state in the shell model
+795f466 docs: restore the amended bundle name in the CP1.3 plan
+4a7cb22 feat(extension): add the pure shell state model
+70b9695 docs: sweep the stale extension bundle name in the CP1.3 plan
+4b298da docs: sweep the stale extension bundle name in the CP1.3 plan
+
+## Files changed
+ apps/desktop-extension/src/extension.ts            |  20 +-
+ apps/desktop-extension/src/shell/activate.ts       | 179 ++++++++++++
+ apps/desktop-extension/src/shell/bridge-manager.ts | 139 +++++++++
+ apps/desktop-extension/src/shell/commands.ts       |  13 +
+ apps/desktop-extension/src/shell/host.ts           |  33 +++
+ apps/desktop-extension/src/shell/model.ts          | 232 +++++++++++++++
+ apps/desktop-extension/src/shell/vscode-host.ts    | 137 +++++++++
+ apps/desktop-extension/test/activate.test.ts       | 319 +++++++++++++++++++++
+ apps/desktop-extension/test/bridge-manager.test.ts | 303 +++++++++++++++++++
+ apps/desktop-extension/test/manifest.test.ts       |  84 ++++++
+ apps/desktop-extension/test/model.test.ts          | 251 ++++++++++++++++
+ .../plans/2026-10-20-cp1-extension-shell.md        |  22 +-
+ 12 files changed, 1720 insertions(+), 12 deletions(-)
+
+## Diff
+diff --git a/apps/desktop-extension/src/extension.ts b/apps/desktop-extension/src/extension.ts
+index 3f38a46..5f496b7 100644
+--- a/apps/desktop-extension/src/extension.ts
++++ b/apps/desktop-extension/src/extension.ts
+@@ -1,30 +1,44 @@
+ import * as os from "node:os";
+ import * as path from "node:path";
+ import { BRIDGE_SESSION_FILE_NAME, bridgeSessionDirectoryName } from "@codehaven/contracts";
+ import * as vscode from "vscode";
++import { connectBridge } from "./bridge-client/client.ts";
++import { activateShell } from "./shell/activate.ts";
++import { createVsCodeHost } from "./shell/vscode-host.ts";
+ 
+ /**
+  * The session file the shell reads when the user configures no path.
+  *
+  * The directory is per user, so two people on one machine never read each
+  * other's bridge session.
+  */
+ export function defaultSessionFilePath(): string {
+   let username = "user";
+   try {
+     username = os.userInfo().username;
+   } catch {
+     // A system without a passwd entry still gets a usable directory.
+   }
+   return path.join(os.tmpdir(), bridgeSessionDirectoryName(username), BRIDGE_SESSION_FILE_NAME);
+ }
+ 
+ /**
+  * The extension entry point.
+  *
+- * The shell arrives with the next tasks: activation starts nothing, and the
+- * editor must not see an error while the shell is not built yet.
++ * Activation starts nothing: the shell paints the workspace and the idle
++ * bridge, and the bridge connects only when the user asks for it.
+  */
+ export function activate(context: vscode.ExtensionContext): void {
+-  context.subscriptions.push(vscode.Disposable.from());
++  const configured = vscode.workspace
++    .getConfiguration("codehaven")
++    .get<string>("bridge.sessionFilePath", "");
++  const sessionFilePath = configured || defaultSessionFilePath();
++  const host = createVsCodeHost();
++  const controller = activateShell(host, {
++    sessionFilePath,
++    connect: (filePath) => connectBridge({ sessionFilePath: filePath }),
++  });
++  // The shell goes first, so it stops painting before the editor objects it
++  // painted on are disposed.
++  context.subscriptions.push({ dispose: () => controller.dispose() }, host);
+ }
+diff --git a/apps/desktop-extension/src/shell/activate.ts b/apps/desktop-extension/src/shell/activate.ts
+new file mode 100644
+index 0000000..fbc990e
+--- /dev/null
++++ b/apps/desktop-extension/src/shell/activate.ts
+@@ -0,0 +1,179 @@
++import { type BridgeState, createBridgeManager } from "./bridge-manager.ts";
++import { COMMAND_IDS } from "./commands.ts";
++import type { ShellHost } from "./host.ts";
++import { deriveShellState, shellViewItems, statusBarPresentation } from "./model.ts";
++
++/**
++ * The transport the connect callback opens.
++ *
++ * The shell owns the handle and closes it; the manager only learns whether
++ * the bridge is connected.
++ */
++export interface ShellClient {
++  close(): void | Promise<void>;
++}
++
++/** What the shell needs to reach the local bridge. */
++export interface ActivateShellOptions {
++  sessionFilePath: string;
++  /**
++   * Opens the connection and hands the client to the shell.
++   *
++   * The client may be undefined: a caller that has no transport to close
++   * says so. Whatever the callback hands over, the shell closes when the
++   * bridge is no longer connected.
++   */
++  connect: (sessionFilePath: string) => Promise<ShellClient | undefined>;
++}
++
++/** What the shell says when the workspace is not trusted. */
++const TRUST_WARNING =
++  "This workspace is not trusted, so the local bridge stays disconnected. Trust the workspace to connect.";
++
++/** What the sign-in placeholder says. */
++const SIGN_IN_MESSAGE =
++  "Sign-in is not available in this build yet. It arrives with the identity checkpoint.";
++
++/** What the Mission Control placeholder says. */
++const MISSION_CONTROL_MESSAGE =
++  "Mission Control is not available in this build yet. It arrives with the session checkpoint.";
++
++/**
++ * Activate the shell.
++ *
++ * The shell paints the status bar and the collaboration view, and it
++ * registers the commands. It starts nothing: the bridge connects only when
++ * the user asks for it, and never in a workspace that is not trusted.
++ *
++ * The wiring owns the transport. The connect callback hands the client
++ * over, and the shell closes it whenever the bridge state leaves
++ * "connected" — a disconnect, a failure, or a trust refusal must not leave
++ * a socket open.
++ */
++export const activateShell = (
++  host: ShellHost,
++  options: ActivateShellOptions,
++): { dispose(): void } => {
++  // The client the connect callback opened. The manager never sees it.
++  let client: ShellClient | null = null;
++  let disposed = false;
++
++  /** Close one transport handle, whether the shell holds it or not. */
++  const closeHandle = (handle: ShellClient | null): void => {
++    if (handle === null) {
++      return;
++    }
++    try {
++      void Promise.resolve(handle.close()).catch(() => {
++        // A close that fails must not break the state machine.
++      });
++    } catch {
++      // A close that throws must not break the state machine.
++    }
++  };
++
++  /** Close the transport, if one is open. */
++  const closeClient = (): void => {
++    const open = client;
++    client = null;
++    closeHandle(open);
++  };
++
++  /** Derive the state and paint it. */
++  const repaint = (bridge: BridgeState): void => {
++    if (disposed) {
++      return;
++    }
++    const state = deriveShellState({
++      workspaceFolders: host.workspaceFolders(),
++      isTrusted: host.isWorkspaceTrusted(),
++      bridge: bridge.status,
++      bridgeDetail: bridge.detail,
++    });
++    host.setStatusBar(statusBarPresentation(state));
++    host.setViewItems(shellViewItems(state));
++  };
++
++  const manager = createBridgeManager({
++    sessionFilePath: options.sessionFilePath,
++    isTrusted: () => host.isWorkspaceTrusted(),
++    connect: async (sessionFilePath) => {
++      const opened = (await options.connect(sessionFilePath)) ?? null;
++      if (disposed) {
++        // The shell went away while the connect was in flight. The handle
++        // arrives too late to be stored, so it is closed here: a transport
++        // the shell no longer wants must not stay open.
++        closeHandle(opened);
++        return;
++      }
++      // ponytail: a connect abandoned by a disconnect may still open its
++      // socket; the client is closed by the next attempt or by dispose().
++      client = opened;
++    },
++    onChange: (state) => {
++      if (state.status !== "connected") {
++        closeClient();
++      }
++      repaint(state);
++    },
++  });
++
++  // The first paint. The shell shows the workspace and the idle bridge
++  // without starting anything.
++  repaint(manager.state);
++
++  host.registerCommand(COMMAND_IDS.connectBridge, async () => {
++    if (disposed) {
++      // The shell is gone: a command must not open a transport nobody closes.
++      return;
++    }
++    if (!host.isWorkspaceTrusted()) {
++      host.showWarning(TRUST_WARNING);
++    }
++    // The manager refuses to connect in an untrusted workspace, so the
++    // connect callback never runs there.
++    await manager.connectNow();
++  });
++
++  host.registerCommand(COMMAND_IDS.disconnectBridge, () => {
++    if (disposed) {
++      return;
++    }
++    manager.disconnect();
++  });
++
++  host.registerCommand(COMMAND_IDS.signIn, () => {
++    if (disposed) {
++      return;
++    }
++    host.showInformation(SIGN_IN_MESSAGE);
++  });
++
++  host.registerCommand(COMMAND_IDS.openMissionControl, () => {
++    if (disposed) {
++      return;
++    }
++    host.showInformation(MISSION_CONTROL_MESSAGE);
++  });
++
++  const removeTrustListener = host.onWorkspaceTrustGranted(() => {
++    if (manager.state.status === "refused") {
++      // The bridge was blocked because the workspace was not trusted. The
++      // trust is granted now, so the refusal is over: the bridge goes back
++      // to idle, and the view stops saying that a trusted workspace is
++      // blocked. The reset also closes a client stranded by the revoked
++      // trust.
++      manager.disconnect();
++      return;
++    }
++    repaint(manager.state);
++  });
++
++  return {
++    dispose: () => {
++      disposed = true;
++      removeTrustListener();
++      closeClient();
++    },
++  };
++};
+diff --git a/apps/desktop-extension/src/shell/bridge-manager.ts b/apps/desktop-extension/src/shell/bridge-manager.ts
+new file mode 100644
+index 0000000..75b62b4
+--- /dev/null
++++ b/apps/desktop-extension/src/shell/bridge-manager.ts
+@@ -0,0 +1,139 @@
++import type { BridgeStatus } from "./model.ts";
++
++/**
++ * What the shell knows about the local bridge right now.
++ *
++ * The status is the set the shell model draws, so the manager's state goes
++ * straight into the model.
++ */
++export type BridgeState = { status: BridgeStatus; detail: string };
++
++/**
++ * The fixed details the manager reports.
++ *
++ * A failed connection can carry a token or a path, so the failure text never
++ * repeats what the error said. Every detail the manager shows is one of
++ * these.
++ */
++const DETAILS = {
++  idle: "The local bridge is not running.",
++  connecting: "Connecting to the local bridge.",
++  connected: "The local bridge is connected.",
++  failed: "The local bridge could not be reached. Run the local bridge, then try again.",
++  refused: "This workspace is not trusted, so the local bridge stays disconnected.",
++};
++
++/**
++ * The manager of the local bridge connection.
++ *
++ * The manager owns the shell's view of the bridge. It starts idle, it
++ * connects only when the caller says so, and it refuses to connect in a
++ * workspace that is not trusted.
++ *
++ * A connect takes time, and the world moves while it does. The manager
++ * therefore counts its attempts: a completion that carries an older number is
++ * stale and lands on nothing, and a workspace that loses its trust while the
++ * connect is in flight ends refused rather than connected.
++ *
++ * `onChange` must not throw. The manager reports every change to it, and a
++ * consumer that throws cannot break the state machine, so the throw is
++ * swallowed here — but the consumer still misses the change.
++ */
++export const createBridgeManager = (options: {
++  sessionFilePath: string;
++  isTrusted: () => boolean;
++  connect: (sessionFilePath: string) => Promise<void>;
++  onChange: (state: BridgeState) => void;
++}): {
++  readonly state: BridgeState;
++  connectNow(): Promise<void>;
++  disconnect(): void;
++} => {
++  let state: BridgeState = { status: "idle", detail: DETAILS.idle };
++  // Counts the connect attempts. A completion that carries an older number
++  // is stale: a disconnect or a newer attempt has overtaken it.
++  let attempt = 0;
++  // Whether a connect is still in flight. One connection at a time: a second
++  // call while a connect is pending would open a second connection.
++  let inFlight = false;
++
++  /**
++   * Move to a new state and tell the caller once.
++   *
++   * The caller gets a copy: a consumer that mutates what it receives cannot
++   * corrupt the manager.
++   */
++  const setState = (next: BridgeState): void => {
++    state = next;
++    try {
++      options.onChange({ ...next });
++    } catch {
++      // A consumer that throws must not break the state machine.
++    }
++  };
++
++  /**
++   * Connect to the bridge, on the caller's explicit request.
++   *
++   * An untrusted workspace never connects: the manager refuses and says why.
++   */
++  const connectNow = async (): Promise<void> => {
++    if (inFlight) {
++      // A connect is already pending. It owns the outcome; a second call
++      // would open a second connection.
++      return;
++    }
++    if (!options.isTrusted()) {
++      setState({ status: "refused", detail: DETAILS.refused });
++      return;
++    }
++    const mine = ++attempt;
++    inFlight = true;
++    setState({ status: "connecting", detail: DETAILS.connecting });
++    try {
++      await options.connect(options.sessionFilePath);
++    } catch {
++      if (mine === attempt) {
++        setState({ status: "failed", detail: DETAILS.failed });
++      }
++      return;
++    } finally {
++      if (mine === attempt) {
++        // Only the attempt that owns the flag may release it: a stale attempt
++        // that settles after a disconnect must not release the flag of the
++        // attempt that replaced it.
++        inFlight = false;
++      }
++    }
++    if (mine !== attempt) {
++      // A disconnect overtook this attempt while it was in flight, so its
++      // completion is stale and lands on nothing.
++      return;
++    }
++    if (!options.isTrusted()) {
++      // The workspace lost its trust while the connect was in flight.
++      setState({ status: "refused", detail: DETAILS.refused });
++      return;
++    }
++    setState({ status: "connected", detail: DETAILS.connected });
++  };
++
++  /** Drop the connection and go back to idle. */
++  const disconnect = (): void => {
++    // A pending connect may no longer land: the counter invalidates it, so
++    // its resolution cannot overwrite a later state. The in-flight flag is
++    // released as well, so a fresh connect can start right away — an explicit
++    // disconnect is the user's intent to connect again.
++    attempt++;
++    inFlight = false;
++    setState({ status: "idle", detail: DETAILS.idle });
++  };
++
++  return {
++    get state(): BridgeState {
++      return { ...state };
++    },
++    connectNow,
++    disconnect,
++  };
++};
+diff --git a/apps/desktop-extension/src/shell/commands.ts b/apps/desktop-extension/src/shell/commands.ts
+new file mode 100644
+index 0000000..f5ac8fa
+--- /dev/null
++++ b/apps/desktop-extension/src/shell/commands.ts
+@@ -0,0 +1,13 @@
++/**
++ * The commands the shell contributes.
++ *
++ * The manifest contributes the same ids, and the shell registers exactly
++ * these — nothing else — so the palette and the view can only run what the
++ * shell knows.
++ */
++export const COMMAND_IDS = {
++  connectBridge: "codehaven.connectBridge",
++  disconnectBridge: "codehaven.disconnectBridge",
++  signIn: "codehaven.signIn",
++  openMissionControl: "codehaven.openMissionControl",
++} as const;
+diff --git a/apps/desktop-extension/src/shell/host.ts b/apps/desktop-extension/src/shell/host.ts
+new file mode 100644
+index 0000000..1616ca1
+--- /dev/null
++++ b/apps/desktop-extension/src/shell/host.ts
+@@ -0,0 +1,33 @@
++import type { ShellViewItem, StatusBarPresentation } from "./model.ts";
++
++export type { ShellViewItem, StatusBarPresentation };
++
++/**
++ * What the shell needs from the editor.
++ *
++ * The host is the only seam between the shell and the editor: the shell
++ * never imports the editor API, so the whole shell runs against a fake host.
++ */
++export interface ShellHost {
++  /** The names of the open folders. */
++  workspaceFolders(): readonly string[];
++  /** Whether the workspace is trusted. */
++  isWorkspaceTrusted(): boolean;
++  /**
++   * Calls the listener when the workspace is trusted.
++   *
++   * It returns the function that removes the subscription, so the shell can
++   * let go of the listener when it goes away.
++   */
++  onWorkspaceTrustGranted(listener: () => void): () => void;
++  /** Registers a command the editor can run. */
++  registerCommand(id: string, handler: () => void | Promise<void>): void;
++  /** Paints the status bar. */
++  setStatusBar(presentation: StatusBarPresentation): void;
++  /** Paints the rows of the collaboration view. */
++  setViewItems(items: readonly ShellViewItem[]): void;
++  /** Shows an information message. */
++  showInformation(message: string): void;
++  /** Shows a warning message. */
++  showWarning(message: string): void;
++}
+diff --git a/apps/desktop-extension/src/shell/model.ts b/apps/desktop-extension/src/shell/model.ts
+new file mode 100644
+index 0000000..f3d4ffa
+--- /dev/null
++++ b/apps/desktop-extension/src/shell/model.ts
+@@ -0,0 +1,232 @@
++import * as path from "node:path";
++
++/** What the local bridge is doing right now. */
++export type BridgeStatus = "idle" | "connecting" | "connected" | "failed" | "refused";
++
++/** How many folders the window is open on. */
++export type WorkspaceKind = "empty" | "single" | "multi";
++
++/** Everything the shell shows, derived from the editor's state. */
++export interface ShellState {
++  workspace: WorkspaceKind;
++  workspaceLabel: string;
++  workspaceDetail: string;
++  isTrusted: boolean;
++  bridge: BridgeStatus;
++  bridgeDetail: string;
++}
++
++/** One row of the collaboration view. */
++export interface ShellViewItem {
++  id: string;
++  label: string;
++  description: string;
++  tooltip: string;
++  iconId: string;
++  commandId?: string;
++  warning: boolean;
++}
++
++/** What the status bar shows. */
++export interface StatusBarPresentation {
++  text: string;
++  tooltip: string;
++  iconId: string;
++  themeColorId: string | null;
++}
++
++/** The warning color the shell uses for a state the user has to act on. */
++const WARNING_COLOR = "statusBarItem.warningForeground";
++
++/**
++ * Derive the shell state from the editor's state.
++ *
++ * The folders arrive as paths, so the label names the folder and the detail
++ * names where it is.
++ */
++export const deriveShellState = (input: {
++  workspaceFolders: readonly string[];
++  isTrusted: boolean;
++  bridge: BridgeStatus;
++  bridgeDetail?: string;
++}): ShellState => {
++  const folders = input.workspaceFolders;
++  const workspace: WorkspaceKind =
++    folders.length === 0 ? "empty" : folders.length === 1 ? "single" : "multi";
++  const firstName = folders.length > 0 ? path.basename(folders[0] ?? "") : "";
++  const workspaceLabel =
++    workspace === "empty"
++      ? "No folder open"
++      : workspace === "single"
++        ? firstName
++        : `${firstName} +${folders.length - 1} more`;
++  return {
++    workspace,
++    workspaceLabel,
++    workspaceDetail: folders.join(", "),
++    isTrusted: input.isTrusted,
++    bridge: input.bridge,
++    bridgeDetail: input.bridgeDetail ?? "",
++  };
++};
++
++/**
++ * The view item of the bridge, per status.
++ *
++ * A bridge that is not running or that failed names the next action: the
++ * connect command. A bridge that is connecting or connected has nothing to
++ * do, and a blocked bridge is unblocked by trusting the workspace, which the
++ * user does in the editor.
++ */
++const BRIDGE_ITEM: Record<
++  BridgeStatus,
++  { label: string; iconId: string; warning: boolean; commandId?: string }
++> = {
++  connected: { label: "Local bridge: Connected", iconId: "vm-connect", warning: false },
++  connecting: { label: "Local bridge: Connecting…", iconId: "vm-connect", warning: false },
++  idle: {
++    label: "Local bridge: Not running",
++    iconId: "vm-outline",
++    warning: false,
++    commandId: "codehaven.connectBridge",
++  },
++  failed: {
++    label: "Local bridge: Unavailable",
++    iconId: "error",
++    warning: true,
++    commandId: "codehaven.connectBridge",
++  },
++  refused: {
++    label: "Local bridge: Blocked — workspace is not trusted",
++    iconId: "lock",
++    warning: true,
++  },
++};
++
++/**
++ * The rows of the collaboration view.
++ *
++ * Every row names the state and, through its description, what to do next.
++ */
++export const shellViewItems = (state: ShellState): ShellViewItem[] => {
++  const trust = state.isTrusted
++    ? {
++        label: "Workspace trust: Trusted",
++        description: "Local actions are allowed.",
++        iconId: "unlock",
++        warning: false,
++      }
++    : {
++        label: "Workspace trust: Untrusted — local actions are paused",
++        description: "Local actions are paused until this workspace is trusted.",
++        iconId: "lock",
++        warning: true,
++      };
++  const bridge = BRIDGE_ITEM[state.bridge];
++  const items: ShellViewItem[] = [
++    {
++      id: "workspace",
++      label: state.workspaceLabel,
++      description: state.workspaceDetail,
++      tooltip: state.workspaceDetail.length > 0 ? state.workspaceDetail : state.workspaceLabel,
++      iconId: state.workspace === "single" ? "folder-opened" : "folder",
++      warning: false,
++    },
++    {
++      id: "trust",
++      label: trust.label,
++      description: trust.description,
++      tooltip: trust.description,
++      iconId: trust.iconId,
++      warning: trust.warning,
++    },
++    {
++      id: "bridge",
++      label: bridge.label,
++      description: state.bridgeDetail,
++      tooltip: state.bridgeDetail.length > 0 ? state.bridgeDetail : bridge.label,
++      iconId: bridge.iconId,
++      warning: bridge.warning,
++      ...(bridge.commandId === undefined ? {} : { commandId: bridge.commandId }),
++    },
++    {
++      id: "signIn",
++      label: "Sign in",
++      description: "Not signed in",
++      tooltip: "Not signed in",
++      iconId: "sign-in",
++      commandId: "codehaven.signIn",
++      warning: false,
++    },
++    {
++      id: "missionControl",
++      label: "Open Mission Control",
++      description: "Session overview, lanes, and plan appear here",
++      tooltip: "Session overview, lanes, and plan appear here",
++      iconId: "dashboard",
++      commandId: "codehaven.openMissionControl",
++      warning: false,
++    },
++  ];
++  return items;
++};
++
++/** The status bar, per bridge status. */
++const STATUS_BAR: Record<
++  BridgeStatus,
++  { text: string; tooltip: string; iconId: string; themeColorId: string | null }
++> = {
++  connected: {
++    text: "$(vm-connect) Codehaven",
++    tooltip: "Codehaven: local bridge connected",
++    iconId: "vm-connect",
++    themeColorId: null,
++  },
++  connecting: {
++    text: "$(vm-connect) Codehaven …",
++    tooltip: "Codehaven: connecting to the local bridge",
++    iconId: "vm-connect",
++    themeColorId: null,
++  },
++  idle: {
++    text: "$(vm-outline) Codehaven",
++    tooltip: "Codehaven: local bridge not running",
++    iconId: "vm-outline",
++    themeColorId: null,
++  },
++  failed: {
++    text: "$(error) Codehaven",
++    tooltip: "Codehaven: the local bridge is unavailable",
++    iconId: "error",
++    themeColorId: WARNING_COLOR,
++  },
++  refused: {
++    text: "$(lock) Codehaven",
++    tooltip: "Codehaven: the local bridge is blocked until this workspace is trusted",
++    iconId: "lock",
++    themeColorId: WARNING_COLOR,
++  },
++};
++
++/**
++ * The status bar presentation.
++ *
++ * An untrusted workspace warns even when the bridge is fine, because the
++ * local actions are what the trust gates.
++ */
++export const statusBarPresentation = (state: ShellState): StatusBarPresentation => {
++  const base = STATUS_BAR[state.bridge];
++  if (state.isTrusted) {
++    // A copy: a caller that mutates the presentation it got must not corrupt
++    // the table for every later call.
++    return { ...base };
++  }
++  return {
++    ...base,
++    tooltip:
++      state.bridge === "refused"
++        ? "Codehaven: the local bridge is blocked because this workspace is not trusted"
++        : "Codehaven: this workspace is not trusted, so local actions are paused",
++    themeColorId: WARNING_COLOR,
++  };
++};
+diff --git a/apps/desktop-extension/src/shell/vscode-host.ts b/apps/desktop-extension/src/shell/vscode-host.ts
+new file mode 100644
+index 0000000..b3295fe
+--- /dev/null
++++ b/apps/desktop-extension/src/shell/vscode-host.ts
+@@ -0,0 +1,137 @@
++import * as vscode from "vscode";
++import { COMMAND_IDS } from "./commands.ts";
++import type { ShellHost, ShellViewItem } from "./host.ts";
++
++/** The view the shell paints. */
++const VIEW_ID = "codehaven.collaboration";
++
++/** Where the status bar entry sits among the others. */
++const STATUS_BAR_PRIORITY = 100;
++
++/**
++ * The host of the shell, plus the editor objects it created.
++ *
++ * The editor keeps the tree view and the status bar entry alive until they
++ * are disposed, so the host hands them back for disposal.
++ */
++export interface VsCodeHost extends ShellHost {
++  /** Disposes the editor objects the host created. */
++  dispose(): void;
++}
++
++/**
++ * A tree item for one row of the shell's view.
++ *
++ * The row names the state and the next action; the item carries the same
++ * words and the icon that goes with them.
++ */
++const toTreeItem = (item: ShellViewItem): vscode.TreeItem => {
++  const treeItem = new vscode.TreeItem(item.label);
++  treeItem.description = item.description;
++  treeItem.tooltip = item.tooltip;
++  treeItem.iconPath = new vscode.ThemeIcon(item.iconId);
++  if (item.commandId !== undefined) {
++    // A command carries a title, and the row's label is the title of the
++    // action it names.
++    treeItem.command = { title: item.label, command: item.commandId };
++  }
++  return treeItem;
++};
++
++/** The tree behind the collaboration view. */
++interface CollaborationTree {
++  /** The provider the view reads. */
++  provider: vscode.TreeDataProvider<vscode.TreeItem>;
++  /** Replaces the rows of the view. */
++  setItems(items: readonly ShellViewItem[]): void;
++  /** Releases the change event. */
++  dispose(): void;
++}
++
++/**
++ * The tree provider behind the collaboration view.
++ *
++ * The provider holds the latest rows and tells the view when they change, so
++ * a repaint shows the rows of the state the shell is in now.
++ */
++const createTree = (): CollaborationTree => {
++  const changed = new vscode.EventEmitter<vscode.TreeItem | undefined>();
++  let rows: vscode.TreeItem[] = [];
++
++  const provider: vscode.TreeDataProvider<vscode.TreeItem> = {
++    onDidChangeTreeData: changed.event,
++    getTreeItem: (element) => element,
++    getChildren: (element) => (element === undefined ? rows : []),
++  };
++
++  return {
++    provider,
++    setItems: (items) => {
++      rows = items.map(toTreeItem);
++      changed.fire(undefined);
++    },
++    dispose: () => {
++      changed.dispose();
++    },
++  };
++};
++
++/**
++ * Build the shell's host from the editor.
++ *
++ * The host owns the editor objects it creates — the tree view, the status bar
++ * entry and the command registrations — and disposes them together, so an
++ * extension that goes away leaves nothing behind.
++ */
++export const createVsCodeHost = (): VsCodeHost => {
++  const disposables: vscode.Disposable[] = [];
++
++  const tree = createTree();
++  disposables.push({ dispose: () => tree.dispose() });
++
++  const treeView = vscode.window.createTreeView(VIEW_ID, { treeDataProvider: tree.provider });
++  disposables.push(treeView);
++
++  const statusBar = vscode.window.createStatusBarItem(
++    vscode.StatusBarAlignment.Left,
++    STATUS_BAR_PRIORITY,
++  );
++  disposables.push(statusBar);
++
++  return {
++    workspaceFolders: () => vscode.workspace.workspaceFolders?.map((folder) => folder.name) ?? [],
++    isWorkspaceTrusted: () => vscode.workspace.isTrusted,
++    onWorkspaceTrustGranted: (listener) => {
++      const disposable = vscode.workspace.onDidGrantWorkspaceTrust(listener);
++      disposables.push(disposable);
++      return () => disposable.dispose();
++    },
++    registerCommand: (id, handler) => {
++      disposables.push(vscode.commands.registerCommand(id, handler));
++    },
++    setStatusBar: (presentation) => {
++      statusBar.text = presentation.text;
++      statusBar.tooltip = presentation.tooltip;
++      statusBar.command = COMMAND_IDS.openMissionControl;
++      statusBar.backgroundColor =
++        presentation.themeColorId === null
++          ? undefined
++          : new vscode.ThemeColor(presentation.themeColorId);
++      statusBar.show();
++    },
++    setViewItems: (items) => {
++      tree.setItems(items);
++    },
++    showInformation: (message) => {
++      void vscode.window.showInformationMessage(message);
++    },
++    showWarning: (message) => {
++      void vscode.window.showWarningMessage(message);
++    },
++    dispose: () => {
++      for (const disposable of disposables) {
++        disposable.dispose();
++      }
++    },
++  };
++};
+diff --git a/apps/desktop-extension/test/activate.test.ts b/apps/desktop-extension/test/activate.test.ts
+new file mode 100644
+index 0000000..200a496
+--- /dev/null
++++ b/apps/desktop-extension/test/activate.test.ts
+@@ -0,0 +1,319 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { activateShell } from "../src/shell/activate.ts";
++import { COMMAND_IDS } from "../src/shell/commands.ts";
++import type { ShellHost } from "../src/shell/host.ts";
++import type { ShellViewItem, StatusBarPresentation } from "../src/shell/model.ts";
++
++/** The session file the shell is configured with. */
++const SESSION_FILE_PATH = "/tmp/codehaven/session.json";
++
++/** One recorded call of the fake host. */
++type RecordedCall =
++  | { name: "registerCommand"; id: string }
++  | { name: "setStatusBar"; presentation: StatusBarPresentation }
++  | { name: "setViewItems"; items: readonly ShellViewItem[] }
++  | { name: "showInformation"; message: string }
++  | { name: "showWarning"; message: string };
++
++/**
++ * A fake host that records every call.
++ *
++ * The host knows whether the workspace is trusted and when the trust is
++ * granted, so the test can drive both the trust and the commands.
++ */
++const createFakeHost = (options: { folders?: string[]; trusted?: boolean } = {}) => {
++  const calls: RecordedCall[] = [];
++  const handlers = new Map<string, () => void | Promise<void>>();
++  const trustListeners: Array<() => void> = [];
++  let trusted = options.trusted ?? true;
++
++  const host: ShellHost = {
++    workspaceFolders: () => options.folders ?? ["/home/ada/project"],
++    isWorkspaceTrusted: () => trusted,
++    onWorkspaceTrustGranted: (listener) => {
++      trustListeners.push(listener);
++      return () => {
++        const index = trustListeners.indexOf(listener);
++        if (index >= 0) {
++          trustListeners.splice(index, 1);
++        }
++      };
++    },
++    registerCommand: (id, handler) => {
++      calls.push({ name: "registerCommand", id });
++      handlers.set(id, handler);
++    },
++    setStatusBar: (presentation) => {
++      calls.push({ name: "setStatusBar", presentation });
++    },
++    setViewItems: (items) => {
++      calls.push({ name: "setViewItems", items });
++    },
++    showInformation: (message) => {
++      calls.push({ name: "showInformation", message });
++    },
++    showWarning: (message) => {
++      calls.push({ name: "showWarning", message });
++    },
++  };
++
++  /** The calls of one kind, in the order they happened. */
++  const callsOf = <T extends RecordedCall["name"]>(name: T): Extract<RecordedCall, { name: T }>[] =>
++    calls.filter((call): call is Extract<RecordedCall, { name: T }> => call.name === name);
++
++  return {
++    host,
++    calls,
++    callsOf,
++    trustListenerCount: () => trustListeners.length,
++    grantTrust: () => {
++      trusted = true;
++      for (const listener of [...trustListeners]) {
++        listener();
++      }
++    },
++    run: async (id: string): Promise<void> => {
++      const handler = handlers.get(id);
++      assert.ok(handler !== undefined, `no command is registered for "${id}"`);
++      await handler();
++    },
++    /** The view items of the last paint. */
++    lastViewItems: (): readonly ShellViewItem[] => {
++      const last = callsOf("setViewItems").at(-1);
++      assert.ok(last !== undefined, "no view items were set");
++      return last.items;
++    },
++  };
++};
++
++/** A client the fake connect opens, and the flag that says it was closed. */
++const createFakeClient = () => {
++  let closed = false;
++  return {
++    client: {
++      close: () => {
++        closed = true;
++      },
++    },
++    isClosed: () => closed,
++  };
++};
++
++/**
++ * A promise the test settles by hand.
++ *
++ * A connect that settles only when the test says so is what makes a late
++ * transport reachable: the shell can go away while the connect is in flight.
++ */
++const defer = () => {
++  let settle: () => void = () => {};
++  const promise = new Promise<void>((resolve) => {
++    settle = () => {
++      resolve();
++    };
++  });
++  return { promise, resolve: settle };
++};
++
++/** A shell with a fake host and a fake connect. */
++const setup = (options: { folders?: string[]; trusted?: boolean } = {}) => {
++  const fake = createFakeHost(options);
++  const transport = createFakeClient();
++  const connectCalls: string[] = [];
++  const controller = activateShell(fake.host, {
++    sessionFilePath: SESSION_FILE_PATH,
++    connect: async (sessionFilePath) => {
++      connectCalls.push(sessionFilePath);
++      return transport.client;
++    },
++  });
++  return { ...fake, transport, connectCalls, controller };
++};
++
++/** The view item of the bridge row. */
++const bridgeItem = (items: readonly ShellViewItem[]) => {
++  const found = items.find((entry) => entry.id === "bridge");
++  assert.ok(found !== undefined, "no bridge view item");
++  return found;
++};
++
++test("activation registers exactly the four command ids", () => {
++  const { callsOf, controller } = setup();
++
++  const registered = callsOf("registerCommand");
++  assert.deepEqual(
++    registered.map((call) => call.id).sort(),
++    Object.values(COMMAND_IDS).slice().sort(),
++  );
++
++  controller.dispose();
++});
++
++test("activation registers no command outside the four ids", () => {
++  const { callsOf, controller } = setup();
++
++  const known = new Set<string>(Object.values(COMMAND_IDS));
++  for (const call of callsOf("registerCommand")) {
++    assert.ok(known.has(call.id), `an unknown command was registered: ${call.id}`);
++  }
++
++  controller.dispose();
++});
++
++test("activation paints once and starts nothing", () => {
++  const { callsOf, connectCalls, controller } = setup();
++
++  assert.equal(callsOf("setStatusBar").length, 1);
++  assert.equal(callsOf("setViewItems").length, 1);
++  assert.deepEqual(connectCalls, []);
++
++  controller.dispose();
++});
++
++test("connecting in an untrusted workspace warns and refuses", async () => {
++  const { callsOf, connectCalls, run, lastViewItems, controller } = setup({ trusted: false });
++
++  await run(COMMAND_IDS.connectBridge);
++
++  assert.deepEqual(connectCalls, []);
++  assert.equal(callsOf("showWarning").length, 1);
++  assert.equal(
++    bridgeItem(lastViewItems()).label,
++    "Local bridge: Blocked — workspace is not trusted",
++  );
++
++  controller.dispose();
++});
++
++test("connecting in a trusted workspace connects once and shows the connected state", async () => {
++  const { connectCalls, run, lastViewItems, controller } = setup();
++
++  await run(COMMAND_IDS.connectBridge);
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.equal(bridgeItem(lastViewItems()).label, "Local bridge: Connected");
++
++  controller.dispose();
++});
++
++test("disconnecting returns to idle and closes the transport", async () => {
++  const { transport, run, lastViewItems, controller } = setup();
++
++  await run(COMMAND_IDS.connectBridge);
++  assert.equal(transport.isClosed(), false);
++
++  await run(COMMAND_IDS.disconnectBridge);
++
++  assert.equal(transport.isClosed(), true);
++  assert.equal(bridgeItem(lastViewItems()).label, "Local bridge: Not running");
++
++  controller.dispose();
++});
++
++test("the sign-in command says it is not available yet", async () => {
++  const { callsOf, run, controller } = setup();
++
++  await run(COMMAND_IDS.signIn);
++
++  const messages = callsOf("showInformation");
++  assert.equal(messages.length, 1);
++  assert.match(messages[0]?.message ?? "", /sign-in is not available/i);
++  assert.equal(callsOf("showWarning").length, 0);
++  assert.equal(callsOf("setStatusBar").length, 1);
++  assert.equal(callsOf("setViewItems").length, 1);
++
++  controller.dispose();
++});
++
++test("the mission control command says it is not available yet", async () => {
++  const { callsOf, run, controller } = setup();
++
++  await run(COMMAND_IDS.openMissionControl);
++
++  const messages = callsOf("showInformation");
++  assert.equal(messages.length, 1);
++  assert.match(messages[0]?.message ?? "", /mission control is not available/i);
++  assert.equal(callsOf("showWarning").length, 0);
++  assert.equal(callsOf("setStatusBar").length, 1);
++  assert.equal(callsOf("setViewItems").length, 1);
++
++  controller.dispose();
++});
++
++test("granting trust re-derives the state and repaints", () => {
++  const { callsOf, grantTrust, lastViewItems, controller } = setup({ trusted: false });
++
++  const before = callsOf("setViewItems").length;
++  grantTrust();
++
++  assert.equal(callsOf("setViewItems").length, before + 1);
++  const trust = lastViewItems().find((entry) => entry.id === "trust");
++  assert.equal(trust?.label, "Workspace trust: Trusted");
++
++  controller.dispose();
++});
++
++test("disposing removes the trust subscription", () => {
++  const { callsOf, trustListenerCount, grantTrust, controller } = setup({ trusted: false });
++
++  assert.equal(trustListenerCount(), 1);
++  controller.dispose();
++  assert.equal(trustListenerCount(), 0);
++
++  const before = callsOf("setViewItems").length;
++  grantTrust();
++  assert.equal(callsOf("setViewItems").length, before);
++});
++
++test("granting trust unblocks a refused bridge", async () => {
++  const { run, grantTrust, lastViewItems, controller } = setup({ trusted: false });
++
++  await run(COMMAND_IDS.connectBridge);
++  assert.equal(
++    bridgeItem(lastViewItems()).label,
++    "Local bridge: Blocked — workspace is not trusted",
++  );
++
++  grantTrust();
++
++  // The view no longer says that a trusted workspace is blocked.
++  assert.equal(bridgeItem(lastViewItems()).label, "Local bridge: Not running");
++  const trust = lastViewItems().find((entry) => entry.id === "trust");
++  assert.equal(trust?.label, "Workspace trust: Trusted");
++
++  controller.dispose();
++});
++
++test("a transport that arrives after the dispose is closed", async () => {
++  const fake = createFakeHost();
++  const transport = createFakeClient();
++  const pending = defer();
++  const controller = activateShell(fake.host, {
++    sessionFilePath: SESSION_FILE_PATH,
++    connect: async () => {
++      await pending.promise;
++      return transport.client;
++    },
++  });
++
++  const connecting = fake.run(COMMAND_IDS.connectBridge);
++  controller.dispose();
++  pending.resolve();
++  await connecting;
++
++  assert.equal(transport.isClosed(), true);
++});
++
++test("a command that runs after the dispose does nothing", async () => {
++  const { run, connectCalls, callsOf, controller } = setup();
++
++  const before = callsOf("setViewItems").length;
++  controller.dispose();
++  await run(COMMAND_IDS.connectBridge);
++
++  assert.deepEqual(connectCalls, []);
++  assert.equal(callsOf("setViewItems").length, before);
++  assert.equal(callsOf("showWarning").length, 0);
++  assert.equal(callsOf("showInformation").length, 0);
++});
+diff --git a/apps/desktop-extension/test/bridge-manager.test.ts b/apps/desktop-extension/test/bridge-manager.test.ts
+new file mode 100644
+index 0000000..4389fbb
+--- /dev/null
++++ b/apps/desktop-extension/test/bridge-manager.test.ts
+@@ -0,0 +1,303 @@
++import assert from "node:assert/strict";
++import path from "node:path";
++import test from "node:test";
++import { BRIDGE_SESSION_FILE_NAME, bridgeSessionDirectoryName } from "@codehaven/contracts";
++import { type BridgeState, createBridgeManager } from "../src/shell/bridge-manager.ts";
++
++/**
++ * The session file the manager is configured with.
++ *
++ * The manager never reads the file — the injected connect does — so the path
++ * only has to be the one the caller configured.
++ */
++const SESSION_FILE_PATH = path.join(
++  "/tmp",
++  bridgeSessionDirectoryName("ada"),
++  BRIDGE_SESSION_FILE_NAME,
++);
++
++/** The fixed details the manager reports. */
++const DETAILS = {
++  idle: "The local bridge is not running.",
++  connecting: "Connecting to the local bridge.",
++  connected: "The local bridge is connected.",
++  failed: "The local bridge could not be reached. Run the local bridge, then try again.",
++  refused: "This workspace is not trusted, so the local bridge stays disconnected.",
++};
++
++/**
++ * A promise the test settles by hand.
++ *
++ * A connect that settles only when the test says so is what makes the races
++ * reachable: the manager can be observed while the connect is still in flight.
++ */
++const defer = () => {
++  let settle: () => void = () => {};
++  const promise = new Promise<void>((resolve) => {
++    settle = () => {
++      resolve();
++    };
++  });
++  return { promise, resolve: settle };
++};
++
++/**
++ * A manager with a fake connect.
++ *
++ * The fake records the session file paths it was called with, and the manager
++ * records every state it reports.
++ */
++const setup = (connect: (sessionFilePath: string) => Promise<void>) => {
++  const connectCalls: string[] = [];
++  const states: BridgeState[] = [];
++  let trusted = true;
++  const manager = createBridgeManager({
++    sessionFilePath: SESSION_FILE_PATH,
++    isTrusted: () => trusted,
++    connect: async (sessionFilePath) => {
++      connectCalls.push(sessionFilePath);
++      await connect(sessionFilePath);
++    },
++    onChange: (state) => {
++      states.push(state);
++    },
++  });
++  return {
++    manager,
++    connectCalls,
++    states,
++    trust: (value: boolean) => {
++      trusted = value;
++    },
++  };
++};
++
++test("the manager starts idle and has reported nothing yet", () => {
++  const { manager, states } = setup(async () => {});
++
++  assert.deepEqual(manager.state, { status: "idle", detail: DETAILS.idle });
++  assert.deepEqual(states, []);
++});
++
++test("connectNow connects once and reports the progress", async () => {
++  const { manager, connectCalls, states } = setup(async () => {});
++
++  await manager.connectNow();
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "connected"],
++  );
++  assert.deepEqual(manager.state, { status: "connected", detail: DETAILS.connected });
++});
++
++test("a failed connection reports a fixed detail that carries no secret", async () => {
++  const token = "s3cr3t-token";
++  const { manager, states } = setup(async () => {
++    throw new Error(`the session file /home/ada/.codehaven/session.json holds ${token}`);
++  });
++
++  await manager.connectNow();
++
++  assert.deepEqual(manager.state, { status: "failed", detail: DETAILS.failed });
++  for (const state of states) {
++    assert.ok(!state.detail.includes(token), `the detail leaks the token: ${state.detail}`);
++    assert.ok(!state.detail.includes("/home/ada"), `the detail leaks a path: ${state.detail}`);
++  }
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "failed"],
++  );
++});
++
++test("a failed connect leaves the manager free to try again", async () => {
++  let failures = 1;
++  const { manager, connectCalls } = setup(async () => {
++    if (failures > 0) {
++      failures--;
++      throw new Error("the bridge is not there");
++    }
++  });
++
++  await manager.connectNow();
++  assert.equal(manager.state.status, "failed");
++
++  await manager.connectNow();
++  assert.equal(manager.state.status, "connected");
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH, SESSION_FILE_PATH]);
++});
++
++test("an untrusted workspace refuses to connect", async () => {
++  const { manager, connectCalls, states, trust } = setup(async () => {});
++  trust(false);
++
++  await manager.connectNow();
++
++  assert.deepEqual(connectCalls, []);
++  assert.deepEqual(manager.state, { status: "refused", detail: DETAILS.refused });
++  assert.match(manager.state.detail, /not trusted/i);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["refused"],
++  );
++});
++
++test("a refusal is not sticky", async () => {
++  const { manager, connectCalls, states, trust } = setup(async () => {});
++  trust(false);
++  await manager.connectNow();
++
++  trust(true);
++  await manager.connectNow();
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["refused", "connecting", "connected"],
++  );
++  assert.equal(manager.state.status, "connected");
++});
++
++test("disconnect returns the state to idle", async () => {
++  const { manager, states } = setup(async () => {});
++  await manager.connectNow();
++
++  manager.disconnect();
++
++  assert.deepEqual(manager.state, { status: "idle", detail: DETAILS.idle });
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "connected", "idle"],
++  );
++});
++
++test("every change is reported exactly once", async () => {
++  const { manager, states } = setup(async () => {});
++
++  await manager.connectNow();
++  manager.disconnect();
++
++  assert.equal(states.length, 3);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "connected", "idle"],
++  );
++  assert.deepEqual(states.at(-1), manager.state);
++});
++
++test("a disconnect during a pending connect wins over the completion", async () => {
++  const pending = defer();
++  const { manager, states } = setup(() => pending.promise);
++
++  const connecting = manager.connectNow();
++  manager.disconnect();
++  pending.resolve();
++  await connecting;
++
++  assert.equal(manager.state.status, "idle");
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "idle"],
++  );
++});
++
++test("a new connect can start right after a disconnect", async () => {
++  const stale = defer();
++  const fresh = defer();
++  let calls = 0;
++  const { manager, connectCalls, states } = setup(() => {
++    calls++;
++    return calls === 1 ? stale.promise : fresh.promise;
++  });
++
++  const abandoned = manager.connectNow();
++  manager.disconnect();
++  const started = manager.connectNow();
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH, SESSION_FILE_PATH]);
++
++  // The abandoned attempt resolves first, and lands on nothing.
++  stale.resolve();
++  await abandoned;
++  assert.equal(manager.state.status, "connecting");
++
++  fresh.resolve();
++  await started;
++
++  assert.equal(manager.state.status, "connected");
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "idle", "connecting", "connected"],
++  );
++});
++
++test("a second connect during a pending connect opens no second connection", async () => {
++  const pending = defer();
++  const { manager, connectCalls, states } = setup(() => pending.promise);
++
++  const first = manager.connectNow();
++  const second = manager.connectNow();
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting"],
++  );
++
++  pending.resolve();
++  await Promise.all([first, second]);
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "connected"],
++  );
++});
++
++test("trust revoked during a pending connect refuses the connection", async () => {
++  const pending = defer();
++  const { manager, states, trust } = setup(() => pending.promise);
++
++  const connecting = manager.connectNow();
++  trust(false);
++  pending.resolve();
++  await connecting;
++
++  assert.deepEqual(manager.state, { status: "refused", detail: DETAILS.refused });
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "refused"],
++  );
++});
++
++test("a throwing onChange does not break the state machine", async () => {
++  const connectCalls: string[] = [];
++  const manager = createBridgeManager({
++    sessionFilePath: SESSION_FILE_PATH,
++    isTrusted: () => true,
++    connect: async (sessionFilePath) => {
++      connectCalls.push(sessionFilePath);
++    },
++    onChange: () => {
++      throw new Error("the consumer failed");
++    },
++  });
++
++  await manager.connectNow();
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.deepEqual(manager.state, { status: "connected", detail: DETAILS.connected });
++});
++
++test("the state and the reported state are copies", async () => {
++  const { manager, states } = setup(async () => {});
++  await manager.connectNow();
++
++  const reported = states.at(-1);
++  assert.ok(reported !== undefined, "no state was reported");
++  reported.detail = "mutated";
++  manager.state.detail = "mutated too";
++
++  assert.deepEqual(manager.state, { status: "connected", detail: DETAILS.connected });
++});
+diff --git a/apps/desktop-extension/test/manifest.test.ts b/apps/desktop-extension/test/manifest.test.ts
+new file mode 100644
+index 0000000..8cbb8d0
+--- /dev/null
++++ b/apps/desktop-extension/test/manifest.test.ts
+@@ -0,0 +1,84 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import path from "node:path";
++import test from "node:test";
++import { COMMAND_IDS } from "../src/shell/commands.ts";
++
++/** The package directory the manifest belongs to. */
++const packageDirectory = path.resolve(import.meta.dirname, "..");
++
++/** The manifest, as the editor reads it: the raw text and the parsed shape. */
++const manifestText = readFileSync(path.join(packageDirectory, "package.json"), "utf8");
++
++const manifest = JSON.parse(manifestText) as {
++  main: string;
++  type?: string;
++  engines?: { vscode?: string };
++  contributes?: {
++    viewsContainers?: { activitybar?: Array<{ id: string }> };
++    views?: Record<string, Array<{ id: string }>>;
++    commands?: Array<{ command: string }>;
++    configuration?: { properties?: Record<string, { type?: string }> };
++  };
++};
++
++/** The contributed commands, in the order the manifest lists them. */
++const contributedCommands = (): string[] =>
++  (manifest.contributes?.commands ?? []).map((entry) => entry.command);
++
++test("the manifest points at the shipped bundle", () => {
++  assert.equal(manifest.main, "./dist/extension.cjs");
++});
++
++test("the manifest names the editor it runs on", () => {
++  assert.ok(manifest.engines?.vscode, "the manifest has no engines.vscode");
++});
++
++test("the entry point loads as CommonJS", () => {
++  // The editor loads a ".js" entry point of a "type": "module" package with
++  // import(), and the bundle's require("vscode") has no require in scope.
++  assert.ok(
++    manifest.main.endsWith(".cjs") || manifest.type !== "module",
++    "the entry point must load as CommonJS",
++  );
++});
++
++test("the manifest contributes exactly the shell's commands", () => {
++  assert.deepEqual(contributedCommands().slice().sort(), Object.values(COMMAND_IDS).slice().sort());
++});
++
++test("the manifest contributes the collaboration view", () => {
++  const containers = manifest.contributes?.viewsContainers?.activitybar ?? [];
++  assert.deepEqual(
++    containers.map((entry) => entry.id),
++    ["codehaven"],
++  );
++
++  const views = manifest.contributes?.views?.codehaven ?? [];
++  assert.deepEqual(
++    views.map((entry) => entry.id),
++    ["codehaven.collaboration"],
++  );
++});
++
++test("the manifest contributes the bridge session file setting", () => {
++  const property =
++    manifest.contributes?.configuration?.properties?.["codehaven.bridge.sessionFilePath"];
++  assert.ok(property !== undefined, "the manifest has no codehaven.bridge.sessionFilePath setting");
++  assert.equal(property.type, "string");
++});
++
++test("every codicon in the manifest is a plain identifier", () => {
++  const codicons = [...manifestText.matchAll(/\$\(([^)]*)\)/g)].map((match) => match[1] ?? "");
++
++  assert.ok(codicons.length > 0, "the manifest uses no codicon");
++  for (const codicon of codicons) {
++    // A codicon reference is "$(name)". A path would be read as a file
++    // relative to the extension, and the icon would not show at all.
++    assert.match(
++      codicon,
++      /^[A-Za-z0-9_-]+$/,
++      `the codicon "$${codicon}" is not a plain identifier`,
++    );
++  }
++});
+diff --git a/apps/desktop-extension/test/model.test.ts b/apps/desktop-extension/test/model.test.ts
+new file mode 100644
+index 0000000..c710765
+--- /dev/null
++++ b/apps/desktop-extension/test/model.test.ts
+@@ -0,0 +1,251 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import {
++  type BridgeStatus,
++  deriveShellState,
++  type ShellState,
++  shellViewItems,
++  statusBarPresentation,
++} from "../src/shell/model.ts";
++
++/** The command ids the manifest contributes; a view item may only name one of them. */
++const COMMAND_IDS = [
++  "codehaven.connectBridge",
++  "codehaven.disconnectBridge",
++  "codehaven.signIn",
++  "codehaven.openMissionControl",
++];
++
++const derive = (
++  workspaceFolders: readonly string[],
++  isTrusted: boolean,
++  bridge: BridgeStatus,
++  bridgeDetail?: string,
++): ShellState =>
++  deriveShellState({
++    workspaceFolders,
++    isTrusted,
++    bridge,
++    ...(bridgeDetail === undefined ? {} : { bridgeDetail }),
++  });
++
++/** The view item with the given id. */
++const item = (state: ShellState, id: string) => {
++  const found = shellViewItems(state).find((entry) => entry.id === id);
++  assert.ok(found !== undefined, `no view item with the id "${id}"`);
++  return found;
++};
++
++const STATES = {
++  empty: derive([], true, "idle"),
++  single: derive(["/home/ada/project"], true, "idle"),
++  multi: derive(["/home/ada/alpha", "/home/ada/beta"], true, "idle"),
++  untrusted: derive(["/home/ada/project"], false, "idle"),
++  connected: derive(["/home/ada/project"], true, "connected"),
++  failed: derive(["/home/ada/project"], true, "failed", "The local bridge could not be reached."),
++  refused: derive(["/home/ada/project"], false, "refused"),
++};
++
++test("deriveShellState maps the open folders to a workspace kind and a label", async (t) => {
++  const cases = [
++    { folders: [], kind: "empty", label: "No folder open" },
++    { folders: ["/home/ada/project"], kind: "single", label: "project" },
++    { folders: ["/home/ada/alpha", "/home/ada/beta"], kind: "multi", label: "alpha +1 more" },
++  ];
++
++  for (const expected of cases) {
++    await t.test(expected.kind, () => {
++      const state = derive(expected.folders, true, "idle");
++      assert.equal(state.workspace, expected.kind);
++      assert.equal(state.workspaceLabel, expected.label);
++    });
++  }
++});
++
++test("deriveShellState lists the open folders as the workspace detail", async (t) => {
++  await t.test("no folder", () => {
++    assert.equal(STATES.empty.workspaceDetail, "");
++  });
++
++  await t.test("one folder", () => {
++    assert.equal(STATES.single.workspaceDetail, "/home/ada/project");
++  });
++
++  await t.test("two folders name both", () => {
++    assert.equal(STATES.multi.workspaceDetail, "/home/ada/alpha, /home/ada/beta");
++  });
++});
++
++test("the empty state names the missing folder and the trust state", () => {
++  const labels = shellViewItems(STATES.empty).map((entry) => entry.label);
++
++  assert.ok(labels.includes("No folder open"), `no "No folder open" item in ${labels.join(", ")}`);
++  assert.ok(
++    labels.some((label) => /trust/i.test(label)),
++    `no trust item in ${labels.join(", ")}`,
++  );
++});
++
++test("the untrusted state warns and names the trust state", () => {
++  const trust = item(STATES.untrusted, "trust");
++
++  assert.equal(trust.warning, true);
++  assert.match(trust.label, /trust/i);
++});
++
++test("the bridge row names the state of the bridge", async (t) => {
++  const cases: {
++    bridge: BridgeStatus;
++    label: string;
++    iconId: string;
++    warning: boolean;
++    commandId: string | undefined;
++  }[] = [
++    {
++      bridge: "connected",
++      label: "Local bridge: Connected",
++      iconId: "vm-connect",
++      warning: false,
++      commandId: undefined,
++    },
++    {
++      bridge: "connecting",
++      label: "Local bridge: Connecting…",
++      iconId: "vm-connect",
++      warning: false,
++      commandId: undefined,
++    },
++    {
++      bridge: "idle",
++      label: "Local bridge: Not running",
++      iconId: "vm-outline",
++      warning: false,
++      commandId: "codehaven.connectBridge",
++    },
++    {
++      bridge: "failed",
++      label: "Local bridge: Unavailable",
++      iconId: "error",
++      warning: true,
++      commandId: "codehaven.connectBridge",
++    },
++    {
++      bridge: "refused",
++      label: "Local bridge: Blocked — workspace is not trusted",
++      iconId: "lock",
++      warning: true,
++      commandId: undefined,
++    },
++  ];
++
++  for (const expected of cases) {
++    await t.test(expected.bridge, () => {
++      const bridge = item(derive(["/home/ada/project"], true, expected.bridge), "bridge");
++
++      assert.equal(bridge.label, expected.label);
++      assert.equal(bridge.iconId, expected.iconId);
++      assert.equal(bridge.warning, expected.warning);
++      assert.equal(bridge.commandId, expected.commandId);
++    });
++  }
++});
++
++test("the failed bridge state warns and carries the detail", () => {
++  const bridge = item(STATES.failed, "bridge");
++
++  assert.equal(bridge.warning, true);
++  assert.equal(bridge.description, "The local bridge could not be reached.");
++});
++
++test("the view rows come in a fixed order", () => {
++  const ids = shellViewItems(STATES.empty).map((entry) => entry.id);
++
++  assert.deepEqual(ids, ["workspace", "trust", "bridge", "signIn", "missionControl"]);
++});
++
++test("every view item names an icon and only a contributed command", async (t) => {
++  for (const [name, state] of Object.entries(STATES)) {
++    await t.test(name, () => {
++      for (const entry of shellViewItems(state)) {
++        assert.ok(entry.iconId.length > 0, `the item "${entry.id}" has no icon`);
++        if (entry.commandId !== undefined) {
++          assert.ok(
++            COMMAND_IDS.includes(entry.commandId),
++            `the item "${entry.id}" names the unknown command "${entry.commandId}"`,
++          );
++        }
++      }
++    });
++  }
++});
++
++test("the sign-in and mission-control items carry their commands", () => {
++  const signIn = item(STATES.empty, "signIn");
++  const missionControl = item(STATES.empty, "missionControl");
++
++  assert.equal(signIn.commandId, "codehaven.signIn");
++  assert.equal(signIn.description, "Not signed in");
++  assert.equal(missionControl.commandId, "codehaven.openMissionControl");
++  assert.equal(missionControl.description, "Session overview, lanes, and plan appear here");
++});
++
++test("the status bar shows the state of the bridge", async (t) => {
++  const cases: {
++    bridge: BridgeStatus;
++    text: string;
++    iconId: string;
++    themeColorId: string | null;
++  }[] = [
++    {
++      bridge: "connected",
++      text: "$(vm-connect) Codehaven",
++      iconId: "vm-connect",
++      themeColorId: null,
++    },
++    {
++      bridge: "connecting",
++      text: "$(vm-connect) Codehaven …",
++      iconId: "vm-connect",
++      themeColorId: null,
++    },
++    { bridge: "idle", text: "$(vm-outline) Codehaven", iconId: "vm-outline", themeColorId: null },
++    {
++      bridge: "failed",
++      text: "$(error) Codehaven",
++      iconId: "error",
++      themeColorId: "statusBarItem.warningForeground",
++    },
++    {
++      bridge: "refused",
++      text: "$(lock) Codehaven",
++      iconId: "lock",
++      themeColorId: "statusBarItem.warningForeground",
++    },
++  ];
++
++  for (const expected of cases) {
++    await t.test(expected.bridge, () => {
++      const status = statusBarPresentation(derive(["/home/ada/project"], true, expected.bridge));
++
++      assert.match(status.text, /Codehaven/);
++      assert.equal(status.text, expected.text);
++      assert.equal(status.iconId, expected.iconId);
++      assert.equal(status.themeColorId, expected.themeColorId);
++      assert.ok(status.tooltip.length > 0, "the status bar has no tooltip");
++    });
++  }
++});
++
++test("the status bar warns about an untrusted workspace", () => {
++  const status = statusBarPresentation(STATES.untrusted);
++
++  assert.equal(status.themeColorId, "statusBarItem.warningForeground");
++  assert.match(status.tooltip, /not trusted|untrusted/i);
++});
++
++test("the status bar presentation is a copy, not the shared table entry", () => {
++  const first = statusBarPresentation(STATES.connected);
++  first.text = "mutated";
++
++  assert.equal(statusBarPresentation(STATES.connected).text, "$(vm-connect) Codehaven");
++});
+diff --git a/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md b/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
+index 2e1c803..73ad6ab 100644
+--- a/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
++++ b/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
+@@ -32,31 +32,31 @@
+ - The VS Code fork in `vscode/` stays outside this workspace, outside Biome's scan, and outside every build.
+ 
+ ## Review Focus
+ 
+ The five failure classes most likely to hurt a user even when the happy path works. Each line is pinned by a test in the task that owns the code.
+ 
+ 1. **The editor becomes unusable in a degraded state.** No folder open, a multi-root folder, an untrusted folder, and a bridge that is not running must each leave a coherent, readable shell — never a blank panel, a spinner, or an exception.
+ 2. **Local execution without an explicit user action.** Opening a workspace, granting trust, or activating the window must not start the bridge, spawn a process, run Git, or make a network request. A user who never asks for collaboration gets a static editor.
+ 3. **The untrusted-workspace boundary.** In an untrusted workspace the extension must refuse to connect the bridge, must say why, and must not be recoverable into a connected state without trust being granted.
+ 4. **A state the user cannot act on.** Every state shown in the view or the status bar must name the next action, and every action must be reachable. The status bar is never the only place an error appears.
+-5. **A shipped bundle that does not match the source.** The packaged `dist/extension.js` must contain the shell's code, must keep `vscode` external (the editor provides it), and must not resolve the workspace packages at runtime.
++5. **A shipped bundle that does not match the source.** The packaged `dist/extension.cjs` must contain the shell's code, must keep `vscode` external (the editor provides it), and must not resolve the workspace packages at runtime.
+ 
+ ---
+ 
+ ## File Structure
+ 
+ ```
+ apps/desktop-extension/
+   package.json                 # VS Code extension manifest + npm workspace manifest
+   tsconfig.json                # app types: node + vscode; emits to dist/tsc (esbuild owns dist/)
+-  esbuild.config.mjs           # bundle config: entry src/extension.ts, out dist/extension.js, vscode external
++  esbuild.config.mjs           # bundle config: entry src/extension.ts, out dist/extension.cjs, vscode external
+   src/extension.ts             # the ONLY file that imports vscode; builds the host and activates the shell
+   src/shell/host.ts            # the ShellHost interface the shell needs from the editor
+   src/shell/model.ts           # pure: ShellState, deriveShellState, view items, status bar presentation
+   src/shell/bridge-manager.ts  # pure: bridge state machine, explicit-action gate, untrusted refusal
+   src/shell/activate.ts        # pure: command registration, state wiring, controller
+   src/shell/commands.ts        # command ids
+   src/shell/vscode-host.ts     # the vscode adapter: descriptors -> TreeItem / StatusBarItem / ThemeIcon
+   test/model.test.ts
+   test/bridge-manager.test.ts
+   test/activate.test.ts
+@@ -74,21 +74,21 @@ apps/desktop-extension/
+ - Modify: `apps/desktop-extension/package.json`
+ - Modify: `apps/desktop-extension/tsconfig.json`
+ - Create: `apps/desktop-extension/esbuild.config.mjs`
+ - Create: `apps/desktop-extension/test/bundle.test.ts`
+ - Modify: `packages/contracts/src/bridge.ts` (+ its test), `packages/contracts/src/index.ts`
+ 
+ **Interfaces:**
+ - Consumes: the existing `apps/desktop-extension/src/bridge-client/` client.
+ - Produces:
+   - `BRIDGE_SESSION_FILE_NAME = "session.json"` and `bridgeSessionDirectoryName(username: string): string` (returns `codehaven-bridge-<username>`) in `packages/contracts/src/bridge.ts`, re-exported from the barrel.
+-  - The extension manifest: `main` → `./dist/extension.js`, `engines.vscode` → `^1.140.0`, `contributes` (activity bar container, a tree view, four commands, one configuration property), and the scripts `build` (esbuild) and `watch` (esbuild --watch).
++  - The extension manifest: `main` → `./dist/extension.cjs`, `engines.vscode` → `^1.140.0`, `contributes` (activity bar container, a tree view, four commands, one configuration property), and the scripts `build` (esbuild) and `watch` (esbuild --watch).
+   - `apps/desktop-extension/esbuild.config.mjs` exporting the esbuild options object (typed with a `/** @type {import("esbuild").BuildOptions} */` annotation).
+   - `dist/extension.cjs` — a CommonJS bundle with `vscode` external.
+ 
+ - [ ] **Step 1: Write the failing bundle test**
+ 
+ `apps/desktop-extension/test/bundle.test.ts`:
+ 
+ - Import `build` from `esbuild` and run the bundle programmatically into a temp outfile using the exported options from `esbuild.config.mjs` (override `outfile` and `write: false`).
+ - Assert the output is non-empty and contains `require("vscode")` — the editor provides that module, so it must stay external.
+ - Assert the output does NOT contain the string `@codehaven/contracts` — the workspace package must be BUNDLED, not resolved at runtime.
+@@ -240,21 +240,21 @@ if (isEntryPoint) {
+   }
+ }
+ ```
+ 
+ The module MUST NOT build when it is merely imported — the test imports it to read `options`. Use the entry-point guard above (`pathToFileURL` comes from `node:url`).
+ 
+ - [ ] **Step 6: Run the checks**
+ 
+ Run: `node --test apps/desktop-extension/test/bundle.test.ts && pnpm --filter @codehaven/desktop-extension build && pnpm typecheck && pnpm test && pnpm lint && pnpm format:check`
+ 
+-Expected: everything exits 0; `apps/desktop-extension/dist/extension.js` exists.
++Expected: everything exits 0; `apps/desktop-extension/dist/extension.cjs` exists.
+ 
+ - [ ] **Step 7: Commit**
+ 
+ ```bash
+ git add apps/desktop-extension packages/contracts pnpm-lock.yaml
+ git commit -m "feat(extension): add the extension manifest and bundle pipeline"
+ ```
+ 
+ ---
+ 
+@@ -404,38 +404,39 @@ git commit -m "feat(extension): add the local bridge state manager"
+ - Create: `apps/desktop-extension/src/shell/host.ts`, `src/shell/commands.ts`, `src/shell/activate.ts`
+ - Create: `apps/desktop-extension/test/activate.test.ts`
+ 
+ **Interfaces:**
+ - Consumes: `deriveShellState`, `shellViewItems`, `statusBarPresentation` from `./model.ts`; `createBridgeManager` from `./bridge-manager.ts`.
+ - Produces:
+   - `src/shell/commands.ts` exporting `COMMAND_IDS = { connectBridge: "codehaven.connectBridge", disconnectBridge: "codehaven.disconnectBridge", signIn: "codehaven.signIn", openMissionControl: "codehaven.openMissionControl" }`.
+   - `src/shell/host.ts` exporting the `ShellHost` interface:
+     - `workspaceFolders(): readonly string[]` — the names of the open folders;
+     - `isWorkspaceTrusted(): boolean`;
+-    - `onWorkspaceTrustGranted(listener: () => void): void`;
++    - `onWorkspaceTrustGranted(listener: () => void): () => void` — it returns a REMOVER, because `dispose()` must be able to unsubscribe;
+     - `registerCommand(id: string, handler: () => void | Promise<void>): void`;
+     - `setStatusBar(presentation: StatusBarPresentation): void`;
+     - `setViewItems(items: readonly ShellViewItem[]): void`;
+     - `showInformation(message: string): void`;
+     - `showWarning(message: string): void`;
+-  - `src/shell/activate.ts` exporting `activateShell(host: ShellHost, options: { sessionFilePath: string; connect: (sessionFilePath: string) => Promise<void> }): { dispose(): void }` and the command handlers it registers.
++  - `src/shell/activate.ts` exporting `activateShell(host: ShellHost, options: { sessionFilePath: string; connect: (sessionFilePath: string) => Promise<{ close(): void } | void> }): { dispose(): void }` and the command handlers it registers. (The `connect` option returns the transport handle so the wiring can close it; the MANAGER's own `connect` contract stays `Promise<void>`.)
++  - The wiring OWNS the transport: the `connect` callback stores the client it opened, and the shell closes that client whenever the bridge state leaves `"connected"` (so a disconnect, a failure, or a trust refusal does not leave a socket open). The manager's contract stays `Promise<void>` — the transport handle lives in the wiring.
+ 
+ - [ ] **Step 1: Write the failing test**
+ 
+ `apps/desktop-extension/test/activate.test.ts` — with a fake host that records every call:
+ 
+ - Activation registers exactly the four command ids.
+ - Activation sets the status bar and the view items once, and does NOT call the injected `connect` — activation starts nothing.
+ - Activation does not call `registerCommand` for anything outside the four ids.
+ - Running the `codehaven.connectBridge` command in an UNTRUSTED workspace shows a warning, does NOT call `connect`, and the view items then show the refused state.
+ - Running `codehaven.connectBridge` in a TRUSTED workspace calls `connect` exactly once and the view items then show the connected state.
+-- Running `codehaven.disconnectBridge` returns the state to idle.
++- Running `codehaven.disconnectBridge` returns the state to idle AND closes the client that the `connect` callback opened (the wiring owns the transport).
+ - Running `codehaven.signIn` shows an INFORMATION message that says sign-in is not available yet, and calls nothing else.
+ - Running `codehaven.openMissionControl` shows an INFORMATION message that the session overview is not available yet.
+ - The trust listener: granting trust re-derives the state and updates the view items.
+ 
+ - [ ] **Step 2: Run the test to verify it fails**
+ 
+ Run: `node --test apps/desktop-extension/test/activate.test.ts`
+ 
+ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/shell/activate.ts`.
+ 
+@@ -445,20 +446,23 @@ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/shell/activate.ts`.
+ - `src/shell/host.ts`: the `ShellHost` interface exactly as specified, plus the `StatusBarPresentation` and `ShellViewItem` type re-exports it needs.
+ - `src/shell/activate.ts`:
+   - `activateShell(host, options)` creates the bridge manager with `isTrusted: () => host.isWorkspaceTrusted()`, `connect: options.connect`, and an `onChange` that re-derives and repaints.
+   - It derives the initial state from `host.workspaceFolders()`, `host.isWorkspaceTrusted()`, and the manager's initial state, then paints the status bar and the view items. The manager's `BridgeState` (`{ status, detail }`) maps onto the model's input (`bridge: manager.state.status`, `bridgeDetail: manager.state.detail`).
+   - It registers the four commands:
+     - `connectBridge` → `await manager.connectNow()`;
+     - `disconnectBridge` → `manager.disconnect()`;
+     - `signIn` → `host.showInformation("Sign-in is not available in this build yet. It arrives with the identity checkpoint.")`;
+     - `openMissionControl` → `host.showInformation("Mission Control is not available in this build yet. It arrives with the session checkpoint.")`.
+   - It subscribes to `host.onWorkspaceTrustGranted(...)` and repaints on trust change.
++  - It keeps the client opened by the `connect` callback and closes it when the bridge state is anything other than `"connected"`. The `disconnectBridge` command therefore closes the socket as well as resetting the state.
++  - If a transport arrives AFTER the shell was disposed (or after the shell stopped wanting it), the wiring closes it immediately instead of storing it — a handle nobody will ever close is a leaked socket.
++  - When workspace trust is GRANTED while the bridge state is `"refused"`, the wiring resets the manager to `idle` before repainting, so the view cannot show "Trusted" next to "Blocked — workspace is not trusted".
+   - `dispose()` removes the trust subscription.
+ 
+ - [ ] **Step 4: Run the test to verify it passes**
+ 
+ Run: `node --test apps/desktop-extension/test/activate.test.ts`
+ 
+ Expected: PASS.
+ 
+ - [ ] **Step 5: Run the package checks**
+ 
+@@ -474,21 +478,21 @@ git commit -m "feat(extension): add the shell activation and commands"
+ ---
+ 
+ ### Task 5: The VS Code adapter and the shipped extension entry point
+ 
+ **Files:**
+ - Create: `apps/desktop-extension/src/shell/vscode-host.ts`, `apps/desktop-extension/src/extension.ts`
+ - Create: `apps/desktop-extension/test/manifest.test.ts`
+ 
+ **Interfaces:**
+ - Consumes: `ShellHost`, `activateShell`, `COMMAND_IDS`, the model, and the bridge client (`connectBridge` from `./bridge-client/client.ts`).
+-- Produces: `dist/extension.js` — the packaged extension.
++- Produces: `dist/extension.cjs` — the packaged extension.
+ 
+ - [ ] **Step 1: Write the failing test**
+ 
+ `apps/desktop-extension/test/manifest.test.ts`:
+ 
+ - Read `apps/desktop-extension/package.json` and assert:
+   - `main` is `"./dist/extension.cjs"`;
+   - `engines.vscode` is present;
+   - the manifest's `type`/`main` pair is loadable: `main.endsWith(".cjs")` OR `type !== "module"`;
+   - the four contributed command ids are exactly `COMMAND_IDS`' values (imported from `../src/shell/commands.ts`);
+@@ -522,21 +526,21 @@ Expected: FAIL — the manifest or the command ids do not match yet.
+   import { bridgeSessionDirectoryName, BRIDGE_SESSION_FILE_NAME } from "@codehaven/contracts";
+   import { connectBridge } from "./bridge-client/client.ts";
+   import * as os from "node:os";
+   import * as path from "node:path";
+ 
+   export function activate(context: vscode.ExtensionContext): void {
+     const configured = vscode.workspace.getConfiguration("codehaven").get<string>("bridge.sessionFilePath", "");
+     const sessionFilePath = configured || defaultSessionFilePath();
+     const controller = activateShell(createVsCodeHost(), {
+       sessionFilePath,
+-      connect: async (path) => { await connectBridge({ sessionFilePath: path }); },
++      connect: (path) => connectBridge({ sessionFilePath: path }),
+     });
+     context.subscriptions.push({ dispose: () => controller.dispose() });
+   }
+   ```
+   with `defaultSessionFilePath()` computing `path.join(os.tmpdir(), bridgeSessionDirectoryName(username), BRIDGE_SESSION_FILE_NAME)`, where `username` comes from `os.userInfo().username` inside a try/catch that falls back to `"user"`.
+   **The activation must NOT connect, spawn, or fetch.** `connectBridge` is only called from the `codehaven.connectBridge` command.
+ 
+ - [ ] **Step 4: Run the test to verify it passes**
+ 
+ Run: `node --test apps/desktop-extension/test/manifest.test.ts`

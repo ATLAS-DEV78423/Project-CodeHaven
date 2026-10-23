@@ -14,6 +14,24 @@
 - `references and planning/frontend-design-guide.md`
 - `references and planning/implementation-plan.md`
 
+## Checkpoint status
+
+The checkboxes below are the **plan** of a checkpoint, not its status. This table is the status.
+
+| Checkpoint | State | Notes |
+|---|---|---|
+| CP0 — name, legal, product boundary, repository setup | **not started** | `docs/architecture/` (product boundary, data flow, MVP exclusions, ADRs) does not exist, so the CP0 gate is unmet. |
+| CP1 — platform skeleton and local extension shell | **in progress** | CP1.1 (toolchain), CP1.2 (contracts), CP1.3 (extension shell), and CP1.4 (local bridge) are implemented, reviewed, and pushed. The CP1 exit gate is still open: the editor-hosted smoke tests and the CI artifacts are CP1.5, and the "API contract package" round-trip names a package that does not exist yet. |
+| CP1.5 — editor seam, CI artifact, editor-hosted smoke tests | **not started** | Needs the compatibility matrix, the fork patch inventory, the extension bundle build, and `tests/e2e/extension-shell/*`. `pnpm test:e2e` runs zero tests until then. |
+| CP2 — identity, workspaces, invitations, roles | **not started** | The collaboration engine deliberately treats its fixture principals as pre-authorized; membership, roles, and revocation land here. |
+| CP3 … CP8 | **not started** | |
+
+In flight on top of CP1: the **Safe Parallel Change** slice —
+`docs/superpowers/plans/2026-10-20-safe-parallel-change.md`, spec
+`docs/superpowers/specs/2026-10-20-safe-parallel-change-design.md`. It adds the coordination
+contracts, the pure coordination engine, the editor coordination presentation model, and the
+deterministic two-lane integration test.
+
 ## Global Constraints
 
 - Preserve the upstream editor core; product behavior belongs in the extension/local bridge unless an approved ADR proves a minimal core patch is necessary.

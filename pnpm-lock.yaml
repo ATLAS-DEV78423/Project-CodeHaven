@@ -178,6 +178,9 @@ importers:
 
   apps/desktop-extension:
     dependencies:
+      '@codehaven/collaboration-domain':
+        specifier: workspace:*
+        version: link:../../packages/collaboration-domain
       '@codehaven/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -201,6 +204,21 @@ importers:
         specifier: workspace:*
         version: link:../../packages/contracts
 
+  packages/collaboration-domain:
+    dependencies:
+      '@codehaven/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
+  packages/context-core:
+    dependencies:
+      '@codehaven/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@codehaven/memory-core':
+        specifier: workspace:*
+        version: link:../memory-core
+
   packages/contracts:
     dependencies:
       zod:
@@ -214,8 +232,17 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  packages/memory-core:
+    dependencies:
+      '@codehaven/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
   tests/integration:
     dependencies:
+      '@codehaven/collaboration-domain':
+        specifier: workspace:*
+        version: link:../../packages/collaboration-domain
       '@codehaven/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts

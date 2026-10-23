@@ -1,0 +1,259 @@
+# Review package: 0e0b6bf..HEAD
+
+## Commits
+5ee428f fix(contracts): stop the logger from throwing on BigInt and invalid dates
+
+## Files changed
+ packages/contracts/src/logging.ts       | 20 ++++++++---
+ packages/contracts/test/index.test.ts   | 21 +++++++++--
+ packages/contracts/test/logging.test.ts | 64 +++++++++++++++++++++++++++++++++
+ 3 files changed, 98 insertions(+), 7 deletions(-)
+
+## Diff
+diff --git a/packages/contracts/src/logging.ts b/packages/contracts/src/logging.ts
+index 92f1b1f..88d0157 100644
+--- a/packages/contracts/src/logging.ts
++++ b/packages/contracts/src/logging.ts
+@@ -10,20 +10,23 @@
+  * reaches an allowed key. Repository source, prompts, transcripts, environment
+  * values, provider credentials, and invite tokens must never reach a log line.
+  */
+ 
+ /** The placeholder that replaces every redacted value. */
+ export const REDACTED = "[redacted]";
+ 
+ /** The placeholder that replaces a value that references one of its ancestors. */
+ const CIRCULAR = "[circular]";
+ 
++/** The placeholder that replaces a Date that carries no valid time. */
++const INVALID_DATE = "[invalid-date]";
++
+ // Value-level redaction is best-effort: it catches known credential shapes, not
+ // every secret. The key allow list is the primary defense. AWS secret access
+ // keys have no distinctive shape and are covered only by the allow list.
+ const SECRET_VALUE_PATTERNS: RegExp[] = [
+   /\bsk-[A-Za-z0-9_-]{16,}\b/,
+   /\bgh[pousr]_[A-Za-z0-9]{16,}\b/,
+   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+   /\bAKIA[0-9A-Z]{16}\b/,
+   /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+   // A whole PEM block, then a block whose END line is missing. The complete
+@@ -89,44 +92,53 @@ function isAllowedKey(key: string): boolean {
+  * Removes secret-shaped values and home directories from a string.
+  *
+  * Every occurrence of every pattern is replaced, not just the first one: a line
+  * carrying two keys must not leak the second.
+  */
+ export function redactText(text: string): string {
+   let redacted = text;
+   for (const pattern of GLOBAL_SECRET_VALUE_PATTERNS) {
+     redacted = redacted.replace(pattern, REDACTED);
+   }
+-  // The mask is unanchored: a home directory can follow any character, including
+-  // a path separator (`file:///home/<user>/...`). Over-masking is the safe side.
+-  return redacted.replace(/\/home\/[^/\s]+/g, "[home]").replace(/\/Users\/[^/\s]+/g, "[home]");
++  // A home directory is masked only when the segment after it looks like a
++  // user name: it holds no dot, and it is not preceded by a word character.
++  // So `/home/stanley/repo`, `cwd=/home/stanley/repo`, and
++  // `file:///home/stanley/x` are masked, while `src/home/main.ts` and
++  // `https://example.com/home/user` are left alone.
++  return redacted
++    .replace(/(?<!\w)\/home\/[^/\s.]+(?![^/\s]*\.)/g, "[home]")
++    .replace(/(?<!\w)\/Users\/[^/\s.]+(?![^/\s]*\.)/g, "[home]");
+ }
+ 
+ /**
+  * Recursively redacts a value.
+  *
+  * A key on the allow list keeps its value, redacted by shape; every other key
+  * loses its whole value. The input is never mutated.
+  */
+ export function redactValue(value: unknown): unknown {
+   return redactValueInternal(value, new WeakSet<object>());
+ }
+ 
+ function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown {
+   if (typeof value === "string") {
+     return redactText(value);
+   }
++  if (typeof value === "bigint") {
++    // JSON.stringify throws on a BigInt, so it never reaches the sink.
++    return value.toString();
++  }
+   if (value === null || typeof value !== "object") {
+     return value;
+   }
+   if (value instanceof Date) {
+-    return value.toISOString();
++    return Number.isNaN(value.getTime()) ? INVALID_DATE : value.toISOString();
+   }
+   if (value instanceof Error) {
+     return { name: value.name, message: redactText(value.message) };
+   }
+   if (seen.has(value)) {
+     return CIRCULAR;
+   }
+   seen.add(value);
+   try {
+     if (Array.isArray(value)) {
+diff --git a/packages/contracts/test/index.test.ts b/packages/contracts/test/index.test.ts
+index 8b18280..553eaf3 100644
+--- a/packages/contracts/test/index.test.ts
++++ b/packages/contracts/test/index.test.ts
+@@ -94,28 +94,43 @@ type PublicTypes = [
+   ProviderId,
+   SessionId,
+   SessionLifecycle,
+   SnapshotId,
+   SnapshotMetadata,
+   UserId,
+   WorkspaceId,
+   WorkspaceRole,
+ ];
+ 
++/** One of the public types the barrel must export. */
++type PublicType = PublicTypes[number];
++
+ test("the barrel exports exactly the public names", () => {
+   assert.deepEqual(Object.keys(contracts).sort(), [...PUBLIC_NAMES].sort());
+ });
+ 
+ test("the barrel exports the public types", () => {
+-  // The check is the compile-time alias above; this keeps it referenced.
+-  const witness: PublicTypes | undefined = undefined;
+-  assert.equal(witness, undefined);
++  // The compile-time half of this check is the PublicTypes alias: it names
++  // every type-only export, so a missing or renamed export fails the
++  // typecheck. The runtime half asserts that the barrel still hands back a
++  // usable value of one of those types.
++  const lines: string[] = [];
++  const logger: PublicType = contracts.createLogger((line) => lines.push(line));
++  assert.ok("info" in logger);
++  logger.info("index.test", { count: 1 });
++
++  assert.equal(lines.length, 1);
++  const line = lines[0];
++  assert.ok(line !== undefined);
++  const parsed = JSON.parse(line) as Record<string, unknown>;
++  assert.equal(parsed.event, "index.test");
++  assert.equal(parsed.count, 1);
+ });
+ 
+ test("a durable event round-trips through JSON unchanged", () => {
+   const event = contracts.durableEventSchema.parse({
+     eventId: UUID,
+     workspaceId: UUID,
+     sessionId: UUID,
+     sequence: 42,
+     type: "snapshot.published",
+     schemaVersion: 1,
+diff --git a/packages/contracts/test/logging.test.ts b/packages/contracts/test/logging.test.ts
+index f47d22b..462815f 100644
+--- a/packages/contracts/test/logging.test.ts
++++ b/packages/contracts/test/logging.test.ts
+@@ -99,20 +99,46 @@ test("redactText masks a macOS home directory", () => {
+ test("redactText masks a home directory after a non-path character", () => {
+   const assigned = redactText("cwd=/home/stanley/repo");
+   assert.equal(assigned.includes("/home/stanley"), false);
+   assert.equal(assigned.includes("[home]"), true);
+ 
+   const quoted = redactText('path="/Users/stanley/repo"');
+   assert.equal(quoted.includes("/Users/stanley"), false);
+   assert.equal(quoted.includes("[home]"), true);
+ });
+ 
++test("redactText masks an absolute home directory", () => {
++  const redacted = redactText("/home/stanley/repo");
++  assert.equal(redacted.includes("/home/stanley"), false);
++  assert.equal(redacted.includes("[home]"), true);
++});
++
++test("redactText masks a home directory after an equals sign", () => {
++  const redacted = redactText("cwd=/home/stanley/repo");
++  assert.equal(redacted.includes("/home/stanley"), false);
++  assert.equal(redacted.includes("[home]"), true);
++});
++
++test("redactText masks a home directory after a file URL", () => {
++  const redacted = redactText("file:///home/stanley/x");
++  assert.equal(redacted.includes("/home/stanley"), false);
++  assert.equal(redacted.includes("[home]"), true);
++});
++
++test("redactText leaves a repository path with a home segment alone", () => {
++  assert.equal(redactText("src/home/main.ts"), "src/home/main.ts");
++});
++
++test("redactText leaves a URL with a home segment alone", () => {
++  assert.equal(redactText("https://example.com/home/user"), "https://example.com/home/user");
++});
++
+ test("redactText masks a home directory inside a file URL", () => {
+   const redacted = redactText("file:///home/stanley/projects/repo/src/index.ts");
+   assert.equal(redacted.includes("/home/stanley"), false);
+   assert.equal(redacted.includes("[home]"), true);
+   assert.equal(redacted.includes("file://[home]"), true);
+ });
+ 
+ test("redactText masks a home directory after an equals sign", () => {
+   const redacted = redactText("cwd=/home/stanley/repo");
+   assert.equal(redacted.includes("/home/stanley"), false);
+@@ -210,20 +236,58 @@ test("redactValue keeps an Error name and redacts its message", () => {
+ });
+ 
+ test("redactValue turns a Date into an ISO string", () => {
+   const redacted = redactValue({ startedAt: new Date("2026-10-19T10:00:00.000Z") }) as Record<
+     string,
+     unknown
+   >;
+   assert.equal(redacted.startedAt, "2026-10-19T10:00:00.000Z");
+ });
+ 
++test("redactValue replaces an invalid Date with a marker", () => {
++  const redacted = redactValue({ startedAt: new Date("garbage") }) as Record<string, unknown>;
++  assert.equal(redacted.startedAt, "[invalid-date]");
++});
++
++test("redactValue turns a BigInt into its decimal string", () => {
++  const redacted = redactValue({ size: 9007199254740993n }) as Record<string, unknown>;
++  assert.equal(redacted.size, "9007199254740993");
++});
++
++test("createLogger emits a line for an invalid Date", () => {
++  const lines: string[] = [];
++  const logger = createLogger((line) => lines.push(line));
++
++  logger.info("evt", { occurredAt: new Date("garbage") });
++
++  assert.equal(lines.length, 1);
++  const line = lines[0];
++  assert.ok(line !== undefined);
++  const parsed = JSON.parse(line) as Record<string, unknown>;
++  assert.equal(parsed.occurredAt, "[invalid-date]");
++  assert.equal(parsed.event, "evt");
++});
++
++test("createLogger emits a line for a BigInt", () => {
++  const lines: string[] = [];
++  const logger = createLogger((line) => lines.push(line));
++
++  logger.info("evt", { size: 1n });
++
++  assert.equal(lines.length, 1);
++  const line = lines[0];
++  assert.ok(line !== undefined);
++  const parsed = JSON.parse(line) as Record<string, unknown>;
++  assert.equal(parsed.size, "1");
++  assert.equal(parsed.event, "evt");
++});
++
+ test("redactValue does not let a __proto__ field mutate a prototype", () => {
+   const input = JSON.parse('{"__proto__":{"polluted":true},"count":1}') as Record<string, unknown>;
+ 
+   const redacted = redactValue(input) as Record<string, unknown>;
+ 
+   assert.equal(Object.getPrototypeOf(redacted), null);
+   assert.equal(Object.hasOwn(redacted, "__proto__"), true);
+   assert.equal(Object.getOwnPropertyDescriptor(redacted, "__proto__")?.value, "[redacted]");
+   assert.equal(({} as Record<string, unknown>).polluted, undefined);
+ });

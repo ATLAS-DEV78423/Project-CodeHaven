@@ -6,6 +6,16 @@
 
 This plan decomposes the product into independently verifiable phases. Implement in order; do not start a later phase until the preceding gate passes. Keep the editor fork separate from the platform monorepo. Detailed module boundaries and data-flow decisions are in `architecture-blueprint.md`.
 
+## Phase status
+
+The checkboxes below are the **tasks** of a phase, not its status. This table is the status.
+
+| Phase | State | Notes |
+|---|---|---|
+| 0 — name, legal, product boundary, repository setup | **not started** | `docs/architecture/` does not exist, so the exit gate is unmet. |
+| 1 — platform skeleton and local extension shell | **in progress** | The toolchain, the versioned contracts, the extension shell, and the local bridge are implemented, reviewed, and pushed. The exit gate stays open while the editor-hosted smoke tests and the CI artifacts (CP1.5) are missing. |
+| 2 … 8 | **not started** | |
+
 ## Global implementation rules
 
 - Preserve the upstream editor core. Product features belong in the extension/local bridge unless a documented extension API gap proves a minimal core patch necessary.

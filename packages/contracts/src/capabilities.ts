@@ -13,6 +13,9 @@ export const agentCapabilitiesSchema = z.strictObject({
   modelSelection: z.boolean(),
   transcriptExport: z.boolean(),
   localOnly: z.literal(true),
+  // Defaulted so a manifest written before the memory fabric still parses.
+  memoryContext: z.boolean().default(false),
+  structuredMemoryProposals: z.boolean().default(false),
 });
 
 export const agentCapabilityManifestSchema = z.strictObject({

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@codehaven/collaboration-domain": "workspace:*",
     "@codehaven/contracts": "workspace:*",
     "@codehaven/desktop-extension": "workspace:*",
     "@codehaven/local-agent-bridge": "workspace:*"

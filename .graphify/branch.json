@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "branchName": "feature/cp1-foundation",
+  "worktreePath": "/home/stanley/Projects/CodeHaven",
+  "upstream": null,
+  "mergeBase": null,
+  "firstSeenHead": "0e0b6bfeac29afd2c98e972f99fe3b9411b7b070",
+  "lastSeenHead": "5ee428f101aca9eaf77d992b4f43d23d401187c8",
+  "lastAnalyzedHead": "5ee428f101aca9eaf77d992b4f43d23d401187c8",
+  "stale": false,
+  "staleReason": null,
+  "staleSince": null,
+  "lifecycleEvent": null,
+  "createdAt": "2026-10-19T20:06:15.689Z",
+  "updatedAt": "2026-10-19T20:09:42.897Z"
+}

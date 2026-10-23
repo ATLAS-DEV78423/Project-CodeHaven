@@ -1,0 +1,148 @@
+# Review package: 4b1866e..HEAD
+
+## Commits
+c244f67 fix(contracts): replace the broad At suffix with exact timestamp keys
+
+## Files changed
+ packages/contracts/src/logging.ts       | 14 +++++++++-----
+ packages/contracts/test/bridge.test.ts  | 11 +++++++++++
+ packages/contracts/test/logging.test.ts | 20 ++++++++++++++++++++
+ 3 files changed, 40 insertions(+), 5 deletions(-)
+
+## Diff
+diff --git a/packages/contracts/src/logging.ts b/packages/contracts/src/logging.ts
+index 98736d7..f3943f4 100644
+--- a/packages/contracts/src/logging.ts
++++ b/packages/contracts/src/logging.ts
+@@ -61,33 +61,37 @@ const ALLOWED_KEYS = new Set([
+   "attempt",
+   "version",
+   "ok",
+   "enabled",
+   "durationMs",
+   "duration",
+   "elapsedMs",
+   "startedAt",
+   "endedAt",
+   "occurredAt",
++  "detectedAt",
++  "createdAt",
++  "updatedAt",
+   "errorCode",
+   "errorClass",
+ ]);
+ 
+ /**
+  * A key ending with one of these suffixes may reach a log line.
+  *
+- * The suffixes cover the result codes, durations, timestamps, and byte counts a
+- * bridge reports. They never cover a path, a command line, or free text:
+- * `executable`, `cwd`, `args`, `stdout`, and `stderr` end with none of them and
+- * stay redacted.
++ * The suffixes cover the result codes, durations, and byte counts a bridge
++ * reports. A timestamp is allowed by its exact key only, never by a suffix:
++ * a broad `At` suffix would let a path or free text through under a key like
++ * `pathAt`. `executable`, `cwd`, `args`, `stdout`, and `stderr` end with none
++ * of these suffixes and stay redacted.
+  */
+-const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Code", "Ms", "At", "Bytes"];
++const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Code", "Ms", "Bytes"];
+ 
+ /** Maximum length of an event name in a log line. */
+ const MAX_EVENT_LENGTH = 64;
+ 
+ type LogLevel = "debug" | "info" | "warn" | "error";
+ 
+ /** True when the key is on the allow list, exactly or by suffix. */
+ function isAllowedKey(key: string): boolean {
+   if (ALLOWED_KEYS.has(key)) {
+     return true;
+diff --git a/packages/contracts/test/bridge.test.ts b/packages/contracts/test/bridge.test.ts
+index f57f95d..39b5fa9 100644
+--- a/packages/contracts/test/bridge.test.ts
++++ b/packages/contracts/test/bridge.test.ts
+@@ -182,20 +182,31 @@ test("a response is either ok or an error, never both", () => {
+   const result = bridgeResponseSchema.safeParse({
+     id: "r1",
+     status: "ok",
+     payload: {},
+     error: { code: "unauthorized", message: "bad token" },
+   });
+ 
+   assert.equal(result.success, false);
+ });
+ 
++test("a response rejects an undeclared key", () => {
++  const result = bridgeResponseSchema.safeParse({
++    id: "r1",
++    status: "ok",
++    payload: {},
++    extra: true,
++  });
++
++  assert.equal(result.success, false);
++});
++
+ test("a session file parses", () => {
+   const session = bridgeSessionFileSchema.parse({
+     socketPath: "/tmp/x/bridge.sock",
+     token: TOKEN,
+     protocolVersion: 1,
+     bridgeVersion: "0.1.0",
+     pid: 4242,
+     workspaces: [{ workspaceId: UUID, root: "/tmp/ws" }],
+   });
+ 
+diff --git a/packages/contracts/test/logging.test.ts b/packages/contracts/test/logging.test.ts
+index 7959d49..bcc7da8 100644
+--- a/packages/contracts/test/logging.test.ts
++++ b/packages/contracts/test/logging.test.ts
+@@ -202,28 +202,48 @@ test("redactValue keeps result codes", () => {
+ test("redactValue keeps a result code by suffix", () => {
+   const redacted = redactValue({ exitCode: 137 }) as Record<string, unknown>;
+   assert.equal(redacted.exitCode, 137);
+ });
+ 
+ test("redactValue keeps a duration by suffix", () => {
+   const redacted = redactValue({ latencyMs: 12 }) as Record<string, unknown>;
+   assert.equal(redacted.latencyMs, 12);
+ });
+ 
++test("redactValue keeps a timestamp by its exact key", () => {
++  const redacted = redactValue({
++    detectedAt: "2026-10-20T10:00:00.000Z",
++    createdAt: "2026-10-20T10:00:00.000Z",
++  }) as Record<string, unknown>;
++  assert.equal(redacted.detectedAt, "2026-10-20T10:00:00.000Z");
++  assert.equal(redacted.createdAt, "2026-10-20T10:00:00.000Z");
++});
++
++test("redactValue redacts a key that only looks like a timestamp", () => {
++  const redacted = redactValue({
++    pathAt: "/home/stanley/repo",
++    textAt: "a source line",
++  }) as Record<string, unknown>;
++  assert.equal(redacted.pathAt, "[redacted]");
++  assert.equal(redacted.textAt, "[redacted]");
++});
++
+ test("redactValue redacts a launch target", () => {
+   const redacted = redactValue({
+     executable: "/bin/echo",
+     cwd: "/tmp/ws",
++    stdout: "build output",
+     stderr: "boom",
+   }) as Record<string, unknown>;
+   assert.equal(redacted.executable, "[redacted]");
+   assert.equal(redacted.cwd, "[redacted]");
++  assert.equal(redacted.stdout, "[redacted]");
+   assert.equal(redacted.stderr, "[redacted]");
+ });
+ 
+ test("redactValue does not mutate its input", () => {
+   const input = { prompt: "write a function", nested: { secret: "hunter2" }, keep: "ok" };
+   const snapshot = structuredClone(input);
+   redactValue(input);
+   assert.deepEqual(input, snapshot);
+ });
+ 

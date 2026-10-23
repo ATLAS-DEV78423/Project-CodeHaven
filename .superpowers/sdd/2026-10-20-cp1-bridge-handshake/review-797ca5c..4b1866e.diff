@@ -1,0 +1,741 @@
+# Review package: 797ca5c..HEAD
+
+## Commits
+4b1866e feat(contracts): add the local bridge protocol shapes
+
+## Files changed
+ packages/contracts/src/bridge.ts        | 151 ++++++++++++++++++
+ packages/contracts/src/index.ts         |  36 +++++
+ packages/contracts/src/logging.ts       |  11 +-
+ packages/contracts/test/bridge.test.ts  | 268 ++++++++++++++++++++++++++++++++
+ packages/contracts/test/index.test.ts   |  47 ++++++
+ packages/contracts/test/logging.test.ts |  21 +++
+ 6 files changed, 532 insertions(+), 2 deletions(-)
+
+## Diff
+diff --git a/packages/contracts/src/bridge.ts b/packages/contracts/src/bridge.ts
+new file mode 100644
+index 0000000..c57d69a
+--- /dev/null
++++ b/packages/contracts/src/bridge.ts
+@@ -0,0 +1,151 @@
++import { z } from "zod";
++import { errorEnvelopeSchema } from "./errors.ts";
++import { workspaceIdSchema } from "./ids.ts";
++import { isoTimestampSchema } from "./schemas.ts";
++
++/** The protocol version the bridge and the desktop extension agree on. */
++export const BRIDGE_PROTOCOL_VERSION = 1;
++
++/** The maximum length of one frame line on the wire. */
++export const BRIDGE_MAX_MESSAGE_BYTES = 65_536;
++
++export const bridgeCommandSchema = z.enum([
++  "handshake",
++  "workspace.list",
++  "process.launch",
++  "process.stop",
++  "git.status",
++]);
++
++export const bridgeWorkspaceSchema = z.strictObject({
++  workspaceId: workspaceIdSchema,
++  root: z.string().min(1).max(4096),
++});
++
++/** A launch is approved by a person, never by the bridge itself. */
++export const bridgeApprovalSchema = z.strictObject({
++  approvedAt: isoTimestampSchema,
++  approvedBy: z.literal("user"),
++});
++
++export const handshakePayloadSchema = z.strictObject({
++  token: z.string().min(16).max(256),
++  protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
++  clientVersion: z.string().min(1).max(64),
++});
++
++export const handshakeResultSchema = z.strictObject({
++  protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
++  bridgeVersion: z.string().min(1).max(64),
++  workspaces: z.array(bridgeWorkspaceSchema).max(64),
++});
++
++export const workspaceListResultSchema = z.strictObject({
++  workspaces: z.array(bridgeWorkspaceSchema).max(64),
++});
++
++export const processLaunchPayloadSchema = z.strictObject({
++  workspaceId: workspaceIdSchema,
++  executable: z.string().min(1).max(4096),
++  args: z.array(z.string().max(4096)).max(256),
++  cwd: z.string().min(1).max(4096),
++  approval: bridgeApprovalSchema,
++});
++
++export const processLaunchResultSchema = z.strictObject({
++  processId: z.string().min(1).max(64),
++  pid: z.number().int().positive(),
++  startedAt: isoTimestampSchema,
++});
++
++export const processStopPayloadSchema = z.strictObject({
++  processId: z.string().min(1).max(64),
++});
++
++export const processStopResultSchema = z.strictObject({
++  processId: z.string().min(1).max(64),
++  exitCode: z.number().int().nullable(),
++  signal: z.string().max(32).nullable(),
++});
++
++export const gitStatusPayloadSchema = z.strictObject({
++  workspaceId: workspaceIdSchema,
++});
++
++export const gitStatusResultSchema = z.strictObject({
++  workspaceId: workspaceIdSchema,
++  repositoryRoot: z.string().min(1).max(4096),
++  branch: z.string().min(1).max(255).nullable(),
++  head: z
++    .string()
++    .regex(/^[0-9a-f]{40}$/)
++    .nullable(),
++});
++
++/** The identifier a request and its response share. */
++const requestIdSchema = z.string().min(1).max(64);
++
++export const bridgeRequestSchema = z.discriminatedUnion("command", [
++  z.strictObject({
++    id: requestIdSchema,
++    command: z.literal("handshake"),
++    payload: handshakePayloadSchema,
++  }),
++  z.strictObject({
++    id: requestIdSchema,
++    command: z.literal("workspace.list"),
++    payload: z.strictObject({}),
++  }),
++  z.strictObject({
++    id: requestIdSchema,
++    command: z.literal("process.launch"),
++    payload: processLaunchPayloadSchema,
++  }),
++  z.strictObject({
++    id: requestIdSchema,
++    command: z.literal("process.stop"),
++    payload: processStopPayloadSchema,
++  }),
++  z.strictObject({
++    id: requestIdSchema,
++    command: z.literal("git.status"),
++    payload: gitStatusPayloadSchema,
++  }),
++]);
++
++export const bridgeResponseSchema = z
++  .strictObject({
++    id: requestIdSchema,
++    status: z.enum(["ok", "error"]),
++    payload: z.record(z.string(), z.unknown()).optional(),
++    error: errorEnvelopeSchema.optional(),
++  })
++  .refine(
++    (response) => (response.status === "ok") !== (response.error !== undefined),
++    "a response is either ok or an error",
++  );
++
++export const bridgeSessionFileSchema = z.strictObject({
++  socketPath: z.string().min(1).max(4096),
++  token: z.string().min(16).max(256),
++  protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
++  bridgeVersion: z.string().min(1).max(64),
++  pid: z.number().int().positive(),
++  workspaces: z.array(bridgeWorkspaceSchema).min(1).max(64),
++});
++
++export type BridgeCommand = z.infer<typeof bridgeCommandSchema>;
++export type BridgeWorkspace = z.infer<typeof bridgeWorkspaceSchema>;
++export type BridgeApproval = z.infer<typeof bridgeApprovalSchema>;
++export type HandshakePayload = z.infer<typeof handshakePayloadSchema>;
++export type HandshakeResult = z.infer<typeof handshakeResultSchema>;
++export type WorkspaceListResult = z.infer<typeof workspaceListResultSchema>;
++export type ProcessLaunchPayload = z.infer<typeof processLaunchPayloadSchema>;
++export type ProcessLaunchResult = z.infer<typeof processLaunchResultSchema>;
++export type ProcessStopPayload = z.infer<typeof processStopPayloadSchema>;
++export type ProcessStopResult = z.infer<typeof processStopResultSchema>;
++export type GitStatusPayload = z.infer<typeof gitStatusPayloadSchema>;
++export type GitStatusResult = z.infer<typeof gitStatusResultSchema>;
++export type BridgeRequest = z.infer<typeof bridgeRequestSchema>;
++export type BridgeResponse = z.infer<typeof bridgeResponseSchema>;
++export type BridgeSessionFile = z.infer<typeof bridgeSessionFileSchema>;
+diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
+index da5f4dc..5d6eb64 100644
+--- a/packages/contracts/src/index.ts
++++ b/packages/contracts/src/index.ts
+@@ -1,10 +1,46 @@
++export type {
++  BridgeApproval,
++  BridgeCommand,
++  BridgeRequest,
++  BridgeResponse,
++  BridgeSessionFile,
++  BridgeWorkspace,
++  GitStatusPayload,
++  GitStatusResult,
++  HandshakePayload,
++  HandshakeResult,
++  ProcessLaunchPayload,
++  ProcessLaunchResult,
++  ProcessStopPayload,
++  ProcessStopResult,
++  WorkspaceListResult,
++} from "./bridge.ts";
++export {
++  BRIDGE_MAX_MESSAGE_BYTES,
++  BRIDGE_PROTOCOL_VERSION,
++  bridgeApprovalSchema,
++  bridgeCommandSchema,
++  bridgeRequestSchema,
++  bridgeResponseSchema,
++  bridgeSessionFileSchema,
++  bridgeWorkspaceSchema,
++  gitStatusPayloadSchema,
++  gitStatusResultSchema,
++  handshakePayloadSchema,
++  handshakeResultSchema,
++  processLaunchPayloadSchema,
++  processLaunchResultSchema,
++  processStopPayloadSchema,
++  processStopResultSchema,
++  workspaceListResultSchema,
++} from "./bridge.ts";
+ export type {
+   AgentCapabilities,
+   AgentCapabilityManifest,
+   AgentEvent,
+   AgentState,
+   ProviderId,
+ } from "./capabilities.ts";
+ export {
+   agentCapabilitiesSchema,
+   agentCapabilityManifestSchema,
+diff --git a/packages/contracts/src/logging.ts b/packages/contracts/src/logging.ts
+index 88d0157..98736d7 100644
+--- a/packages/contracts/src/logging.ts
++++ b/packages/contracts/src/logging.ts
+@@ -65,22 +65,29 @@ const ALLOWED_KEYS = new Set([
+   "durationMs",
+   "duration",
+   "elapsedMs",
+   "startedAt",
+   "endedAt",
+   "occurredAt",
+   "errorCode",
+   "errorClass",
+ ]);
+ 
+-/** A key ending with one of these suffixes may reach a log line. */
+-const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version"];
++/**
++ * A key ending with one of these suffixes may reach a log line.
++ *
++ * The suffixes cover the result codes, durations, timestamps, and byte counts a
++ * bridge reports. They never cover a path, a command line, or free text:
++ * `executable`, `cwd`, `args`, `stdout`, and `stderr` end with none of them and
++ * stay redacted.
++ */
++const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Code", "Ms", "At", "Bytes"];
+ 
+ /** Maximum length of an event name in a log line. */
+ const MAX_EVENT_LENGTH = 64;
+ 
+ type LogLevel = "debug" | "info" | "warn" | "error";
+ 
+ /** True when the key is on the allow list, exactly or by suffix. */
+ function isAllowedKey(key: string): boolean {
+   if (ALLOWED_KEYS.has(key)) {
+     return true;
+diff --git a/packages/contracts/test/bridge.test.ts b/packages/contracts/test/bridge.test.ts
+new file mode 100644
+index 0000000..f57f95d
+--- /dev/null
++++ b/packages/contracts/test/bridge.test.ts
+@@ -0,0 +1,268 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import {
++  BRIDGE_PROTOCOL_VERSION,
++  bridgeCommandSchema,
++  bridgeRequestSchema,
++  bridgeResponseSchema,
++  bridgeSessionFileSchema,
++  gitStatusResultSchema,
++  handshakeResultSchema,
++  processLaunchPayloadSchema,
++} from "../src/bridge.ts";
++
++const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
++const TOKEN = "0123456789abcdef0123456789abcdef";
++const COMMIT = "b".repeat(40);
++
++const HANDSHAKE_PAYLOAD = {
++  token: TOKEN,
++  protocolVersion: 1,
++  clientVersion: "1.0.0",
++};
++
++const LAUNCH_PAYLOAD = {
++  workspaceId: UUID,
++  executable: "/bin/echo",
++  args: ["a", "b"],
++  cwd: "/tmp/ws",
++  approval: { approvedAt: "2026-10-20T10:00:00.000Z", approvedBy: "user" },
++};
++
++test("the protocol version is 1", () => {
++  assert.equal(BRIDGE_PROTOCOL_VERSION, 1);
++});
++
++test("a command is one of the known ones", () => {
++  assert.equal(bridgeCommandSchema.parse("handshake"), "handshake");
++  assert.equal(bridgeCommandSchema.safeParse("process.run").success, false);
++  assert.equal(bridgeCommandSchema.safeParse("HANDshake").success, false);
++});
++
++test("a handshake request parses", () => {
++  const request = bridgeRequestSchema.parse({
++    id: "r1",
++    command: "handshake",
++    payload: HANDSHAKE_PAYLOAD,
++  });
++
++  assert.equal(request.id, "r1");
++  assert.equal(request.command, "handshake");
++});
++
++test("a handshake request needs a full token", () => {
++  const result = bridgeRequestSchema.safeParse({
++    id: "r1",
++    command: "handshake",
++    payload: { ...HANDSHAKE_PAYLOAD, token: TOKEN.slice(0, 15) },
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a handshake request needs the agreed protocol version", () => {
++  const result = bridgeRequestSchema.safeParse({
++    id: "r1",
++    command: "handshake",
++    payload: { ...HANDSHAKE_PAYLOAD, protocolVersion: 2 },
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a handshake request needs a client version", () => {
++  const result = bridgeRequestSchema.safeParse({
++    id: "r1",
++    command: "handshake",
++    payload: { ...HANDSHAKE_PAYLOAD, clientVersion: "" },
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a request rejects an undeclared top-level key", () => {
++  const result = bridgeRequestSchema.safeParse({
++    id: "r1",
++    command: "handshake",
++    payload: HANDSHAKE_PAYLOAD,
++    extra: true,
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a request rejects a payload that does not match its command", () => {
++  const result = bridgeRequestSchema.safeParse({
++    id: "r1",
++    command: "process.launch",
++    payload: HANDSHAKE_PAYLOAD,
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a request rejects an unknown command", () => {
++  const result = bridgeRequestSchema.safeParse({
++    id: "r1",
++    command: "not.a.command",
++    payload: {},
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a workspace list request carries no payload fields", () => {
++  const result = bridgeRequestSchema.safeParse({
++    id: "r1",
++    command: "workspace.list",
++    payload: { extra: 1 },
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a launch payload parses", () => {
++  const payload = processLaunchPayloadSchema.parse(LAUNCH_PAYLOAD);
++
++  assert.equal(payload.executable, "/bin/echo");
++  assert.equal(payload.approval.approvedBy, "user");
++});
++
++test("a launch payload needs an approval", () => {
++  const { approval: _approval, ...withoutApproval } = LAUNCH_PAYLOAD;
++
++  assert.equal(processLaunchPayloadSchema.safeParse(withoutApproval).success, false);
++});
++
++test("a launch payload is approved by a user only", () => {
++  const result = processLaunchPayloadSchema.safeParse({
++    ...LAUNCH_PAYLOAD,
++    approval: { ...LAUNCH_PAYLOAD.approval, approvedBy: "system" },
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a launch payload carries no environment", () => {
++  const result = processLaunchPayloadSchema.safeParse({ ...LAUNCH_PAYLOAD, env: { PATH: "/bin" } });
++
++  assert.equal(result.success, false);
++});
++
++test("a launch argument is capped in length", () => {
++  const result = processLaunchPayloadSchema.safeParse({
++    ...LAUNCH_PAYLOAD,
++    args: ["x".repeat(4097)],
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("an ok response parses", () => {
++  const response = bridgeResponseSchema.parse({
++    id: "r1",
++    status: "ok",
++    payload: { any: "thing" },
++  });
++
++  assert.equal(response.status, "ok");
++});
++
++test("an error response parses", () => {
++  const response = bridgeResponseSchema.parse({
++    id: "r1",
++    status: "error",
++    error: { code: "unauthorized", message: "bad token" },
++  });
++
++  assert.equal(response.status, "error");
++});
++
++test("a response is either ok or an error, never both", () => {
++  const result = bridgeResponseSchema.safeParse({
++    id: "r1",
++    status: "ok",
++    payload: {},
++    error: { code: "unauthorized", message: "bad token" },
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a session file parses", () => {
++  const session = bridgeSessionFileSchema.parse({
++    socketPath: "/tmp/x/bridge.sock",
++    token: TOKEN,
++    protocolVersion: 1,
++    bridgeVersion: "0.1.0",
++    pid: 4242,
++    workspaces: [{ workspaceId: UUID, root: "/tmp/ws" }],
++  });
++
++  assert.equal(session.pid, 4242);
++});
++
++test("a session file lists its workspaces", () => {
++  const result = bridgeSessionFileSchema.safeParse({
++    socketPath: "/tmp/x/bridge.sock",
++    token: TOKEN,
++    protocolVersion: 1,
++    bridgeVersion: "0.1.0",
++    pid: 4242,
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a handshake result parses", () => {
++  const result = handshakeResultSchema.parse({
++    protocolVersion: 1,
++    bridgeVersion: "0.1.0",
++    workspaces: [{ workspaceId: UUID, root: "/tmp/ws" }],
++  });
++
++  assert.equal(result.protocolVersion, 1);
++});
++
++test("a handshake result needs the agreed protocol version", () => {
++  const result = handshakeResultSchema.safeParse({
++    protocolVersion: 2,
++    bridgeVersion: "0.1.0",
++    workspaces: [{ workspaceId: UUID, root: "/tmp/ws" }],
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a git status result parses", () => {
++  const result = gitStatusResultSchema.parse({
++    workspaceId: UUID,
++    repositoryRoot: "/tmp/ws",
++    branch: "main",
++    head: COMMIT,
++  });
++
++  assert.equal(result.branch, "main");
++});
++
++test("a git status result needs a branch or none at all", () => {
++  const result = gitStatusResultSchema.safeParse({
++    workspaceId: UUID,
++    repositoryRoot: "/tmp/ws",
++    branch: "",
++    head: COMMIT,
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a git status result needs a lowercase commit hash", () => {
++  const result = gitStatusResultSchema.safeParse({
++    workspaceId: UUID,
++    repositoryRoot: "/tmp/ws",
++    branch: "main",
++    head: COMMIT.toUpperCase(),
++  });
++
++  assert.equal(result.success, false);
++});
+diff --git a/packages/contracts/test/index.test.ts b/packages/contracts/test/index.test.ts
+index 553eaf3..56e72d3 100644
+--- a/packages/contracts/test/index.test.ts
++++ b/packages/contracts/test/index.test.ts
+@@ -1,110 +1,157 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
+ import type {
+   AgentCapabilities,
+   AgentCapabilityManifest,
+   AgentEvent,
+   AgentState,
++  BridgeApproval,
++  BridgeCommand,
++  BridgeRequest,
++  BridgeResponse,
++  BridgeSessionFile,
++  BridgeWorkspace,
+   ContextManifest,
+   DeviceId,
+   DurableEvent,
+   ErrorCode,
+   ErrorEnvelope,
+   EventCursor,
+   EventId,
++  GitStatusPayload,
++  GitStatusResult,
++  HandshakePayload,
++  HandshakeResult,
+   IndexHit,
+   LaneId,
+   Logger,
+   PlanStepId,
++  ProcessLaunchPayload,
++  ProcessLaunchResult,
++  ProcessStopPayload,
++  ProcessStopResult,
+   ProviderId,
+   SessionId,
+   SessionLifecycle,
+   SnapshotId,
+   SnapshotMetadata,
+   UserId,
+   WorkspaceId,
++  WorkspaceListResult,
+   WorkspaceRole,
+ } from "../src/index.ts";
+ import * as contracts from "../src/index.ts";
+ 
+ const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+ 
+ /** Every public value name the barrel must export, and nothing else. */
+ const PUBLIC_NAMES = [
++  "BRIDGE_MAX_MESSAGE_BYTES",
++  "BRIDGE_PROTOCOL_VERSION",
+   "ContractValidationError",
+   "EVENT_PAYLOAD_MAX_BYTES",
+   "EVENT_PAYLOAD_MAX_KEYS",
+   "REDACTED",
+   "agentCapabilitiesSchema",
+   "agentCapabilityManifestSchema",
+   "agentEventSchema",
+   "agentStateSchema",
++  "bridgeApprovalSchema",
++  "bridgeCommandSchema",
++  "bridgeRequestSchema",
++  "bridgeResponseSchema",
++  "bridgeSessionFileSchema",
++  "bridgeWorkspaceSchema",
+   "contextManifestSchema",
+   "createLogger",
+   "deviceIdSchema",
+   "durableEventSchema",
+   "errorCodeSchema",
+   "errorEnvelopeSchema",
+   "eventCursorSchema",
+   "eventIdSchema",
+   "eventSchemaVersionSchema",
+   "eventTypeSchema",
++  "gitStatusPayloadSchema",
++  "gitStatusResultSchema",
++  "handshakePayloadSchema",
++  "handshakeResultSchema",
+   "indexHitSchema",
+   "isoTimestampSchema",
+   "laneIdSchema",
+   "parseContract",
+   "planStepIdSchema",
++  "processLaunchPayloadSchema",
++  "processLaunchResultSchema",
++  "processStopPayloadSchema",
++  "processStopResultSchema",
+   "providerIdSchema",
+   "redactText",
+   "redactValue",
+   "repoRelativePathSchema",
+   "sessionIdSchema",
+   "sessionLifecycleSchema",
+   "snapshotIdSchema",
+   "snapshotMetadataSchema",
+   "userIdSchema",
+   "uuidSchema",
+   "workspaceIdSchema",
+   "workspaceIdentitySchema",
++  "workspaceListResultSchema",
+   "workspaceRoleSchema",
+ ];
+ 
+ /**
+  * Every type-only export the barrel must offer.
+  *
+  * The alias names each one, so a missing or renamed type export fails the
+  * typecheck rather than a test.
+  */
+ type PublicTypes = [
+   AgentCapabilities,
+   AgentCapabilityManifest,
+   AgentEvent,
+   AgentState,
++  BridgeApproval,
++  BridgeCommand,
++  BridgeRequest,
++  BridgeResponse,
++  BridgeSessionFile,
++  BridgeWorkspace,
+   ContextManifest,
+   DeviceId,
+   DurableEvent,
+   ErrorCode,
+   ErrorEnvelope,
+   EventCursor,
+   EventId,
++  GitStatusPayload,
++  GitStatusResult,
++  HandshakePayload,
++  HandshakeResult,
+   IndexHit,
+   LaneId,
+   Logger,
+   PlanStepId,
++  ProcessLaunchPayload,
++  ProcessLaunchResult,
++  ProcessStopPayload,
++  ProcessStopResult,
+   ProviderId,
+   SessionId,
+   SessionLifecycle,
+   SnapshotId,
+   SnapshotMetadata,
+   UserId,
+   WorkspaceId,
++  WorkspaceListResult,
+   WorkspaceRole,
+ ];
+ 
+ /** One of the public types the barrel must export. */
+ type PublicType = PublicTypes[number];
+ 
+ test("the barrel exports exactly the public names", () => {
+   assert.deepEqual(Object.keys(contracts).sort(), [...PUBLIC_NAMES].sort());
+ });
+ 
+diff --git a/packages/contracts/test/logging.test.ts b/packages/contracts/test/logging.test.ts
+index 462815f..7959d49 100644
+--- a/packages/contracts/test/logging.test.ts
++++ b/packages/contracts/test/logging.test.ts
+@@ -192,20 +192,41 @@ test("redactValue keeps allowed keys", () => {
+   assert.equal(redacted.workspaceId, "w1");
+   assert.equal(redacted.count, 3);
+   assert.equal(redacted.providerVersion, "1.2.3");
+ });
+ 
+ test("redactValue keeps result codes", () => {
+   const redacted = redactValue({ code: "abc" }) as Record<string, unknown>;
+   assert.equal(redacted.code, "abc");
+ });
+ 
++test("redactValue keeps a result code by suffix", () => {
++  const redacted = redactValue({ exitCode: 137 }) as Record<string, unknown>;
++  assert.equal(redacted.exitCode, 137);
++});
++
++test("redactValue keeps a duration by suffix", () => {
++  const redacted = redactValue({ latencyMs: 12 }) as Record<string, unknown>;
++  assert.equal(redacted.latencyMs, 12);
++});
++
++test("redactValue redacts a launch target", () => {
++  const redacted = redactValue({
++    executable: "/bin/echo",
++    cwd: "/tmp/ws",
++    stderr: "boom",
++  }) as Record<string, unknown>;
++  assert.equal(redacted.executable, "[redacted]");
++  assert.equal(redacted.cwd, "[redacted]");
++  assert.equal(redacted.stderr, "[redacted]");
++});
++
+ test("redactValue does not mutate its input", () => {
+   const input = { prompt: "write a function", nested: { secret: "hunter2" }, keep: "ok" };
+   const snapshot = structuredClone(input);
+   redactValue(input);
+   assert.deepEqual(input, snapshot);
+ });
+ 
+ test("redactValue breaks a cycle", () => {
+   const node: Record<string, unknown> = { count: 1 };
+   node.result = node;

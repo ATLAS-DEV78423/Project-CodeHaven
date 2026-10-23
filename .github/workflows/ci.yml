@@ -26,3 +26,13 @@ jobs:
       - run: pnpm test:integration
       - run: pnpm test:e2e
       - run: pnpm build
+      - name: Build the extension bundle
+        run: pnpm --filter @codehaven/desktop-extension build
+      - name: Retain the build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: codehaven-build-artifacts
+          path: |
+            apps/desktop-extension/dist/extension.cjs
+            packages/contracts/dist/
+          if-no-files-found: error

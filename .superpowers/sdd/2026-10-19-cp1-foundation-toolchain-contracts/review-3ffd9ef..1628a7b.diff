@@ -1,0 +1,125 @@
+# Review package: 3ffd9ef..HEAD
+
+## Commits
+1628a7b feat(contracts): add identifier and repository path schemas
+
+## Files changed
+ packages/contracts/src/ids.ts       | 54 +++++++++++++++++++++++++++++++++++++
+ packages/contracts/test/ids.test.ts | 48 +++++++++++++++++++++++++++++++++
+ 2 files changed, 102 insertions(+)
+
+## Diff
+diff --git a/packages/contracts/src/ids.ts b/packages/contracts/src/ids.ts
+new file mode 100644
+index 0000000..1772c91
+--- /dev/null
++++ b/packages/contracts/src/ids.ts
+@@ -0,0 +1,54 @@
++import { z } from "zod";
++
++const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
++
++export const uuidSchema = z.string().regex(UUID_PATTERN, "must be a lowercase canonical UUID");
++
++export const userIdSchema = uuidSchema.brand<"UserId">();
++export const deviceIdSchema = uuidSchema.brand<"DeviceId">();
++export const workspaceIdSchema = uuidSchema.brand<"WorkspaceId">();
++export const sessionIdSchema = uuidSchema.brand<"SessionId">();
++export const laneIdSchema = uuidSchema.brand<"LaneId">();
++export const planStepIdSchema = uuidSchema.brand<"PlanStepId">();
++export const eventIdSchema = uuidSchema.brand<"EventId">();
++export const snapshotIdSchema = uuidSchema.brand<"SnapshotId">();
++
++export type UserId = z.infer<typeof userIdSchema>;
++export type DeviceId = z.infer<typeof deviceIdSchema>;
++export type WorkspaceId = z.infer<typeof workspaceIdSchema>;
++export type SessionId = z.infer<typeof sessionIdSchema>;
++export type LaneId = z.infer<typeof laneIdSchema>;
++export type PlanStepId = z.infer<typeof planStepIdSchema>;
++export type EventId = z.infer<typeof eventIdSchema>;
++export type SnapshotId = z.infer<typeof snapshotIdSchema>;
++
++const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;
++
++const hasControlCharacter = (value: string): boolean =>
++  [...value].some((character) => (character.codePointAt(0) ?? 0) < 0x20);
++
++export const repoRelativePathSchema = z
++  .string()
++  .min(1)
++  .max(1024)
++  .refine(
++    (value) =>
++      !hasControlCharacter(value) &&
++      !value.includes("\\") &&
++      !value.startsWith("/") &&
++      !DRIVE_LETTER_PATTERN.test(value) &&
++      value.split("/").every((segment) => segment !== "" && segment !== "." && segment !== ".."),
++    "must be a repository-relative path",
++  );
++
++export const workspaceIdentitySchema = z.strictObject({
++  workspaceId: workspaceIdSchema,
++  repositoryRoot: z
++    .string()
++    .min(1)
++    .max(4096)
++    .refine(
++      (value) => value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value),
++      "must be an absolute path",
++    ),
++});
+diff --git a/packages/contracts/test/ids.test.ts b/packages/contracts/test/ids.test.ts
+new file mode 100644
+index 0000000..caea735
+--- /dev/null
++++ b/packages/contracts/test/ids.test.ts
+@@ -0,0 +1,48 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { repoRelativePathSchema, userIdSchema, workspaceIdentitySchema } from "../src/ids.ts";
++
++const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
++
++test("userIdSchema accepts a lowercase canonical UUID", () => {
++  assert.equal(userIdSchema.parse(UUID), UUID);
++});
++
++test("userIdSchema rejects non-canonical UUIDs", () => {
++  assert.equal(userIdSchema.safeParse("3F1C1A52-6B3D-4C1E-9A70-0F2F9B8C1D55").success, false);
++  assert.equal(userIdSchema.safeParse(`{${UUID}}`).success, false);
++  assert.equal(userIdSchema.safeParse("3f1c1a526b3d4c1e9a700f2f9b8c1d55").success, false);
++});
++
++test("repoRelativePathSchema accepts a repo-relative path", () => {
++  assert.equal(repoRelativePathSchema.parse("src/index.ts"), "src/index.ts");
++});
++
++test("repoRelativePathSchema rejects unsafe paths", () => {
++  const rejected = [
++    "../../etc/passwd",
++    "/etc/passwd",
++    "C:\\Windows\\system32",
++    "src/../../secret",
++    "src//index.ts",
++    "src/",
++    "src/\u0000index.ts",
++    "a".repeat(1025),
++  ];
++  for (const path of rejected) {
++    assert.equal(repoRelativePathSchema.safeParse(path).success, false, path);
++  }
++});
++
++test("workspaceIdentitySchema requires an absolute repository root", () => {
++  assert.equal(
++    workspaceIdentitySchema.parse({ workspaceId: UUID, repositoryRoot: "/home/u/repo" })
++      .repositoryRoot,
++    "/home/u/repo",
++  );
++  assert.equal(
++    workspaceIdentitySchema.safeParse({ workspaceId: UUID, repositoryRoot: "relative/path" })
++      .success,
++    false,
++  );
++});

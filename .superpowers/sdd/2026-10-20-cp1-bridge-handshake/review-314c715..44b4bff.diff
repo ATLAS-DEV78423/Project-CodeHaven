@@ -1,0 +1,1098 @@
+# Review package: 314c715..HEAD
+
+## Commits
+44b4bff fix(bridge): allow a crash restart and align payload caps with the frame cap
+3f7ff0b docs: record the bridge plan's second-pass amendments
+
+## Files changed
+ apps/desktop-extension/src/bridge-client/client.ts | 11 +++-
+ .../test/bridge-client/client.test.ts              | 27 ++++++++
+ apps/local-agent-bridge/src/main.ts                | 47 ++++++++++---
+ apps/local-agent-bridge/src/session-file.ts        |  5 +-
+ apps/local-agent-bridge/src/workspace.ts           | 15 ++++-
+ apps/local-agent-bridge/test/server.test.ts        | 77 ++++++++++++++++++++++
+ apps/local-agent-bridge/test/workspace.test.ts     | 30 +++++++++
+ .../plans/2026-10-20-cp1-bridge-handshake.md       | 12 +++-
+ packages/contracts/src/bridge.ts                   | 18 +++--
+ packages/contracts/src/logging.ts                  | 16 +++--
+ packages/contracts/test/bridge.test.ts             | 40 ++++++++++-
+ packages/contracts/test/logging.test.ts            | 13 +++-
+ tests/integration/bridge/handshake.test.ts         | 74 ++++++++++++++++++++-
+ 13 files changed, 357 insertions(+), 28 deletions(-)
+
+## Diff
+diff --git a/apps/desktop-extension/src/bridge-client/client.ts b/apps/desktop-extension/src/bridge-client/client.ts
+index d616e05..cd3d957 100644
+--- a/apps/desktop-extension/src/bridge-client/client.ts
++++ b/apps/desktop-extension/src/bridge-client/client.ts
+@@ -254,36 +254,45 @@ export const connectBridge = async (options: {
+     closed = true;
+     failPending(new BridgeError("internal", "the bridge connection was closed"));
+   });
+ 
+   /** Send one frame and settle on the response that carries the same id. */
+   const request = async (command: BridgeCommand, payload: unknown): Promise<unknown> => {
+     if (closed) {
+       throw new BridgeError("internal", "the bridge client is closed");
+     }
+     const id = randomUUID();
++    const frame = `${JSON.stringify({ id, command, payload })}\n`;
++    // A frame the bridge would refuse as oversized is refused here instead:
++    // the frame is never written, and the connection stays open.
++    if (Buffer.byteLength(frame, "utf8") > BRIDGE_MAX_MESSAGE_BYTES) {
++      throw new BridgeError(
++        "invalid_request",
++        "the request is longer than the bridge's frame limit",
++      );
++    }
+     return new Promise<unknown>((resolve, reject) => {
+       const timer = setTimeout(() => {
+         pending.delete(id);
+         reject(new BridgeError("internal", "the bridge did not answer in time"));
+       }, timeoutMs);
+       pending.set(id, {
+         resolve: (value) => {
+           clearTimeout(timer);
+           resolve(value);
+         },
+         reject: (error) => {
+           clearTimeout(timer);
+           reject(error);
+         },
+       });
+-      socket.write(`${JSON.stringify({ id, command, payload })}\n`);
++      socket.write(frame);
+     });
+   };
+ 
+   try {
+     const handshake = await request("handshake", {
+       token: session.token,
+       protocolVersion: BRIDGE_PROTOCOL_VERSION,
+       clientVersion,
+     });
+     parseResult(() => parseContract(handshakeResultSchema, handshake));
+diff --git a/apps/desktop-extension/test/bridge-client/client.test.ts b/apps/desktop-extension/test/bridge-client/client.test.ts
+index a5a077d..e094584 100644
+--- a/apps/desktop-extension/test/bridge-client/client.test.ts
++++ b/apps/desktop-extension/test/bridge-client/client.test.ts
+@@ -295,20 +295,47 @@ test("the client refuses an unterminated frame that is longer than the limit", a
+ 
+   await assert.rejects(client.listWorkspaces(), (error: unknown) => {
+     assert.ok(error instanceof BridgeError, `expected a BridgeError, got ${String(error)}`);
+     assert.equal(error.code, "internal");
+     assert.match(error.message, /longer than the limit/);
+     return true;
+   });
+   await bridge.closed();
+ });
+ 
++test("the client refuses a request that is longer than the frame limit", async (t) => {
++  const root = workspaceRoot(t);
++  const bridge = await startBridge(t, [root]);
++  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
++  t.after(() => client.close());
++
++  await assert.rejects(
++    client.launchProcess({
++      workspaceId: bridge.workspaces[0]?.workspaceId ?? "",
++      executable: process.execPath,
++      args: ["-e", "setTimeout(() => {}, 60000)", "x".repeat(BRIDGE_MAX_MESSAGE_BYTES)],
++      cwd: root,
++      approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
++    }),
++    (error: unknown) => {
++      assert.ok(error instanceof BridgeError, `expected a BridgeError, got ${String(error)}`);
++      assert.equal(error.code, "invalid_request");
++      assert.match(error.message, /frame limit/);
++      return true;
++    },
++  );
++
++  // The frame was never written, and the connection is still usable.
++  const workspaces = await client.listWorkspaces();
++  assert.equal(workspaces.length, 1);
++});
++
+ test("the client refuses a payload that does not match the contract", async (t) => {
+   const bridge = await fakeBridge(t, (frame, socket) => {
+     socket.write(
+       `${JSON.stringify({ id: frame.id, status: "ok", payload: { unexpected: true } })}\n`,
+     );
+   });
+   const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+   t.after(() => client.close());
+ 
+   await assert.rejects(client.listWorkspaces(), (error: unknown) => {
+diff --git a/apps/local-agent-bridge/src/main.ts b/apps/local-agent-bridge/src/main.ts
+index 3000201..ab0b741 100644
+--- a/apps/local-agent-bridge/src/main.ts
++++ b/apps/local-agent-bridge/src/main.ts
+@@ -5,62 +5,76 @@ import {
+   mkdirSync,
+   realpathSync,
+   rmSync,
+   type Stats,
+   statSync,
+ } from "node:fs";
+ import os from "node:os";
+ import path from "node:path";
+ import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
+ import { BRIDGE_VERSION, createBridgeServer } from "./server.ts";
+-import { removeSessionFile, writeSessionFile } from "./session-file.ts";
++import { removeSessionFile, SESSION_FILE_NAME, writeSessionFile } from "./session-file.ts";
+ import { createWorkspaceRegistry } from "./workspace.ts";
+ 
+ interface Options {
+   socket: string | null;
+   sessionDir: string | null;
+   workspaces: string[];
+   version: boolean;
+ }
+ 
+ const USAGE =
+   "usage: --socket <path> [--session-dir <path>] --workspace <root> [--workspace <root> ...]";
+ 
+ /** The private per-user directory the bridge keeps its session file in. */
+ const defaultSessionDir = (): string =>
+   path.join(os.tmpdir(), `codehaven-bridge-${os.userInfo().username}`);
+ 
++/**
++ * A startup failure the bridge explains itself.
++ *
++ * Its message is written by the bridge and carries no path, so it can be
++ * printed. A system error carries a filesystem path in its message and is
++ * never printed.
++ */
++class StartupError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = "StartupError";
++  }
++}
++
+ /**
+  * The session directory must be a real directory that this user owns.
+  *
+  * The default lives in a world-writable temp dir, where a symlink of the same
+  * name would send the session file and the socket into a foreign directory.
+  * A directory owned by another user is not the bridge's to lock down either.
+  * Both are refused before the directory is created or changed.
+  */
+ const assertSessionDirectory = (directory: string): void => {
+   let stats: Stats;
+   try {
+     stats = lstatSync(directory);
+   } catch {
+     // The directory does not exist yet: the bridge creates it and owns it.
+     return;
+   }
+   if (stats.isSymbolicLink()) {
+-    throw new Error("the session directory must not be a symbolic link");
++    throw new StartupError("the session directory must not be a symbolic link");
+   }
+   if (!stats.isDirectory()) {
+-    throw new Error("the session directory must be a directory");
++    throw new StartupError("the session directory must be a directory");
+   }
+   const uid = process.getuid?.();
+   if (uid !== undefined && statSync(directory).uid !== uid) {
+-    throw new Error("the session directory must be owned by this user");
++    throw new StartupError("the session directory must be owned by this user");
+   }
+ };
+ 
+ /**
+  * Read the command line.
+  *
+  * The arguments are read from the array, never from a shell string, so an
+  * argument is never interpreted as a command.
+  */
+ const parseArgs = (argv: string[]): Options => {
+@@ -104,36 +118,36 @@ const main = async (): Promise<void> => {
+   }
+ 
+   const sessionDirectory = path.resolve(options.sessionDir ?? defaultSessionDir());
+   const socketPath = path.resolve(options.socket);
+   assertSessionDirectory(sessionDirectory);
+   // The socket lives in the bridge's own private directory, next to the
+   // session file that holds the token. A shared directory is never locked
+   // down by the bridge, so the socket may not live in one.
+   const relative = path.relative(sessionDirectory, socketPath);
+   if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+-    throw new Error("the socket must be inside the session directory");
++    throw new StartupError("the socket must be inside the session directory");
+   }
+   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
+   chmodSync(sessionDirectory, 0o700);
+   // The real paths decide: a symlinked subdirectory would put the socket
+   // outside the private directory the bridge just locked down.
+   const realSessionDirectory = realpathSync(sessionDirectory);
+   let realSocketDirectory: string;
+   try {
+     realSocketDirectory = realpathSync(path.dirname(socketPath));
+   } catch {
+-    throw new Error("the socket's directory does not exist");
++    throw new StartupError("the socket's directory does not exist");
+   }
+   const realRelative = path.relative(realSessionDirectory, realSocketDirectory);
+   if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
+-    throw new Error("the socket must be inside the session directory");
++    throw new StartupError("the socket must be inside the session directory");
+   }
+ 
+   const workspaces = createWorkspaceRegistry(options.workspaces);
+   const token = randomBytes(32).toString("hex");
+   const logger = createLogger((line) => {
+     process.stderr.write(`${line}\n`);
+   });
+   const server = createBridgeServer({ token, workspaces, logger });
+ 
+   // The session file appears when it is written; a signal that arrives before
+@@ -172,32 +186,49 @@ const main = async (): Promise<void> => {
+       process.exit(0);
+     });
+   };
+   // The handlers are in place before the bridge serves and before it
+   // announces itself. A signal that arrives in the first moments of the
+   // bridge's life must still clean up, or a session file with a live token
+   // and a stale socket are left behind.
+   process.on("SIGINT", handleSignal);
+   process.on("SIGTERM", handleSignal);
+ 
++  // A bridge that crashed leaves its socket file behind: Node unlinks a Unix
++  // socket on a clean close, but a killed process never gets to. The socket
++  // path lives inside the bridge's own private directory, so removing what a
++  // previous run left behind is safe, and the bridge can start again.
++  rmSync(socketPath, { force: true });
++  rmSync(path.join(sessionDirectory, SESSION_FILE_NAME), { force: true });
++
+   // The socket listens before the session file appears, so a client that reads
+   // the file never finds a socket that is not there yet.
+   await server.listen(socketPath);
+   sessionFile = writeSessionFile(sessionDirectory, {
+     socketPath,
+     token,
+     protocolVersion: BRIDGE_PROTOCOL_VERSION,
+     bridgeVersion: BRIDGE_VERSION,
+     pid: process.pid,
+     workspaces: workspaces.workspaces,
+   });
+   process.stdout.write(`${sessionFile}\n`);
+ };
+ 
+ try {
+   await main();
+ } catch (error) {
++  // A system error carries a filesystem path in its message, so only the
++  // bridge's own message is printed and the log line carries the class alone.
++  const logger = createLogger((line) => {
++    process.stderr.write(`${line}\n`);
++  });
++  logger.error("bridge.startup.failed", {
++    errorClass: error instanceof Error ? error.name : "unknown",
++  });
+   process.stderr.write(
+-    `the bridge could not start: ${error instanceof Error ? error.message : "unknown error"}\n`,
++    error instanceof StartupError
++      ? `the bridge could not start: ${error.message}\n`
++      : "the bridge could not start\n",
+   );
+   process.exit(1);
+ }
+diff --git a/apps/local-agent-bridge/src/session-file.ts b/apps/local-agent-bridge/src/session-file.ts
+index a44ffad..35b3591 100644
+--- a/apps/local-agent-bridge/src/session-file.ts
++++ b/apps/local-agent-bridge/src/session-file.ts
+@@ -1,25 +1,28 @@
+ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import path from "node:path";
+ import { type BridgeSessionFile, bridgeSessionFileSchema } from "@codehaven/contracts";
+ 
++/** The name of the session file inside the session directory. */
++export const SESSION_FILE_NAME = "session.json";
++
+ /**
+  * Write the session file into `directory` and return its path.
+  * The directory is 0700 and the file is 0600, so only the owner can read the token.
+  * The modes are enforced, not merely requested: a directory or file that already
+  * exists keeps its own mode otherwise. An existing `session.json` is removed first,
+  * so a planted symlink is replaced instead of written through.
+  */
+ export const writeSessionFile = (directory: string, session: BridgeSessionFile): string => {
+   mkdirSync(directory, { recursive: true, mode: 0o700 });
+   chmodSync(directory, 0o700);
+-  const file = path.join(directory, "session.json");
++  const file = path.join(directory, SESSION_FILE_NAME);
+   rmSync(file, { force: true });
+   writeFileSync(file, JSON.stringify(session), { mode: 0o600 });
+   chmodSync(file, 0o600);
+   return file;
+ };
+ 
+ /** Read the session file and validate it against the contract. Throws on invalid content. */
+ export const readSessionFile = (file: string): BridgeSessionFile =>
+   bridgeSessionFileSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+ 
+diff --git a/apps/local-agent-bridge/src/workspace.ts b/apps/local-agent-bridge/src/workspace.ts
+index 1fefce9..e5f32bf 100644
+--- a/apps/local-agent-bridge/src/workspace.ts
++++ b/apps/local-agent-bridge/src/workspace.ts
+@@ -1,24 +1,31 @@
+ import { randomUUID } from "node:crypto";
+ import { statSync } from "node:fs";
+ import path from "node:path";
+ import { type BridgeWorkspace, workspaceIdSchema } from "@codehaven/contracts";
+ 
++/** The protocol carries at most this many workspaces in one frame. */
++const MAX_WORKSPACES = 16;
++
+ /** The approved workspaces, and the rule that keeps a cwd inside one of their roots. */
+ export class WorkspaceRegistry {
+   readonly workspaces: BridgeWorkspace[];
+   readonly #roots: Map<string, string>;
+ 
+   constructor(roots: string[]) {
+     if (roots.length === 0) {
+       throw new Error("at least one workspace root is required");
+     }
++    if (roots.length > MAX_WORKSPACES) {
++      // A list of workspaces that does not fit one frame cannot be reported.
++      throw new Error("too many workspace roots");
++    }
+     const workspaces: BridgeWorkspace[] = [];
+     const rootsById = new Map<string, string>();
+     for (const root of roots) {
+       const resolved = path.resolve(root);
+       let isDirectory: boolean;
+       try {
+         isDirectory = statSync(resolved).isDirectory();
+       } catch {
+         // The rejected value is never echoed: a path must not reach a log or a wire error.
+         throw new Error("workspace root does not exist");
+@@ -33,28 +40,32 @@ export class WorkspaceRegistry {
+     this.workspaces = workspaces;
+     this.#roots = rootsById;
+   }
+ 
+   has(workspaceId: string): boolean {
+     return this.#roots.has(workspaceId);
+   }
+ 
+   /**
+    * The absolute cwd when it lies inside the workspace root, otherwise null.
+-   * A cwd that leaves the root by `..` or by an unrelated absolute path is rejected.
++   *
++   * A relative cwd is resolved against the workspace root, not against the
++   * bridge's working directory, so a request that names a subdirectory of the
++   * workspace means that subdirectory. A cwd that leaves the root by `..` or
++   * by an unrelated absolute path is rejected.
+    */
+   resolveCwd(workspaceId: string, cwd: string): string | null {
+     const root = this.#roots.get(workspaceId);
+     if (root === undefined) {
+       return null;
+     }
+-    const resolved = path.resolve(cwd);
++    const resolved = path.resolve(root, cwd);
+     const relative = path.relative(root, resolved);
+     if (relative.startsWith("..") || path.isAbsolute(relative)) {
+       return null;
+     }
+     return resolved;
+   }
+ }
+ 
+ /** Build a registry over the given roots, one workspace id per root. */
+ export const createWorkspaceRegistry = (roots: string[]): WorkspaceRegistry =>
+diff --git a/apps/local-agent-bridge/test/server.test.ts b/apps/local-agent-bridge/test/server.test.ts
+index 4c025aa..e904fd2 100644
+--- a/apps/local-agent-bridge/test/server.test.ts
++++ b/apps/local-agent-bridge/test/server.test.ts
+@@ -4,35 +4,37 @@ import {
+   chmodSync,
+   chownSync,
+   existsSync,
+   mkdirSync,
+   mkdtempSync,
+   readFileSync,
+   realpathSync,
+   rmSync,
+   statSync,
+   symlinkSync,
++  writeFileSync,
+ } from "node:fs";
+ import { createConnection } from "node:net";
+ import { tmpdir } from "node:os";
+ import path from "node:path";
+ import test, { type TestContext } from "node:test";
+ import {
+   type BridgeResponse,
+   createLogger,
+   gitStatusResultSchema,
+   handshakeResultSchema,
+   processLaunchResultSchema,
+   processStopResultSchema,
+ } from "@codehaven/contracts";
+ import { ProcessRegistry } from "../src/process-registry.ts";
+ import { createBridgeServer } from "../src/server.ts";
++import { readSessionFile } from "../src/session-file.ts";
+ import { createWorkspaceRegistry } from "../src/workspace.ts";
+ 
+ const TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+ const CLIENT_VERSION = "1.0.0";
+ const MAIN = path.join(import.meta.dirname, "..", "src", "main.ts");
+ const ANSWER_TIMEOUT_MS = 5000;
+ 
+ const tempDir = (t: TestContext): string => {
+   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
+   t.after(() => rmSync(base, { recursive: true, force: true }));
+@@ -595,20 +597,95 @@ test("a signal that arrives right after the bridge announces itself still cleans
+ 
+     assert.equal(
+       await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"),
+       0,
+       `round ${round}`,
+     );
+     assert.equal(existsSync(path.join(sessionDirectory, "session.json")), false, `round ${round}`);
+     assert.equal(existsSync(socketPath), false, `round ${round}`);
+   }
+ });
++
++test("the bridge starts again after a crash and refuses the old token", async (t) => {
++  const base = tempDir(t);
++  const sessionDirectory = path.join(base, "session");
++  const socketPath = path.join(sessionDirectory, "bridge.sock");
++  const workspace = path.join(base, "workspace");
++  mkdirSync(workspace);
++  const bridgeArguments = [
++    "--socket",
++    socketPath,
++    "--session-dir",
++    sessionDirectory,
++    "--workspace",
++    workspace,
++  ];
++
++  const first = startBridgeProcess(t, bridgeArguments);
++  const firstSession = await withTimeout(
++    first.stdout,
++    ANSWER_TIMEOUT_MS,
++    "the bridge never printed its session file",
++  );
++  const firstToken = readSessionFile(firstSession).token;
++
++  // A crash leaves the socket file behind: the process is killed, so nothing
++  // cleans up after it.
++  first.child.kill("SIGKILL");
++  await withTimeout(first.code, ANSWER_TIMEOUT_MS, "the bridge never died");
++  assert.equal(existsSync(socketPath), true);
++
++  // The new bridge takes the socket path over and starts again.
++  const second = startBridgeProcess(t, bridgeArguments);
++  const secondSession = await withTimeout(
++    second.stdout,
++    ANSWER_TIMEOUT_MS,
++    "the bridge never started again",
++  );
++  assert.notEqual(readSessionFile(secondSession).token, firstToken);
++
++  // The token of the crashed run is refused.
++  const client = connectClient(socketPath);
++  client.send({
++    id: "r1",
++    command: "handshake",
++    payload: { token: firstToken, protocolVersion: 1, clientVersion: CLIENT_VERSION },
++  });
++  const response = await client.next();
++
++  assert.equal(response.status, "error");
++  assert.equal(response.error?.code, "unauthorized");
++});
++
++test("a startup failure never prints a filesystem path", async (t) => {
++  const base = tempDir(t);
++  const blocker = path.join(base, "blocker");
++  writeFileSync(blocker, "not a directory");
++  const workspace = path.join(base, "workspace");
++  mkdirSync(workspace);
++
++  // The session directory cannot be created: its parent is a file.
++  const bridge = startBridgeProcess(t, [
++    "--socket",
++    path.join(blocker, "session", "bridge.sock"),
++    "--session-dir",
++    path.join(blocker, "session"),
++    "--workspace",
++    workspace,
++  ]);
++
++  assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 1);
++  const stderr = await bridge.stderr;
++  assert.equal(stderr.includes(base), false);
++  assert.match(stderr, /bridge\.startup\.failed/);
++});
++
+ test("the bridge refuses a socket outside the session directory", async (t) => {
+   const base = tempDir(t);
+   const shared = path.join(base, "shared");
+   mkdirSync(shared);
+   chmodSync(shared, 0o755);
+ 
+   const bridge = startBridgeProcess(t, [
+     "--socket",
+     path.join(shared, "bridge.sock"),
+     "--session-dir",
+diff --git a/apps/local-agent-bridge/test/workspace.test.ts b/apps/local-agent-bridge/test/workspace.test.ts
+index 8e0b6b3..ac9ebe8 100644
+--- a/apps/local-agent-bridge/test/workspace.test.ts
++++ b/apps/local-agent-bridge/test/workspace.test.ts
+@@ -27,20 +27,32 @@ test("a registry turns one existing directory into one approved workspace", (t)
+   assert.equal(registry.workspaces.length, 1);
+   assert.equal(registry.workspaces[0]?.root, path.resolve(root));
+   assert.equal(workspaceIdSchema.safeParse(registry.workspaces[0]?.workspaceId).success, true);
+ });
+ 
+ test("a registry needs at least one existing directory root", () => {
+   assert.throws(() => createWorkspaceRegistry([]));
+   assert.throws(() => createWorkspaceRegistry(["/definitely/not/here"]));
+ });
+ 
++test("a registry refuses more workspaces than one frame can carry", (t) => {
++  const base = tempDir(t);
++  const roots = Array.from({ length: 17 }, (_value, index) => {
++    const root = path.join(base, `workspace-${index}`);
++    mkdirSync(root);
++    return root;
++  });
++
++  assert.throws(() => createWorkspaceRegistry(roots));
++  assert.equal(createWorkspaceRegistry(roots.slice(0, 16)).workspaces.length, 16);
++});
++
+ test("a rejected root never echoes its path", (t) => {
+   const base = tempDir(t);
+   const file = path.join(base, "a-file");
+   writeFileSync(file, "not a directory");
+   const missing = path.join(base, "missing");
+ 
+   assert.throws(
+     () => createWorkspaceRegistry([file]),
+     (error: unknown) => {
+       assert.ok(error instanceof Error);
+@@ -65,20 +77,38 @@ test("resolveCwd accepts a path inside the root", (t) => {
+   const root = workspaceRoot(t);
+   const registry = createWorkspaceRegistry([root]);
+   const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
+ 
+   assert.equal(
+     registry.resolveCwd(workspaceId, path.join(root, "sub")),
+     path.join(path.resolve(root), "sub"),
+   );
+ });
+ 
++test("resolveCwd resolves a relative path against the root", (t) => {
++  const root = workspaceRoot(t);
++  const registry = createWorkspaceRegistry([root]);
++  const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
++
++  assert.equal(registry.resolveCwd(workspaceId, "sub"), path.join(path.resolve(root), "sub"));
++  assert.equal(registry.resolveCwd(workspaceId, "."), path.resolve(root));
++});
++
++test("resolveCwd refuses a relative path that leaves the root", (t) => {
++  const root = workspaceRoot(t);
++  const registry = createWorkspaceRegistry([root]);
++  const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
++
++  assert.equal(registry.resolveCwd(workspaceId, "../outside"), null);
++  assert.equal(registry.resolveCwd(workspaceId, "sub/../../outside"), null);
++});
++
+ test("resolveCwd rejects a path that leaves the root", (t) => {
+   const root = workspaceRoot(t);
+   const registry = createWorkspaceRegistry([root]);
+   const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
+ 
+   assert.equal(registry.resolveCwd(workspaceId, path.join(root, "..", "escape")), null);
+   assert.equal(registry.resolveCwd(workspaceId, "/etc"), null);
+ });
+ 
+ test("resolveCwd rejects an unknown workspace id", (t) => {
+diff --git a/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md b/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
+index c4a93dc..71e5f43 100644
+--- a/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
++++ b/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
+@@ -565,21 +565,21 @@ Expected: everything exits 0.
+ ```bash
+ git add tests/integration
+ git commit -m "test(contracts): round-trip a fixture through the bridge and the client"
+ ```
+ 
+ ---
+ 
+ ## Exit Criteria for This Plan
+ 
+ - [ ] A bridge process starts, writes a `0600` session file in a `0700` directory, and answers a valid handshake with the approved workspaces.
+-- [ ] A wrong token, a protocol-version mismatch, an unauthenticated command, and a malformed frame are each rejected with the documented error code; only the wrong token and the version mismatch close the connection.
++- [ ] A wrong token, a protocol-version mismatch, an unauthenticated command, and a malformed frame are each rejected with the documented error code. The wrong token, the version mismatch, and an unauthenticated command close the connection; a malformed frame does not (a malformed frame is a client bug, not a credential problem).
+ - [ ] `process.launch` uses an argument array with no shell, requires an approval record, and refuses a cwd outside the approved workspace.
+ - [ ] `git.status` runs inside an approved workspace with an argument array and returns the repository root, branch, and head.
+ - [ ] The token never appears in a log line, in a response payload, or in the bridge's stdout.
+ - [ ] A valid contract fixture round-trips through the contracts package, the live bridge, and the live client to the same canonical value.
+ - [ ] `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, and `pnpm build` all exit 0.
+ 
+ ## Follow-on Plans (not part of this plan)
+ 
+ 1. **CP1.3 — Extension shell.** Activation, workspace and trust detection, the collaboration activity-bar entry, the status bar, the sign-in placeholder, and the empty/offline states, all built on the client this plan delivers. Needs the VS Code extension toolchain (`@types/vscode`, a bundle step) and the roadmap's extension smoke tests.
+ 2. **CP1.5 — Fork integration seam.** Pins the editor build, installs the first-party extension artifact in CI, and records the fork patch inventory.
+@@ -590,10 +590,20 @@ git commit -m "test(contracts): round-trip a fixture through the bridge and the
+ ## Implementation Amendments (recorded after execution)
+ 
+ 1. **The `*At` logging allow-list suffix was replaced with exact timestamp keys.** The Task 1 text specified an `At` suffix, but any key ending in `At` (`pathAt`, `textAt`) would then pass through unredacted, and neither the allow list nor the value-level secret patterns catch a path or free text under such a key. The shipped rule adds the exact keys `detectedAt`, `createdAt`, and `updatedAt`; `startedAt`, `endedAt`, and `occurredAt` were already exact keys. Cost if wrong: a future timestamp key must be added by name.
+ 
+ ---
+ 
+ ## Implementation Amendments (recorded after execution)
+ 
+ 1. **The handshake payload's `protocolVersion` accepts any positive integer; the server enforces the supported version.** Task 1 specified `z.literal(BRIDGE_PROTOCOL_VERSION)`, which makes a version-2 handshake unparseable and forces the server to detect a mismatch with a loose pre-parse outside the contract path. The contract now validates the SHAPE of a version (`z.number().int().positive()`) and the server owns the POLICY: after the token check it compares the version against `BRIDGE_PROTOCOL_VERSION` and answers `unsupported` on a mismatch. The two changes land together — changing only the contract would make the bridge accept version-2 handshakes. Cost if wrong: one contract field and one server comparison.
+ 2. **The bridge owns its session directory.** `main.ts` no longer infers the session directory from the socket path's parent: `--socket /tmp/bridge.sock` would have made the bridge chmod `/tmp` to `0700`. The bridge takes `--session-dir <path>` (default: a per-user directory under the OS temp dir) and requires the socket to live inside it. Cost if wrong: one CLI flag.
++
++---
++
++## Implementation Amendments (recorded after execution, second pass)
++
++3. **Reconnect and cancellation are scoped explicitly.** The roadmap's CP1.4 line names "reconnect" and "cancellation" without defining them. This increment implements them as: **reconnect** — the client is a one-shot connection, so a supervisor (the desktop extension) re-establishes it by calling `connectBridge` again after the bridge restarts, which re-reads the session file and re-handshakes; the integration suite proves a fresh client connects to a restarted bridge and that the pre-restart token is refused. **Cancellation** — a launched process is cancelled with `process.stop`, and a request the bridge never answers is abandoned by the client's per-request timeout. A transparent, always-on reconnecting client is deferred to the extension plan, which owns the retry policy. Cost if wrong: the extension plan adds a persistent client.
++4. **The `Code` logging allow-list suffix was removed; `exitCode` is an exact key.** The suffix rule let `inviteCode`, `verificationCode`, and `oneTimeCode` pass through unredacted — the same class of hole the `*At` amendment was written to close, and the module's own policy names invite tokens as never-loggable. `errorCode` was already an exact key; `exitCode` is now too.
++5. **A legal payload must fit a legal frame.** `processLaunchPayloadSchema` allowed 256 arguments of 4096 characters (about 1 MB) while the wire frame cap is 64 KiB, so a valid request could be refused by the bridge as oversized. The caps are tightened (at most 32 arguments of at most 1024 characters; at most 16 workspaces with roots of at most 1024 characters) and the client measures the serialized frame before writing it, so an oversized request fails locally with a clear error instead of resetting the connection.
++6. **A relative `cwd` is resolved against the workspace root**, not the bridge's own working directory, so naming a valid subdirectory works instead of being refused as "outside the workspace".
++7. **A stale socket no longer blocks a restart.** Node unlinks a Unix socket on a clean close but not after a crash, so the bridge removes a leftover socket (and a stale session file) in its own private session directory before it listens.
+diff --git a/packages/contracts/src/bridge.ts b/packages/contracts/src/bridge.ts
+index 07a91ac..6c60b8e 100644
+--- a/packages/contracts/src/bridge.ts
++++ b/packages/contracts/src/bridge.ts
+@@ -2,62 +2,72 @@ import { z } from "zod";
+ import { errorEnvelopeSchema } from "./errors.ts";
+ import { workspaceIdSchema } from "./ids.ts";
+ import { isoTimestampSchema } from "./schemas.ts";
+ 
+ /** The protocol version the bridge and the desktop extension agree on. */
+ export const BRIDGE_PROTOCOL_VERSION = 1;
+ 
+ /** The maximum length of one frame line on the wire. */
+ export const BRIDGE_MAX_MESSAGE_BYTES = 65_536;
+ 
++/**
++ * The caps of the shapes below keep a legal payload inside a legal frame.
++ *
++ * A request or a result that fits the schema must also fit the frame the
++ * bridge and the client exchange, or a legal payload would be refused as an
++ * oversized frame. The workspace root, the argument list, and the workspace
++ * count are therefore capped so that the largest legal payload stays well
++ * below `BRIDGE_MAX_MESSAGE_BYTES`.
++ */
++
+ export const bridgeCommandSchema = z.enum([
+   "handshake",
+   "workspace.list",
+   "process.launch",
+   "process.stop",
+   "git.status",
+ ]);
+ 
+ export const bridgeWorkspaceSchema = z.strictObject({
+   workspaceId: workspaceIdSchema,
+-  root: z.string().min(1).max(4096),
++  root: z.string().min(1).max(1024),
+ });
+ 
+ /** A launch is approved by a person, never by the bridge itself. */
+ export const bridgeApprovalSchema = z.strictObject({
+   approvedAt: isoTimestampSchema,
+   approvedBy: z.literal("user"),
+ });
+ 
+ export const handshakePayloadSchema = z.strictObject({
+   token: z.string().min(16).max(256),
+   // The shape carries any positive protocol version. Which version a bridge
+   // supports is the server's policy, so the version is compared there and not
+   // pinned by the shape.
+   protocolVersion: z.number().int().positive(),
+   clientVersion: z.string().min(1).max(64),
+ });
+ 
+ export const handshakeResultSchema = z.strictObject({
+   protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
+   bridgeVersion: z.string().min(1).max(64),
+-  workspaces: z.array(bridgeWorkspaceSchema).max(64),
++  workspaces: z.array(bridgeWorkspaceSchema).max(16),
+ });
+ 
+ export const workspaceListResultSchema = z.strictObject({
+-  workspaces: z.array(bridgeWorkspaceSchema).max(64),
++  workspaces: z.array(bridgeWorkspaceSchema).max(16),
+ });
+ 
+ export const processLaunchPayloadSchema = z.strictObject({
+   workspaceId: workspaceIdSchema,
+   executable: z.string().min(1).max(4096),
+-  args: z.array(z.string().max(4096)).max(256),
++  args: z.array(z.string().max(1024)).max(32),
+   cwd: z.string().min(1).max(4096),
+   approval: bridgeApprovalSchema,
+ });
+ 
+ export const processLaunchResultSchema = z.strictObject({
+   processId: z.string().min(1).max(64),
+   pid: z.number().int().positive(),
+   startedAt: isoTimestampSchema,
+ });
+ 
+diff --git a/packages/contracts/src/logging.ts b/packages/contracts/src/logging.ts
+index f3943f4..e6dba10 100644
+--- a/packages/contracts/src/logging.ts
++++ b/packages/contracts/src/logging.ts
+@@ -66,32 +66,36 @@ const ALLOWED_KEYS = new Set([
+   "duration",
+   "elapsedMs",
+   "startedAt",
+   "endedAt",
+   "occurredAt",
+   "detectedAt",
+   "createdAt",
+   "updatedAt",
+   "errorCode",
+   "errorClass",
++  "exitCode",
+ ]);
+ 
+ /**
+  * A key ending with one of these suffixes may reach a log line.
+  *
+- * The suffixes cover the result codes, durations, and byte counts a bridge
+- * reports. A timestamp is allowed by its exact key only, never by a suffix:
+- * a broad `At` suffix would let a path or free text through under a key like
+- * `pathAt`. `executable`, `cwd`, `args`, `stdout`, and `stderr` end with none
+- * of these suffixes and stay redacted.
++ * The suffixes cover the identifiers, the counts, the versions, the durations,
++ * and the byte counts a bridge reports. A result code is allowed by its exact
++ * key only, never by a suffix: a broad `Code` suffix would let a secret
++ * through under a key like `inviteCode` or `verificationCode`. A timestamp is
++ * allowed by its exact key only, never by a suffix: a broad `At` suffix would
++ * let a path or free text through under a key like `pathAt`. `executable`,
++ * `cwd`, `args`, `stdout`, and `stderr` end with none of these suffixes and
++ * stay redacted.
+  */
+-const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Code", "Ms", "Bytes"];
++const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Ms", "Bytes"];
+ 
+ /** Maximum length of an event name in a log line. */
+ const MAX_EVENT_LENGTH = 64;
+ 
+ type LogLevel = "debug" | "info" | "warn" | "error";
+ 
+ /** True when the key is on the allow list, exactly or by suffix. */
+ function isAllowedKey(key: string): boolean {
+   if (ALLOWED_KEYS.has(key)) {
+     return true;
+diff --git a/packages/contracts/test/bridge.test.ts b/packages/contracts/test/bridge.test.ts
+index 9cd93f6..b9de267 100644
+--- a/packages/contracts/test/bridge.test.ts
++++ b/packages/contracts/test/bridge.test.ts
+@@ -1,13 +1,14 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
+ import {
++  BRIDGE_MAX_MESSAGE_BYTES,
+   BRIDGE_PROTOCOL_VERSION,
+   bridgeCommandSchema,
+   bridgeRequestSchema,
+   bridgeResponseSchema,
+   bridgeSessionFileSchema,
+   gitStatusResultSchema,
+   handshakeResultSchema,
+   processLaunchPayloadSchema,
+ } from "../src/bridge.ts";
+ 
+@@ -26,20 +27,24 @@ const LAUNCH_PAYLOAD = {
+   executable: "/bin/echo",
+   args: ["a", "b"],
+   cwd: "/tmp/ws",
+   approval: { approvedAt: "2026-10-20T10:00:00.000Z", approvedBy: "user" },
+ };
+ 
+ test("the protocol version is 1", () => {
+   assert.equal(BRIDGE_PROTOCOL_VERSION, 1);
+ });
+ 
++test("the frame cap is 64 KiB", () => {
++  assert.equal(BRIDGE_MAX_MESSAGE_BYTES, 65_536);
++});
++
+ test("a command is one of the known ones", () => {
+   assert.equal(bridgeCommandSchema.parse("handshake"), "handshake");
+   assert.equal(bridgeCommandSchema.safeParse("process.run").success, false);
+   assert.equal(bridgeCommandSchema.safeParse("HANDshake").success, false);
+ });
+ 
+ test("a handshake request parses", () => {
+   const request = bridgeRequestSchema.parse({
+     id: "r1",
+     command: "handshake",
+@@ -157,26 +162,59 @@ test("a launch payload is approved by a user only", () => {
+ 
+ test("a launch payload carries no environment", () => {
+   const result = processLaunchPayloadSchema.safeParse({ ...LAUNCH_PAYLOAD, env: { PATH: "/bin" } });
+ 
+   assert.equal(result.success, false);
+ });
+ 
+ test("a launch argument is capped in length", () => {
+   const result = processLaunchPayloadSchema.safeParse({
+     ...LAUNCH_PAYLOAD,
+-    args: ["x".repeat(4097)],
++    args: ["x".repeat(1025)],
+   });
+ 
+   assert.equal(result.success, false);
+ });
+ 
++test("a launch carries a bounded number of arguments", () => {
++  const result = processLaunchPayloadSchema.safeParse({
++    ...LAUNCH_PAYLOAD,
++    args: Array.from({ length: 33 }, () => "x"),
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a legal launch payload fits a legal frame", () => {
++  const payload = {
++    ...LAUNCH_PAYLOAD,
++    args: Array.from({ length: 32 }, () => "x".repeat(1024)),
++  };
++
++  const frame = JSON.stringify({ id: "r1", command: "process.launch", payload });
++
++  assert.equal(Buffer.byteLength(frame, "utf8") <= BRIDGE_MAX_MESSAGE_BYTES, true);
++});
++
++test("a legal workspace list fits a legal frame", () => {
++  const payload = {
++    workspaces: Array.from({ length: 16 }, () => ({
++      workspaceId: UUID,
++      root: `/${"r".repeat(1023)}`,
++    })),
++  };
++
++  const frame = JSON.stringify({ id: "r1", command: "workspace.list", payload });
++
++  assert.equal(Buffer.byteLength(frame, "utf8") <= BRIDGE_MAX_MESSAGE_BYTES, true);
++});
++
+ test("an ok response parses", () => {
+   const response = bridgeResponseSchema.parse({
+     id: "r1",
+     status: "ok",
+     payload: { any: "thing" },
+   });
+ 
+   assert.equal(response.status, "ok");
+ });
+ 
+diff --git a/packages/contracts/test/logging.test.ts b/packages/contracts/test/logging.test.ts
+index bcc7da8..5d3b1ec 100644
+--- a/packages/contracts/test/logging.test.ts
++++ b/packages/contracts/test/logging.test.ts
+@@ -192,25 +192,36 @@ test("redactValue keeps allowed keys", () => {
+   assert.equal(redacted.workspaceId, "w1");
+   assert.equal(redacted.count, 3);
+   assert.equal(redacted.providerVersion, "1.2.3");
+ });
+ 
+ test("redactValue keeps result codes", () => {
+   const redacted = redactValue({ code: "abc" }) as Record<string, unknown>;
+   assert.equal(redacted.code, "abc");
+ });
+ 
+-test("redactValue keeps a result code by suffix", () => {
++test("redactValue keeps an exit code", () => {
+   const redacted = redactValue({ exitCode: 137 }) as Record<string, unknown>;
+   assert.equal(redacted.exitCode, 137);
+ });
+ 
++test("redactValue redacts a secret that only looks like a result code", () => {
++  const redacted = redactValue({
++    inviteCode: "invite-1234",
++    verificationCode: "verify-1234",
++    oneTimeCode: "otp-1234",
++  }) as Record<string, unknown>;
++  for (const key of ["inviteCode", "verificationCode", "oneTimeCode"]) {
++    assert.equal(redacted[key], "[redacted]");
++  }
++});
++
+ test("redactValue keeps a duration by suffix", () => {
+   const redacted = redactValue({ latencyMs: 12 }) as Record<string, unknown>;
+   assert.equal(redacted.latencyMs, 12);
+ });
+ 
+ test("redactValue keeps a timestamp by its exact key", () => {
+   const redacted = redactValue({
+     detectedAt: "2026-10-20T10:00:00.000Z",
+     createdAt: "2026-10-20T10:00:00.000Z",
+   }) as Record<string, unknown>;
+diff --git a/tests/integration/bridge/handshake.test.ts b/tests/integration/bridge/handshake.test.ts
+index 0d88cfd..7cb8650 100644
+--- a/tests/integration/bridge/handshake.test.ts
++++ b/tests/integration/bridge/handshake.test.ts
+@@ -67,37 +67,38 @@ interface RunningBridge {
+   /** The session file the bridge wrote. */
+   sessionFile: string;
+   /** The socket the bridge listens on. */
+   socketPath: string;
+   /** Everything the bridge has written to stdout so far. */
+   stdout: () => string;
+   /** Everything the bridge has written to stderr so far. */
+   stderr: () => string;
+   /** Stop the bridge and wait for it to exit. */
+   stop: () => Promise<void>;
++  /** Kill the bridge without letting it clean up, as a crash would. */
++  crash: () => Promise<void>;
+ }
+ 
+ /**
+  * Start the real bridge as a child process and wait for its session file.
+  *
+  * The bridge prints the absolute path of the session file on stdout as its
+  * only output, so the path the bridge itself reports is the one the test uses.
+  */
+ const startBridge = async (
+   t: TestContext,
+   sessionDir: string,
+   workspace: string,
+ ): Promise<RunningBridge> => {
+   const socketPath = path.join(sessionDir, "bridge.sock");
+-  // The socket must be free for the bridge to bind: a socket a previous run
+-  // left behind would make the bridge refuse to start.
+-  rmSync(socketPath, { force: true });
++  // The socket is not removed here: a socket a previous run left behind is
++  // what a crashed bridge leaves, and the bridge has to take it over.
+   const child = spawn(
+     process.execPath,
+     [BRIDGE_ENTRY, "--session-dir", sessionDir, "--socket", socketPath, "--workspace", workspace],
+     { stdio: ["ignore", "pipe", "pipe"] },
+   );
+   let stdout = "";
+   let stderr = "";
+   let reported: ((file: string) => void) | undefined;
+   let failed: ((error: Error) => void) | undefined;
+   const sessionFile = new Promise<string>((resolve, reject) => {
+@@ -137,29 +138,39 @@ const startBridge = async (
+     if (child.exitCode !== null || child.signalCode !== null) {
+       return;
+     }
+     const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+     child.kill("SIGTERM");
+     // A bridge that does not answer the signal is killed, so the test never hangs.
+     const killer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+     await exited;
+     clearTimeout(killer);
+   };
++  const crash = async (): Promise<void> => {
++    if (child.exitCode !== null || child.signalCode !== null) {
++      return;
++    }
++    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
++    // A killed bridge never cleans up: its socket file stays behind.
++    child.kill("SIGKILL");
++    await exited;
++  };
+   t.after(() => stop());
+ 
+   const file = await sessionFile;
+   return {
+     sessionFile: file,
+     socketPath: readSession(file).socketPath,
+     stdout: () => stdout,
+     stderr: () => stderr,
+     stop,
++    crash,
+   };
+ };
+ 
+ interface RawConnection {
+   /** Send one line to the bridge. */
+   send: (line: string) => void;
+   /** The next frame the bridge sent. */
+   next: () => Promise<BridgeFrame>;
+   /** Resolves when the bridge closed the connection. */
+   closed: () => Promise<void>;
+@@ -450,10 +461,67 @@ test("restarting the bridge issues a new token and refuses the old one", async (
+   // The bridge refuses the token the previous run issued.
+   const patched = path.join(base, "old-token.json");
+   writeFileSync(
+     patched,
+     JSON.stringify({ ...readSession(second.sessionFile), token: firstToken }),
+     { mode: 0o600 },
+   );
+   await assert.rejects(connectBridge({ sessionFilePath: patched }), isBridgeError("unauthorized"));
+   await second.stop();
+ });
++
++test("the bridge starts again after a crash and refuses the old token", async (t) => {
++  const base = tempDir(t);
++  const sessionDir = path.join(base, "session");
++  const root = workspaceRoot(base);
++  const first = await startBridge(t, sessionDir, root);
++  const firstToken = readSession(first.sessionFile).token;
++
++  // A crash leaves the socket file behind: the bridge is killed, so nothing
++  // cleans up after it.
++  await first.crash();
++  assert.equal(existsSync(first.socketPath), true);
++
++  // The new bridge takes the socket path over and starts again.
++  const second = await startBridge(t, sessionDir, root);
++  assert.notEqual(readSession(second.sessionFile).token, firstToken);
++
++  // The bridge refuses the token of the crashed run.
++  const patched = path.join(base, "crashed-token.json");
++  writeFileSync(
++    patched,
++    JSON.stringify({ ...readSession(second.sessionFile), token: firstToken }),
++    { mode: 0o600 },
++  );
++  await assert.rejects(connectBridge({ sessionFilePath: patched }), isBridgeError("unauthorized"));
++
++  // The new bridge serves a handshake.
++  const client = await connectBridge({ sessionFilePath: second.sessionFile });
++  t.after(() => client.close());
++  const workspaces = await client.listWorkspaces();
++  assert.equal(workspaces.length, 1);
++  await client.close();
++  await second.stop();
++});
++
++test("a secret-shaped argument never reaches the bridge's output", async (t) => {
++  const base = tempDir(t);
++  const root = workspaceRoot(base);
++  const bridge = await startBridge(t, path.join(base, "session"), root);
++  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
++  t.after(() => client.close());
++  const workspaceId = (await client.listWorkspaces())[0]?.workspaceId ?? "";
++  const secret = "sk-abcdefghijklmnopqrstuvwxyz012345";
++
++  await client.launchProcess({
++    workspaceId,
++    executable: process.execPath,
++    args: ["-e", "setTimeout(() => {}, 60000)", secret],
++    cwd: root,
++    approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
++  });
++
++  assert.equal(bridge.stdout().includes(secret), false);
++  assert.equal(bridge.stderr().includes(secret), false);
++  await client.close();
++  await bridge.stop();
++});

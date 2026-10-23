@@ -1,0 +1,81 @@
+{
+  "project": "CodeHaven Safe Parallel Change",
+  "branchName": "ralph/safe-parallel-change",
+  "description": "Prove coordination for two OpenCode-shaped lanes in one shared CodeHaven session without source movement or private-context leakage.",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Add strict coordination contracts",
+      "description": "As the platform, I need versioned resource, intent, claim, handoff, checkpoint, and event contracts so every coordination boundary is validated consistently.",
+      "acceptanceCriteria": [
+        "Coordination schema version is 1 and unknown versions/fields fail",
+        "File and directory resource keys reject absolute paths, traversal, backslashes, empty segments, and control characters",
+        "Intent, claim, handoff, checkpoint, decision, and event payloads validate with bounded fields",
+        "Private prompt, transcript, shell, credential, and source fields are rejected from handoff-shaped payloads",
+        "Typecheck passes",
+        "Tests pass"
+      ],
+      "priority": 1,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-002",
+      "title": "Build replayable coordination engine",
+      "description": "As two local agent lanes, I need deterministic intent, lease, waiting, release, handoff, pause, transfer, acceptance, and event replay behavior so conflicting work cannot silently overlap.",
+      "acceptanceCriteria": [
+        "Intent must cover a resource before its lane can claim it",
+        "Shared reads coexist and conflicting writes/executes/publishes wait",
+        "File/directory overlap is detected and unrelated resources proceed in parallel",
+        "Release wakes the oldest compatible waiter",
+        "Duplicate and reordered commands do not create two active owners",
+        "Interruption creates an incomplete paused checkpoint and bounded recovery instruction",
+        "Checkpoint acceptance requires inspected resources and check evidence",
+        "Events are ordered and replayable by sequence",
+        "Typecheck passes",
+        "Tests pass"
+      ],
+      "priority": 2,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-003",
+      "title": "Add editor coordination presentation",
+      "description": "As a developer, I want the editor model to show active, waiting, paused, and reviewable lane state without writing interruption comments into source files.",
+      "acceptanceCriteria": [
+        "Pure presentation model has no vscode import",
+        "Waiting rows name the owner and resource",
+        "Paused rows say the session may be incomplete and expose accept/reject/transfer actions",
+        "Recovery instruction contains bounded metadata and no private transcript or source content",
+        "Checkpoint overlay is data-only and does not mutate files",
+        "Typecheck passes",
+        "Tests pass",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 3,
+      "passes": false,
+      "notes": "The first slice has no browser-hosted UI; the criterion is satisfied by the pure model/editor-shell verification seam and deferred editor-hosted smoke coverage."
+    },
+    {
+      "id": "US-004",
+      "title": "Prove two-lane safe parallel change",
+      "description": "As Alex and Priya using OpenCode-shaped lanes, I want to work independently, wait on overlapping resources, review a handoff, and recover an interrupted lane with replayable evidence.",
+      "acceptanceCriteria": [
+        "Alex and Priya publish distinct intents before claims",
+        "Independent contract, extension, fixture, check, process, dependency/config, and Git-operation resources can be modeled without source movement",
+        "Priya waits on Alex's shared contract claim while unrelated work remains active",
+        "Alex release produces a bounded handoff and wakes Priya",
+        "Interruption creates an overlay/recovery prompt and replacement transfer path",
+        "Human fixture can accept the checkpoint after evidence review",
+        "Replay and duplicate delivery produce the same final state",
+        "No source, prompt, transcript, shell output, credential, or real provider data enters coordination payloads",
+        "Typecheck passes",
+        "Tests pass"
+      ],
+      "priority": 4,
+      "passes": false,
+      "notes": "Use deterministic fake clients; Git source movement and real OpenCode execution remain deferred."
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+✔ orders the rows as lanes, claims, handoffs, and checkpoints (1.31946ms)
+✔ derives the same row ids from the same snapshot (0.208659ms)
+✔ warns on the rows a user has to act on (0.366065ms)
+✔ names the owning lane and the canonical key on a waiting row (0.120876ms)
+✔ offers the accept action on an incomplete checkpoint and none on a decided one (0.196959ms)
+✔ builds a recovery instruction from the checkpoint's typed metadata (0.091118ms)
+✔ composes the recovery instruction instead of echoing the stored summary (0.118199ms)
+✔ keeps private context out of the instruction and every row (0.424816ms)
+✔ anchors the overlay to the checkpoint's anchor when it has one (0.192895ms)
+✔ leaves the overlay without a path when the checkpoint has no anchor (0.236353ms)
+✔ does not mutate the snapshot it derives from (0.141655ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 127.642665

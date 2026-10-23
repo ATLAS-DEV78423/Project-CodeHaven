@@ -1,0 +1,763 @@
+# Review package: 3364245..HEAD
+
+## Commits
+57fbe34 fix(extension): run in untrusted workspaces and close abandoned transports
+90a59f2 docs: record the CP1.3 trust capability and state-action amendments
+
+## Files changed
+ apps/desktop-extension/package.json                |  8 +++
+ apps/desktop-extension/src/shell/activate.ts       | 24 ++++++---
+ apps/desktop-extension/src/shell/model.ts          | 33 +++++++++---
+ apps/desktop-extension/src/shell/vscode-host.ts    | 12 ++++-
+ apps/desktop-extension/test/activate.test.ts       | 61 ++++++++++++++++++++++
+ apps/desktop-extension/test/manifest.test.ts       | 19 +++++++
+ apps/desktop-extension/test/model.test.ts          | 47 ++++++++++++-----
+ .../plans/2026-10-20-cp1-extension-shell.md        | 16 +++++-
+ 8 files changed, 190 insertions(+), 30 deletions(-)
+
+## Diff
+diff --git a/apps/desktop-extension/package.json b/apps/desktop-extension/package.json
+index 020e450..eb8a7a3 100644
+--- a/apps/desktop-extension/package.json
++++ b/apps/desktop-extension/package.json
+@@ -8,20 +8,28 @@
+   "private": true,
+   "type": "module",
+   "engines": {
+     "vscode": "^1.140.0"
+   },
+   "categories": [
+     "Other"
+   ],
+   "main": "./dist/extension.cjs",
+   "activationEvents": [],
++  "capabilities": {
++    "untrustedWorkspaces": {
++      "supported": true,
++      "restrictedConfigurations": [
++        "codehaven.bridge.sessionFilePath"
++      ]
++    }
++  },
+   "exports": {
+     ".": "./src/bridge-client/client.ts",
+     "./errors": "./src/bridge-client/errors.ts"
+   },
+   "contributes": {
+     "viewsContainers": {
+       "activitybar": [
+         {
+           "id": "codehaven",
+           "title": "Codehaven",
+diff --git a/apps/desktop-extension/src/shell/activate.ts b/apps/desktop-extension/src/shell/activate.ts
+index fbc990e..c68848b 100644
+--- a/apps/desktop-extension/src/shell/activate.ts
++++ b/apps/desktop-extension/src/shell/activate.ts
+@@ -50,20 +50,23 @@ const MISSION_CONTROL_MESSAGE =
+  * "connected" — a disconnect, a failure, or a trust refusal must not leave
+  * a socket open.
+  */
+ export const activateShell = (
+   host: ShellHost,
+   options: ActivateShellOptions,
+ ): { dispose(): void } => {
+   // The client the connect callback opened. The manager never sees it.
+   let client: ShellClient | null = null;
+   let disposed = false;
++  // Counts the connect attempts the wiring made. A completion that carries an
++  // older number is stale: a disconnect or a newer attempt has overtaken it.
++  let connectSeq = 0;
+ 
+   /** Close one transport handle, whether the shell holds it or not. */
+   const closeHandle = (handle: ShellClient | null): void => {
+     if (handle === null) {
+       return;
+     }
+     try {
+       void Promise.resolve(handle.close()).catch(() => {
+         // A close that fails must not break the state machine.
+       });
+@@ -91,31 +94,40 @@ export const activateShell = (
+       bridgeDetail: bridge.detail,
+     });
+     host.setStatusBar(statusBarPresentation(state));
+     host.setViewItems(shellViewItems(state));
+   };
+ 
+   const manager = createBridgeManager({
+     sessionFilePath: options.sessionFilePath,
+     isTrusted: () => host.isWorkspaceTrusted(),
+     connect: async (sessionFilePath) => {
++      // The attempt number is taken before the await, so a completion that
++      // arrives after a newer attempt started can be told apart from the
++      // live one.
++      const seq = ++connectSeq;
+       const opened = (await options.connect(sessionFilePath)) ?? null;
+-      if (disposed) {
+-        // The shell went away while the connect was in flight. The handle
+-        // arrives too late to be stored, so it is closed here: a transport
+-        // the shell no longer wants must not stay open.
++      if (disposed || seq !== connectSeq) {
++        // The shell went away while the connect was in flight, or a newer
++        // attempt has overtaken this one. The handle arrives too late to be
++        // stored, so it is closed here: a transport the shell no longer
++        // wants must not stay open.
+         closeHandle(opened);
+         return;
+       }
+-      // ponytail: a connect abandoned by a disconnect may still open its
+-      // socket; the client is closed by the next attempt or by dispose().
++      // The new handle takes the place of the old one, and the old one is
++      // closed: a transport the shell no longer holds must not stay open.
++      const previous = client;
+       client = opened;
++      closeHandle(previous);
++      // ponytail: a connect that never settles holds its socket until it
++      // does; the bridge client's own timeout bounds the wait.
+     },
+     onChange: (state) => {
+       if (state.status !== "connected") {
+         closeClient();
+       }
+       repaint(state);
+     },
+   });
+ 
+   // The first paint. The shell shows the workspace and the idle bridge
+diff --git a/apps/desktop-extension/src/shell/model.ts b/apps/desktop-extension/src/shell/model.ts
+index f3d4ffa..7aececa 100644
+--- a/apps/desktop-extension/src/shell/model.ts
++++ b/apps/desktop-extension/src/shell/model.ts
+@@ -1,11 +1,12 @@
+ import * as path from "node:path";
++import { COMMAND_IDS } from "./commands.ts";
+ 
+ /** What the local bridge is doing right now. */
+ export type BridgeStatus = "idle" | "connecting" | "connected" | "failed" | "refused";
+ 
+ /** How many folders the window is open on. */
+ export type WorkspaceKind = "empty" | "single" | "multi";
+ 
+ /** Everything the shell shows, derived from the editor's state. */
+ export interface ShellState {
+   workspace: WorkspaceKind;
+@@ -31,49 +32,69 @@ export interface ShellViewItem {
+ export interface StatusBarPresentation {
+   text: string;
+   tooltip: string;
+   iconId: string;
+   themeColorId: string | null;
+ }
+ 
+ /** The warning color the shell uses for a state the user has to act on. */
+ const WARNING_COLOR = "statusBarItem.warningForeground";
+ 
++/**
++ * The action the bridge row names, per status.
++ *
++ * A bridge that is not running waits for the user, and the row says what
++ * they can do about it. The other statuses already name their own next
++ * action in the detail they carry.
++ */
++const BRIDGE_ACTION: Partial<Record<BridgeStatus, string>> = {
++  idle: "Select the bridge row to connect.",
++};
++
++/**
++ * The bridge detail with its action.
++ *
++ * The detail says what the bridge is doing; the action says what the user
++ * can do about it. A row that waits for the user says both.
++ */
++const describeBridge = (detail: string, action?: string): string =>
++  action === undefined ? detail : `${detail} ${action}`.trim();
++
+ /**
+  * Derive the shell state from the editor's state.
+  *
+  * The folders arrive as paths, so the label names the folder and the detail
+  * names where it is.
+  */
+ export const deriveShellState = (input: {
+   workspaceFolders: readonly string[];
+   isTrusted: boolean;
+   bridge: BridgeStatus;
+   bridgeDetail?: string;
+ }): ShellState => {
+   const folders = input.workspaceFolders;
+   const workspace: WorkspaceKind =
+     folders.length === 0 ? "empty" : folders.length === 1 ? "single" : "multi";
+   const firstName = folders.length > 0 ? path.basename(folders[0] ?? "") : "";
+   const workspaceLabel =
+     workspace === "empty"
+-      ? "No folder open"
++      ? "No folder open. Open a folder to collaborate."
+       : workspace === "single"
+         ? firstName
+         : `${firstName} +${folders.length - 1} more`;
+   return {
+     workspace,
+     workspaceLabel,
+     workspaceDetail: folders.join(", "),
+     isTrusted: input.isTrusted,
+     bridge: input.bridge,
+-    bridgeDetail: input.bridgeDetail ?? "",
++    bridgeDetail: describeBridge(input.bridgeDetail ?? "", BRIDGE_ACTION[input.bridge]),
+   };
+ };
+ 
+ /**
+  * The view item of the bridge, per status.
+  *
+  * A bridge that is not running or that failed names the next action: the
+  * connect command. A bridge that is connecting or connected has nothing to
+  * do, and a blocked bridge is unblocked by trusting the workspace, which the
+  * user does in the editor.
+@@ -81,27 +102,27 @@ export const deriveShellState = (input: {
+ const BRIDGE_ITEM: Record<
+   BridgeStatus,
+   { label: string; iconId: string; warning: boolean; commandId?: string }
+ > = {
+   connected: { label: "Local bridge: Connected", iconId: "vm-connect", warning: false },
+   connecting: { label: "Local bridge: Connecting…", iconId: "vm-connect", warning: false },
+   idle: {
+     label: "Local bridge: Not running",
+     iconId: "vm-outline",
+     warning: false,
+-    commandId: "codehaven.connectBridge",
++    commandId: COMMAND_IDS.connectBridge,
+   },
+   failed: {
+     label: "Local bridge: Unavailable",
+     iconId: "error",
+     warning: true,
+-    commandId: "codehaven.connectBridge",
++    commandId: COMMAND_IDS.connectBridge,
+   },
+   refused: {
+     label: "Local bridge: Blocked — workspace is not trusted",
+     iconId: "lock",
+     warning: true,
+   },
+ };
+ 
+ /**
+  * The rows of the collaboration view.
+@@ -148,30 +169,30 @@ export const shellViewItems = (state: ShellState): ShellViewItem[] => {
+       iconId: bridge.iconId,
+       warning: bridge.warning,
+       ...(bridge.commandId === undefined ? {} : { commandId: bridge.commandId }),
+     },
+     {
+       id: "signIn",
+       label: "Sign in",
+       description: "Not signed in",
+       tooltip: "Not signed in",
+       iconId: "sign-in",
+-      commandId: "codehaven.signIn",
++      commandId: COMMAND_IDS.signIn,
+       warning: false,
+     },
+     {
+       id: "missionControl",
+       label: "Open Mission Control",
+       description: "Session overview, lanes, and plan appear here",
+       tooltip: "Session overview, lanes, and plan appear here",
+       iconId: "dashboard",
+-      commandId: "codehaven.openMissionControl",
++      commandId: COMMAND_IDS.openMissionControl,
+       warning: false,
+     },
+   ];
+   return items;
+ };
+ 
+ /** The status bar, per bridge status. */
+ const STATUS_BAR: Record<
+   BridgeStatus,
+   { text: string; tooltip: string; iconId: string; themeColorId: string | null }
+diff --git a/apps/desktop-extension/src/shell/vscode-host.ts b/apps/desktop-extension/src/shell/vscode-host.ts
+index b3295fe..07a3951 100644
+--- a/apps/desktop-extension/src/shell/vscode-host.ts
++++ b/apps/desktop-extension/src/shell/vscode-host.ts
+@@ -22,21 +22,26 @@ export interface VsCodeHost extends ShellHost {
+ /**
+  * A tree item for one row of the shell's view.
+  *
+  * The row names the state and the next action; the item carries the same
+  * words and the icon that goes with them.
+  */
+ const toTreeItem = (item: ShellViewItem): vscode.TreeItem => {
+   const treeItem = new vscode.TreeItem(item.label);
+   treeItem.description = item.description;
+   treeItem.tooltip = item.tooltip;
+-  treeItem.iconPath = new vscode.ThemeIcon(item.iconId);
++  // A warning row wears the warning color, so the state is not carried by
++  // the glyph alone.
++  treeItem.iconPath = new vscode.ThemeIcon(
++    item.iconId,
++    item.warning ? new vscode.ThemeColor("statusBarItem.warningForeground") : undefined,
++  );
+   if (item.commandId !== undefined) {
+     // A command carries a title, and the row's label is the title of the
+     // action it names.
+     treeItem.command = { title: item.label, command: item.commandId };
+   }
+   return treeItem;
+ };
+ 
+ /** The tree behind the collaboration view. */
+ interface CollaborationTree {
+@@ -92,21 +97,24 @@ export const createVsCodeHost = (): VsCodeHost => {
+   const treeView = vscode.window.createTreeView(VIEW_ID, { treeDataProvider: tree.provider });
+   disposables.push(treeView);
+ 
+   const statusBar = vscode.window.createStatusBarItem(
+     vscode.StatusBarAlignment.Left,
+     STATUS_BAR_PRIORITY,
+   );
+   disposables.push(statusBar);
+ 
+   return {
+-    workspaceFolders: () => vscode.workspace.workspaceFolders?.map((folder) => folder.name) ?? [],
++    // The paths, so the model's label is the folder's base name and its
++    // detail is where the folder is.
++    workspaceFolders: () =>
++      vscode.workspace.workspaceFolders?.map((folder) => folder.uri.fsPath) ?? [],
+     isWorkspaceTrusted: () => vscode.workspace.isTrusted,
+     onWorkspaceTrustGranted: (listener) => {
+       const disposable = vscode.workspace.onDidGrantWorkspaceTrust(listener);
+       disposables.push(disposable);
+       return () => disposable.dispose();
+     },
+     registerCommand: (id, handler) => {
+       disposables.push(vscode.commands.registerCommand(id, handler));
+     },
+     setStatusBar: (presentation) => {
+diff --git a/apps/desktop-extension/test/activate.test.ts b/apps/desktop-extension/test/activate.test.ts
+index 200a496..520cb31 100644
+--- a/apps/desktop-extension/test/activate.test.ts
++++ b/apps/desktop-extension/test/activate.test.ts
+@@ -298,20 +298,81 @@ test("a transport that arrives after the dispose is closed", async () => {
+   });
+ 
+   const connecting = fake.run(COMMAND_IDS.connectBridge);
+   controller.dispose();
+   pending.resolve();
+   await connecting;
+ 
+   assert.equal(transport.isClosed(), true);
+ });
+ 
++test("an abandoned connect closes its transport and keeps the live one", async () => {
++  const fake = createFakeHost();
++  const opened: ReturnType<typeof createFakeClient>[] = [];
++  const gates: Array<() => void> = [];
++  const controller = activateShell(fake.host, {
++    sessionFilePath: SESSION_FILE_PATH,
++    connect: async () => {
++      const transport = createFakeClient();
++      opened.push(transport);
++      await new Promise<void>((resolve) => gates.push(resolve));
++      return transport.client;
++    },
++  });
++
++  // The first connect is in flight.
++  const first = fake.run(COMMAND_IDS.connectBridge);
++  // The user gives up on it and connects again.
++  await fake.run(COMMAND_IDS.disconnectBridge);
++  const second = fake.run(COMMAND_IDS.connectBridge);
++
++  assert.equal(opened.length, 2, "two transports were opened");
++
++  // Both attempts finish, the abandoned one first.
++  gates[0]?.();
++  gates[1]?.();
++  await Promise.all([first, second]);
++
++  // The abandoned attempt's transport is closed: it arrives too late to be
++  // the handle the shell holds.
++  assert.equal(opened[0]?.isClosed(), true, "the abandoned transport is still open");
++  // The live one is still open: it is the handle the shell holds.
++  assert.equal(opened[1]?.isClosed(), false, "the live transport was closed early");
++
++  await fake.run(COMMAND_IDS.disconnectBridge);
++  assert.equal(opened[1]?.isClosed(), true, "the live transport was not closed");
++
++  controller.dispose();
++});
++
++test("a connect that replaces another closes the one it replaces", async () => {
++  const fake = createFakeHost();
++  const opened: ReturnType<typeof createFakeClient>[] = [];
++  const controller = activateShell(fake.host, {
++    sessionFilePath: SESSION_FILE_PATH,
++    connect: async () => {
++      const transport = createFakeClient();
++      opened.push(transport);
++      return transport.client;
++    },
++  });
++
++  await fake.run(COMMAND_IDS.connectBridge);
++  await fake.run(COMMAND_IDS.connectBridge);
++
++  assert.equal(opened.length, 2, "two transports were opened");
++  assert.equal(opened[0]?.isClosed(), true, "the replaced transport is still open");
++  assert.equal(opened[1]?.isClosed(), false, "the live transport was closed early");
++
++  controller.dispose();
++});
++
+ test("a command that runs after the dispose does nothing", async () => {
+   const { run, connectCalls, callsOf, controller } = setup();
+ 
+   const before = callsOf("setViewItems").length;
+   controller.dispose();
+   await run(COMMAND_IDS.connectBridge);
+ 
+   assert.deepEqual(connectCalls, []);
+   assert.equal(callsOf("setViewItems").length, before);
+   assert.equal(callsOf("showWarning").length, 0);
+diff --git a/apps/desktop-extension/test/manifest.test.ts b/apps/desktop-extension/test/manifest.test.ts
+index 8cbb8d0..b2879b5 100644
+--- a/apps/desktop-extension/test/manifest.test.ts
++++ b/apps/desktop-extension/test/manifest.test.ts
+@@ -7,20 +7,26 @@ import { COMMAND_IDS } from "../src/shell/commands.ts";
+ /** The package directory the manifest belongs to. */
+ const packageDirectory = path.resolve(import.meta.dirname, "..");
+ 
+ /** The manifest, as the editor reads it: the raw text and the parsed shape. */
+ const manifestText = readFileSync(path.join(packageDirectory, "package.json"), "utf8");
+ 
+ const manifest = JSON.parse(manifestText) as {
+   main: string;
+   type?: string;
+   engines?: { vscode?: string };
++  capabilities?: {
++    untrustedWorkspaces?: {
++      supported?: boolean;
++      restrictedConfigurations?: string[];
++    };
++  };
+   contributes?: {
+     viewsContainers?: { activitybar?: Array<{ id: string }> };
+     views?: Record<string, Array<{ id: string }>>;
+     commands?: Array<{ command: string }>;
+     configuration?: { properties?: Record<string, { type?: string }> };
+   };
+ };
+ 
+ /** The contributed commands, in the order the manifest lists them. */
+ const contributedCommands = (): string[] =>
+@@ -61,20 +67,33 @@ test("the manifest contributes the collaboration view", () => {
+   );
+ });
+ 
+ test("the manifest contributes the bridge session file setting", () => {
+   const property =
+     manifest.contributes?.configuration?.properties?.["codehaven.bridge.sessionFilePath"];
+   assert.ok(property !== undefined, "the manifest has no codehaven.bridge.sessionFilePath setting");
+   assert.equal(property.type, "string");
+ });
+ 
++test("the manifest keeps the extension alive in an untrusted workspace", () => {
++  // Without the capability the editor DISABLES the extension in a Restricted
++  // Mode workspace: the extension host never loads it, so the whole refusal
++  // path — the blocked row, the warning, the trust-grant reset — would be
++  // dead code and the view would be blank.
++  const untrusted = manifest.capabilities?.untrustedWorkspaces;
++  assert.ok(untrusted !== undefined, "the manifest has no untrustedWorkspaces capability");
++  assert.equal(untrusted.supported, true);
++
++  // An untrusted workspace may not choose the bridge session file.
++  assert.deepEqual(untrusted.restrictedConfigurations, ["codehaven.bridge.sessionFilePath"]);
++});
++
+ test("every codicon in the manifest is a plain identifier", () => {
+   const codicons = [...manifestText.matchAll(/\$\(([^)]*)\)/g)].map((match) => match[1] ?? "");
+ 
+   assert.ok(codicons.length > 0, "the manifest uses no codicon");
+   for (const codicon of codicons) {
+     // A codicon reference is "$(name)". A path would be read as a file
+     // relative to the extension, and the icon would not show at all.
+     assert.match(
+       codicon,
+       /^[A-Za-z0-9_-]+$/,
+diff --git a/apps/desktop-extension/test/model.test.ts b/apps/desktop-extension/test/model.test.ts
+index c710765..f8ac3da 100644
+--- a/apps/desktop-extension/test/model.test.ts
++++ b/apps/desktop-extension/test/model.test.ts
+@@ -1,27 +1,23 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
++import { COMMAND_IDS } from "../src/shell/commands.ts";
+ import {
+   type BridgeStatus,
+   deriveShellState,
+   type ShellState,
+   shellViewItems,
+   statusBarPresentation,
+ } from "../src/shell/model.ts";
+ 
+-/** The command ids the manifest contributes; a view item may only name one of them. */
+-const COMMAND_IDS = [
+-  "codehaven.connectBridge",
+-  "codehaven.disconnectBridge",
+-  "codehaven.signIn",
+-  "codehaven.openMissionControl",
+-];
++/** The command ids the shell contributes; a view item may only name one of them. */
++const CONTRIBUTED_COMMAND_IDS: readonly string[] = Object.values(COMMAND_IDS);
+ 
+ const derive = (
+   workspaceFolders: readonly string[],
+   isTrusted: boolean,
+   bridge: BridgeStatus,
+   bridgeDetail?: string,
+ ): ShellState =>
+   deriveShellState({
+     workspaceFolders,
+     isTrusted,
+@@ -41,21 +37,21 @@ const STATES = {
+   single: derive(["/home/ada/project"], true, "idle"),
+   multi: derive(["/home/ada/alpha", "/home/ada/beta"], true, "idle"),
+   untrusted: derive(["/home/ada/project"], false, "idle"),
+   connected: derive(["/home/ada/project"], true, "connected"),
+   failed: derive(["/home/ada/project"], true, "failed", "The local bridge could not be reached."),
+   refused: derive(["/home/ada/project"], false, "refused"),
+ };
+ 
+ test("deriveShellState maps the open folders to a workspace kind and a label", async (t) => {
+   const cases = [
+-    { folders: [], kind: "empty", label: "No folder open" },
++    { folders: [], kind: "empty", label: "No folder open. Open a folder to collaborate." },
+     { folders: ["/home/ada/project"], kind: "single", label: "project" },
+     { folders: ["/home/ada/alpha", "/home/ada/beta"], kind: "multi", label: "alpha +1 more" },
+   ];
+ 
+   for (const expected of cases) {
+     await t.test(expected.kind, () => {
+       const state = derive(expected.folders, true, "idle");
+       assert.equal(state.workspace, expected.kind);
+       assert.equal(state.workspaceLabel, expected.label);
+     });
+@@ -72,27 +68,50 @@ test("deriveShellState lists the open folders as the workspace detail", async (t
+   });
+ 
+   await t.test("two folders name both", () => {
+     assert.equal(STATES.multi.workspaceDetail, "/home/ada/alpha, /home/ada/beta");
+   });
+ });
+ 
+ test("the empty state names the missing folder and the trust state", () => {
+   const labels = shellViewItems(STATES.empty).map((entry) => entry.label);
+ 
+-  assert.ok(labels.includes("No folder open"), `no "No folder open" item in ${labels.join(", ")}`);
++  assert.ok(
++    labels.includes("No folder open. Open a folder to collaborate."),
++    `no "No folder open" item in ${labels.join(", ")}`,
++  );
+   assert.ok(
+     labels.some((label) => /trust/i.test(label)),
+     `no trust item in ${labels.join(", ")}`,
+   );
+ });
+ 
++test("the empty workspace names the next action", () => {
++  assert.match(STATES.empty.workspaceLabel, /open a folder to collaborate/i);
++});
++
++test("the idle bridge detail names the next action", () => {
++  const state = derive(["/home/ada/project"], true, "idle", "The local bridge is not running.");
++
++  assert.equal(
++    state.bridgeDetail,
++    "The local bridge is not running. Select the bridge row to connect.",
++  );
++  assert.equal(item(state, "bridge").description, state.bridgeDetail);
++});
++
++test("a state that waits for nothing keeps its detail as it is", () => {
++  const state = derive(["/home/ada/project"], true, "connected", "The local bridge is connected.");
++
++  assert.equal(state.bridgeDetail, "The local bridge is connected.");
++});
++
+ test("the untrusted state warns and names the trust state", () => {
+   const trust = item(STATES.untrusted, "trust");
+ 
+   assert.equal(trust.warning, true);
+   assert.match(trust.label, /trust/i);
+ });
+ 
+ test("the bridge row names the state of the bridge", async (t) => {
+   const cases: {
+     bridge: BridgeStatus;
+@@ -113,28 +132,28 @@ test("the bridge row names the state of the bridge", async (t) => {
+       label: "Local bridge: Connecting…",
+       iconId: "vm-connect",
+       warning: false,
+       commandId: undefined,
+     },
+     {
+       bridge: "idle",
+       label: "Local bridge: Not running",
+       iconId: "vm-outline",
+       warning: false,
+-      commandId: "codehaven.connectBridge",
++      commandId: COMMAND_IDS.connectBridge,
+     },
+     {
+       bridge: "failed",
+       label: "Local bridge: Unavailable",
+       iconId: "error",
+       warning: true,
+-      commandId: "codehaven.connectBridge",
++      commandId: COMMAND_IDS.connectBridge,
+     },
+     {
+       bridge: "refused",
+       label: "Local bridge: Blocked — workspace is not trusted",
+       iconId: "lock",
+       warning: true,
+       commandId: undefined,
+     },
+   ];
+ 
+@@ -163,36 +182,36 @@ test("the view rows come in a fixed order", () => {
+   assert.deepEqual(ids, ["workspace", "trust", "bridge", "signIn", "missionControl"]);
+ });
+ 
+ test("every view item names an icon and only a contributed command", async (t) => {
+   for (const [name, state] of Object.entries(STATES)) {
+     await t.test(name, () => {
+       for (const entry of shellViewItems(state)) {
+         assert.ok(entry.iconId.length > 0, `the item "${entry.id}" has no icon`);
+         if (entry.commandId !== undefined) {
+           assert.ok(
+-            COMMAND_IDS.includes(entry.commandId),
++            CONTRIBUTED_COMMAND_IDS.includes(entry.commandId),
+             `the item "${entry.id}" names the unknown command "${entry.commandId}"`,
+           );
+         }
+       }
+     });
+   }
+ });
+ 
+ test("the sign-in and mission-control items carry their commands", () => {
+   const signIn = item(STATES.empty, "signIn");
+   const missionControl = item(STATES.empty, "missionControl");
+ 
+-  assert.equal(signIn.commandId, "codehaven.signIn");
++  assert.equal(signIn.commandId, COMMAND_IDS.signIn);
+   assert.equal(signIn.description, "Not signed in");
+-  assert.equal(missionControl.commandId, "codehaven.openMissionControl");
++  assert.equal(missionControl.commandId, COMMAND_IDS.openMissionControl);
+   assert.equal(missionControl.description, "Session overview, lanes, and plan appear here");
+ });
+ 
+ test("the status bar shows the state of the bridge", async (t) => {
+   const cases: {
+     bridge: BridgeStatus;
+     text: string;
+     iconId: string;
+     themeColorId: string | null;
+   }[] = [
+diff --git a/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md b/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
+index 73ad6ab..9154f5f 100644
+--- a/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
++++ b/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
+@@ -124,20 +124,26 @@ Rewrite `apps/desktop-extension/package.json` as BOTH the VS Code extension mani
+   "description": "Collaborate with local coding agents in shared, Git-backed sessions.",
+   "version": "0.1.0",
+   "publisher": "codehaven",
+   "license": "UNLICENSED",
+   "private": true,
+   "type": "module",
+   "engines": { "vscode": "^1.140.0" },
+   "categories": ["Other"],
+   "main": "./dist/extension.cjs",
+   "activationEvents": [],
++  "capabilities": {
++    "untrustedWorkspaces": {
++      "supported": true,
++      "restrictedConfigurations": ["codehaven.bridge.sessionFilePath"]
++    }
++  },
+   "exports": {
+     ".": "./src/bridge-client/client.ts",
+     "./errors": "./src/bridge-client/errors.ts"
+   },
+   "contributes": {
+     "viewsContainers": {
+       "activitybar": [
+         {
+           "id": "codehaven",
+           "title": "Codehaven",
+@@ -297,21 +303,21 @@ git commit -m "feat(extension): add the extension manifest and bundle pipeline"
+ - [ ] **Step 2: Run the test to verify it fails**
+ 
+ Run: `node --test apps/desktop-extension/test/model.test.ts`
+ 
+ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/shell/model.ts`.
+ 
+ - [ ] **Step 3: Implement `apps/desktop-extension/src/shell/model.ts`**
+ 
+ Pure module, no `vscode` import. Required content:
+ 
+-- `deriveShellState` maps `workspaceFolders.length` to `empty` / `single` / `multi`; `workspaceLabel` is `"No folder open"` for empty, the single folder's base name for one, and `"<name> +N more"` for many; `workspaceDetail` is the folder path(s) joined with `, `.
++- `deriveShellState` maps `workspaceFolders.length` to `empty` / `single` / `multi`; `workspaceLabel` is `"No folder open. Open a folder to collaborate."` for empty, the single folder's base name for one, and `"<name> +N more"` for many; `workspaceDetail` is the folder path(s) joined with `, `.
+ - `shellViewItems(state)` returns, in order:
+   1. the workspace item — label `state.workspaceLabel`, description `state.workspaceDetail`, icon `folder` (or `folder-opened` for a single folder), `warning: false`;
+   2. the trust item — label `"Workspace trust: Trusted"` (icon `unlock`) or `"Workspace trust: Untrusted — local actions are paused"` (icon `lock`, `warning: true` when untrusted), and its `commandId` is undefined;
+   3. the bridge item — label `"Local bridge: Connected"` (icon `vm-connect`), `"Local bridge: Connecting…"` (icon `vm-connect`), `"Local bridge: Not running"` (icon `vm-outline`), `"Local bridge: Unavailable"` (icon `error`, `warning: true`, description = `state.bridgeDetail`), or `"Local bridge: Blocked — workspace is not trusted"` (icon `lock`, `warning: true`);
+   4. the sign-in item — label `"Sign in"`, icon `sign-in`, `commandId: "codehaven.signIn"`, description `"Not signed in"`;
+   5. the mission-control item — label `"Open Mission Control"`, icon `dashboard`, `commandId: "codehaven.openMissionControl"`, description `"Session overview, lanes, and plan appear here"`.
+ - `statusBarPresentation(state)` returns:
+   - connected → `text: "$(vm-connect) Codehaven"`, `tooltip: "Codehaven: local bridge connected"`, `iconId: "vm-connect"`, `themeColorId: null`;
+   - connecting → `text: "$(vm-connect) Codehaven …"`, tooltip `"Codehaven: connecting to the local bridge"`, `themeColorId: null`;
+   - idle → `text: "$(vm-outline) Codehaven"`, tooltip `"Codehaven: local bridge not running"`, `themeColorId: null`;
+@@ -502,21 +508,21 @@ git commit -m "feat(extension): add the shell activation and commands"
+ 
+ - [ ] **Step 2: Run the test to verify it fails**
+ 
+ Run: `node --test apps/desktop-extension/test/manifest.test.ts`
+ 
+ Expected: FAIL — the manifest or the command ids do not match yet.
+ 
+ - [ ] **Step 3: Implement the adapter and the entry point**
+ 
+ - `src/shell/vscode-host.ts`: builds a `ShellHost` from the real `vscode` API:
+-  - `workspaceFolders()` → `vscode.workspace.workspaceFolders?.map((folder) => folder.name) ?? []`;
++    - `workspaceFolders()` → `vscode.workspace.workspaceFolders?.map((folder) => folder.uri.fsPath) ?? []` — the PATHS, so the model's label is the folder's base name and its detail is where it is;
+   - `isWorkspaceTrusted()` → `vscode.workspace.isTrusted`;
+   - `onWorkspaceTrustGranted(listener)` → `vscode.workspace.onDidGrantWorkspaceTrust(listener)`;
+   - `registerCommand(id, handler)` → `vscode.commands.registerCommand(id, handler)`;
+   - `setStatusBar(presentation)` → keeps one `vscode.StatusBarItem` (`vscode.StatusBarAlignment.Left`, priority 100), sets `text` to the presentation's text, `tooltip`, `command` to `codehaven.openMissionControl`, and `backgroundColor` to `new vscode.ThemeColor(presentation.themeColorId)` when a theme color is given, otherwise `undefined`; then `item.show()`;
+   - `setViewItems(items)` → pushes the items into a `vscode.TreeDataProvider` and fires `onDidChangeTreeData`;
+   - `showInformation` / `showWarning` → `vscode.window.showInformationMessage` / `showWarningMessage`.
+   - The tree provider maps a `ShellViewItem` to a `vscode.TreeItem` with `label`, `description`, `tooltip`, `iconPath: new vscode.ThemeIcon(item.iconId)`, and `command: item.commandId ? { command: item.commandId } : undefined`.
+   - The view is created with `vscode.window.createTreeView("codehaven.collaboration", { treeDataProvider })` — a NATIVE tree view, no webview.
+ - `src/extension.ts`:
+   ```ts
+@@ -581,11 +587,17 @@ git commit -m "feat(extension): add the VS Code adapter and extension entry poin
+ ## Follow-on Plans (not part of this plan)
+ 
+ 1. **CP1.5 — Fork integration seam.** The editor-hosted smoke tests for the five shell states (empty window, normal workspace, multi-root, untrusted, offline) — a real editor, a real window, `xvfb` in CI — plus the CI artifact install of this extension into the fork build, the fork patch inventory, and the pinned editor version. The states are already unit-tested here; what remains is the editor-hosted proof.
+ 2. **CP2 — Identity, workspaces, invites, and roles.** Replaces the sign-in placeholder with a real sign-in, and gives the workspace the identity the shell shows.
+ 3. **CP3 — Sessions, plan, lanes, activity, and realtime.** Replaces the "Mission Control is not available yet" message with the real session overview.
+ 
+ ## Implementation Amendments (recorded after execution)
+ 
+ 1. **The bundle is `dist/extension.cjs`, not `dist/extension.js`.** The package is `"type": "module"` and the editor decides how to load an extension entry point by its file extension: a `.cjs` entry point is loaded with `require`, anything else with `import()`. A `.js` entry point under `"type": "module"` would therefore be loaded as ESM, and the bundle's `require("vscode")` would throw `ReferenceError: require is not defined in ES module scope` on activation. The alternative remedies (a nested `dist/package.json` with `{"type":"commonjs"}`, or an ESM bundle) either depend on Node's CommonJS named-export detection — which can fail SILENTLY, leaving an extension that never activates — or contradict the CommonJS constraint. Cost if wrong: the bundle file name changes and `main` follows it.
+ 2. **The activity-bar container icon is `$(organization)`, not `organization`.** A bare string is not a codicon reference: the editor's `ThemeIcon.fromString` only matches the `$(name)` form, so a bare value is treated as a FILE PATH relative to the extension and the container renders no icon. Cost if wrong: one manifest value.
++3. **The manifest declares `capabilities.untrustedWorkspaces.supported: true`.** Without it the editor DISABLES the extension in a Restricted Mode workspace (the extension host never loads it), so the shell's whole refusal path — the "Blocked — workspace is not trusted" row, the warning, the trust-grant reset — would be dead code in the product, and the collaboration view would be blank. `restrictedConfigurations` keeps an untrusted `.vscode/settings.json` from choosing the bridge session file. Cost if wrong: the extension would be disabled in untrusted workspaces instead of degrading.
++4. **The `idle` and empty states name their next action.** The plan's Exit Criterion says every state names a next action; the `idle` bridge detail ("The local bridge is not running.") and the empty-workspace label named only a state. They now name the action. Cost if wrong: two strings.
++5. **The command ids are imported, not re-typed.** `model.ts` and `model.test.ts` now import `COMMAND_IDS` from `commands.ts` instead of carrying literal copies, so a renamed command cannot leave a tree row pointing at a command that does not exist. Cost if wrong: none.
++6. **The host returns folder PATHS, and the model derives the label from them.** The plan contradicted itself (the model spec says the detail is the path; the adapter spec said the folder name). The adapter now returns `folder.uri.fsPath`; the model's base name is the label and the path is the detail, so the two are consistent. Cost if wrong: one adapter expression.
++7. **The `warning` flag is rendered.** A warning row's tree icon carries the warning theme color, so the state is not carried by the glyph alone. Cost if wrong: one argument.
++8. **The bridge row carries `codehaven.connectBridge` in the `idle` and `failed` states** — connecting is the next action there. Cost if wrong: one field per row.
+ 3. **The bundle test asserts the INTENT of "no `node_modules`", not the literal string.** esbuild writes a path comment per bundled file and pnpm's store path contains `node_modules`, so the literal assertion can never hold. The shipped test strips the comments and asserts that no `node_modules` appears in the emitted code and that every `require()` targets a builtin or `vscode` — a stronger check than the original wording.

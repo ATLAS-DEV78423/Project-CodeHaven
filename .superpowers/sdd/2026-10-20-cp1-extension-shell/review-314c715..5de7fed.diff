@@ -1,0 +1,2863 @@
+# Review package: 314c715..HEAD
+
+## Commits
+5de7fed feat(extension): add the extension manifest and bundle pipeline
+ee36ca9 docs: add the CP1.3 extension shell plan
+ebbbcf0 fix(bridge): only remove a socket this process bound
+31c417e fix(bridge): keep startup diagnostics and refuse to hijack a live bridge
+44b4bff fix(bridge): allow a crash restart and align payload caps with the frame cap
+3f7ff0b docs: record the bridge plan's second-pass amendments
+
+## Files changed
+ apps/desktop-extension/esbuild.config.mjs          |  27 +
+ apps/desktop-extension/package.json                |  83 +++
+ apps/desktop-extension/src/bridge-client/client.ts |  11 +-
+ apps/desktop-extension/src/extension.ts            |  30 ++
+ .../test/bridge-client/client.test.ts              |  27 +
+ apps/desktop-extension/test/bundle.test.ts         |  56 ++
+ apps/desktop-extension/tsconfig.json               |   5 +-
+ apps/local-agent-bridge/src/main.ts                | 101 +++-
+ apps/local-agent-bridge/src/session-file.ts        |   5 +-
+ apps/local-agent-bridge/src/workspace.ts           |  26 +-
+ apps/local-agent-bridge/test/server.test.ts        | 237 ++++++++-
+ apps/local-agent-bridge/test/workspace.test.ts     |  48 +-
+ .../plans/2026-10-20-cp1-bridge-handshake.md       |  12 +-
+ .../plans/2026-10-20-cp1-extension-shell.md        | 584 +++++++++++++++++++++
+ packages/contracts/src/bridge.ts                   |  32 +-
+ packages/contracts/src/index.ts                    |   4 +
+ packages/contracts/src/logging.ts                  |  16 +-
+ packages/contracts/test/bridge.test.ts             |  89 +++-
+ packages/contracts/test/index.test.ts              |   4 +
+ packages/contracts/test/logging.test.ts            |  13 +-
+ pnpm-lock.yaml                                     | 286 ++++++++++
+ pnpm-workspace.yaml                                |   4 +
+ tests/integration/bridge/handshake.test.ts         |  74 ++-
+ tsconfig.test.json                                 |   3 +-
+ 24 files changed, 1736 insertions(+), 41 deletions(-)
+
+## Diff
+diff --git a/apps/desktop-extension/esbuild.config.mjs b/apps/desktop-extension/esbuild.config.mjs
+new file mode 100644
+index 0000000..6972ce8
+--- /dev/null
++++ b/apps/desktop-extension/esbuild.config.mjs
+@@ -0,0 +1,27 @@
++import { pathToFileURL } from "node:url";
++import { build, context } from "esbuild";
++
++export const options = {
++  entryPoints: ["src/extension.ts"],
++  outfile: "dist/extension.js",
++  bundle: true,
++  platform: "node",
++  target: "node20",
++  format: "cjs",
++  external: ["vscode"],
++  sourcemap: true,
++  minify: process.env.NODE_ENV === "production",
++  logLevel: "info",
++};
++
++const isEntryPoint =
++  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
++
++if (isEntryPoint) {
++  if (process.argv.includes("--watch")) {
++    const ctx = await context(options);
++    await ctx.watch();
++  } else {
++    await build(options);
++  }
++}
+diff --git a/apps/desktop-extension/package.json b/apps/desktop-extension/package.json
+index ed27024..f4fdf0f 100644
+--- a/apps/desktop-extension/package.json
++++ b/apps/desktop-extension/package.json
+@@ -1,13 +1,96 @@
+ {
+   "name": "@codehaven/desktop-extension",
++  "displayName": "Codehaven",
++  "description": "Collaborate with local coding agents in shared, Git-backed sessions.",
+   "version": "0.1.0",
++  "publisher": "codehaven",
++  "license": "UNLICENSED",
+   "private": true,
+   "type": "module",
++  "engines": {
++    "vscode": "^1.140.0"
++  },
++  "categories": [
++    "Other"
++  ],
++  "main": "./dist/extension.js",
++  "activationEvents": [],
+   "exports": {
+     ".": "./src/bridge-client/client.ts",
+     "./errors": "./src/bridge-client/errors.ts"
+   },
++  "contributes": {
++    "viewsContainers": {
++      "activitybar": [
++        {
++          "id": "codehaven",
++          "title": "Codehaven",
++          "icon": "organization"
++        }
++      ]
++    },
++    "views": {
++      "codehaven": [
++        {
++          "id": "codehaven.collaboration",
++          "name": "Collaboration"
++        }
++      ]
++    },
++    "commands": [
++      {
++        "command": "codehaven.connectBridge",
++        "title": "Connect Local Bridge",
++        "icon": "$(vm-connect)"
++      },
++      {
++        "command": "codehaven.disconnectBridge",
++        "title": "Disconnect Local Bridge",
++        "icon": "$(vm-outline)"
++      },
++      {
++        "command": "codehaven.signIn",
++        "title": "Sign In",
++        "icon": "$(sign-in)"
++      },
++      {
++        "command": "codehaven.openMissionControl",
++        "title": "Open Mission Control",
++        "icon": "$(dashboard)"
++      }
++    ],
++    "configuration": {
++      "title": "Codehaven",
++      "properties": {
++        "codehaven.bridge.sessionFilePath": {
++          "type": "string",
++          "default": "",
++          "description": "Path to the local bridge session file. Empty uses the default per-user session directory."
++        }
++      }
++    },
++    "menus": {
++      "view/title": [
++        {
++          "command": "codehaven.connectBridge",
++          "when": "view == codehaven.collaboration",
++          "group": "navigation@1"
++        }
++      ]
++    }
++  },
++  "scripts": {
++    "build": "node esbuild.config.mjs",
++    "watch": "node esbuild.config.mjs --watch",
++    "typecheck": "tsc --build"
++  },
+   "dependencies": {
+     "@codehaven/contracts": "workspace:*"
++  },
++  "devDependencies": {
++    "@types/node": "26.6.5",
++    "@types/vscode": "1.140.0",
++    "esbuild": "0.28.2",
++    "typescript": "6.0.3"
+   }
+ }
+diff --git a/apps/desktop-extension/src/bridge-client/client.ts b/apps/desktop-extension/src/bridge-client/client.ts
+index d616e05..cd3d957 100644
+--- a/apps/desktop-extension/src/bridge-client/client.ts
++++ b/apps/desktop-extension/src/bridge-client/client.ts
+@@ -254,36 +254,45 @@ export const connectBridge = async (options: {
+     closed = true;
+     failPending(new BridgeError("internal", "the bridge connection was closed"));
+   });
+ 
+   /** Send one frame and settle on the response that carries the same id. */
+   const request = async (command: BridgeCommand, payload: unknown): Promise<unknown> => {
+     if (closed) {
+       throw new BridgeError("internal", "the bridge client is closed");
+     }
+     const id = randomUUID();
++    const frame = `${JSON.stringify({ id, command, payload })}\n`;
++    // A frame the bridge would refuse as oversized is refused here instead:
++    // the frame is never written, and the connection stays open.
++    if (Buffer.byteLength(frame, "utf8") > BRIDGE_MAX_MESSAGE_BYTES) {
++      throw new BridgeError(
++        "invalid_request",
++        "the request is longer than the bridge's frame limit",
++      );
++    }
+     return new Promise<unknown>((resolve, reject) => {
+       const timer = setTimeout(() => {
+         pending.delete(id);
+         reject(new BridgeError("internal", "the bridge did not answer in time"));
+       }, timeoutMs);
+       pending.set(id, {
+         resolve: (value) => {
+           clearTimeout(timer);
+           resolve(value);
+         },
+         reject: (error) => {
+           clearTimeout(timer);
+           reject(error);
+         },
+       });
+-      socket.write(`${JSON.stringify({ id, command, payload })}\n`);
++      socket.write(frame);
+     });
+   };
+ 
+   try {
+     const handshake = await request("handshake", {
+       token: session.token,
+       protocolVersion: BRIDGE_PROTOCOL_VERSION,
+       clientVersion,
+     });
+     parseResult(() => parseContract(handshakeResultSchema, handshake));
+diff --git a/apps/desktop-extension/src/extension.ts b/apps/desktop-extension/src/extension.ts
+new file mode 100644
+index 0000000..3f38a46
+--- /dev/null
++++ b/apps/desktop-extension/src/extension.ts
+@@ -0,0 +1,30 @@
++import * as os from "node:os";
++import * as path from "node:path";
++import { BRIDGE_SESSION_FILE_NAME, bridgeSessionDirectoryName } from "@codehaven/contracts";
++import * as vscode from "vscode";
++
++/**
++ * The session file the shell reads when the user configures no path.
++ *
++ * The directory is per user, so two people on one machine never read each
++ * other's bridge session.
++ */
++export function defaultSessionFilePath(): string {
++  let username = "user";
++  try {
++    username = os.userInfo().username;
++  } catch {
++    // A system without a passwd entry still gets a usable directory.
++  }
++  return path.join(os.tmpdir(), bridgeSessionDirectoryName(username), BRIDGE_SESSION_FILE_NAME);
++}
++
++/**
++ * The extension entry point.
++ *
++ * The shell arrives with the next tasks: activation starts nothing, and the
++ * editor must not see an error while the shell is not built yet.
++ */
++export function activate(context: vscode.ExtensionContext): void {
++  context.subscriptions.push(vscode.Disposable.from());
++}
+diff --git a/apps/desktop-extension/test/bridge-client/client.test.ts b/apps/desktop-extension/test/bridge-client/client.test.ts
+index a5a077d..e094584 100644
+--- a/apps/desktop-extension/test/bridge-client/client.test.ts
++++ b/apps/desktop-extension/test/bridge-client/client.test.ts
+@@ -295,20 +295,47 @@ test("the client refuses an unterminated frame that is longer than the limit", a
+ 
+   await assert.rejects(client.listWorkspaces(), (error: unknown) => {
+     assert.ok(error instanceof BridgeError, `expected a BridgeError, got ${String(error)}`);
+     assert.equal(error.code, "internal");
+     assert.match(error.message, /longer than the limit/);
+     return true;
+   });
+   await bridge.closed();
+ });
+ 
++test("the client refuses a request that is longer than the frame limit", async (t) => {
++  const root = workspaceRoot(t);
++  const bridge = await startBridge(t, [root]);
++  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
++  t.after(() => client.close());
++
++  await assert.rejects(
++    client.launchProcess({
++      workspaceId: bridge.workspaces[0]?.workspaceId ?? "",
++      executable: process.execPath,
++      args: ["-e", "setTimeout(() => {}, 60000)", "x".repeat(BRIDGE_MAX_MESSAGE_BYTES)],
++      cwd: root,
++      approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
++    }),
++    (error: unknown) => {
++      assert.ok(error instanceof BridgeError, `expected a BridgeError, got ${String(error)}`);
++      assert.equal(error.code, "invalid_request");
++      assert.match(error.message, /frame limit/);
++      return true;
++    },
++  );
++
++  // The frame was never written, and the connection is still usable.
++  const workspaces = await client.listWorkspaces();
++  assert.equal(workspaces.length, 1);
++});
++
+ test("the client refuses a payload that does not match the contract", async (t) => {
+   const bridge = await fakeBridge(t, (frame, socket) => {
+     socket.write(
+       `${JSON.stringify({ id: frame.id, status: "ok", payload: { unexpected: true } })}\n`,
+     );
+   });
+   const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+   t.after(() => client.close());
+ 
+   await assert.rejects(client.listWorkspaces(), (error: unknown) => {
+diff --git a/apps/desktop-extension/test/bundle.test.ts b/apps/desktop-extension/test/bundle.test.ts
+new file mode 100644
+index 0000000..fd5d35c
+--- /dev/null
++++ b/apps/desktop-extension/test/bundle.test.ts
+@@ -0,0 +1,56 @@
++import assert from "node:assert/strict";
++import { tmpdir } from "node:os";
++import path from "node:path";
++import test from "node:test";
++import { type BuildOptions, build } from "esbuild";
++import { options } from "../esbuild.config.mjs";
++
++/** The package directory the shipped bundle is built from. */
++const packageDirectory = path.resolve(import.meta.dirname, "..");
++
++/** Bundle the extension with the shipped options and hand back the JavaScript. */
++const bundle = async (): Promise<string> => {
++  const result = await build({
++    ...options,
++    // The build script runs in the package directory, the test runs in the
++    // repository root: the entry point must resolve the same way in both.
++    absWorkingDir: packageDirectory,
++    outfile: path.join(tmpdir(), "codehaven-extension-bundle.js"),
++    write: false,
++    logLevel: "silent",
++  } as BuildOptions);
++
++  const output = result.outputFiles?.find((file) => file.path.endsWith(".js"));
++  assert.ok(output !== undefined, "the bundle produced no JavaScript");
++  return output.text;
++};
++
++test("the bundle keeps vscode external", async () => {
++  const output = await bundle();
++
++  assert.ok(output.length > 0);
++  assert.match(output, /require\("vscode"\)/);
++});
++
++test("the bundle carries the workspace package instead of resolving it", async () => {
++  const output = await bundle();
++
++  assert.equal(output.includes("@codehaven/contracts"), false);
++});
++
++test("the bundle leaves no dependency to resolve at runtime", async () => {
++  const output = await bundle();
++
++  // esbuild annotates every bundled file with its path, and pnpm keeps its
++  // packages under a "node_modules" directory. The annotation is not a
++  // resolution: the bundle's own code must name no package, and it must
++  // require nothing but the Node builtins and the editor's own module.
++  const code = output.replace(/^\/\/ .*$/gm, "");
++  const required = [...code.matchAll(/require\("([^"]+)"\)/g)].map((match) => match[1] ?? "");
++
++  assert.deepEqual(
++    required.filter((id) => !id.startsWith("node:") && id !== "vscode"),
++    [],
++  );
++  assert.equal(code.includes("node_modules"), false);
++});
+diff --git a/apps/desktop-extension/tsconfig.json b/apps/desktop-extension/tsconfig.json
+index 40963af..f2ca174 100644
+--- a/apps/desktop-extension/tsconfig.json
++++ b/apps/desktop-extension/tsconfig.json
+@@ -1,9 +1,10 @@
+ {
+   "extends": "../../tsconfig.base.json",
+   "compilerOptions": {
+     "rootDir": "src",
+-    "outDir": "dist",
+-    "tsBuildInfoFile": "dist/.tsbuildinfo"
++    "outDir": "dist/tsc",
++    "tsBuildInfoFile": "dist/tsc/.tsbuildinfo",
++    "types": ["node", "vscode"]
+   },
+   "include": ["src/**/*.ts"]
+ }
+diff --git a/apps/local-agent-bridge/src/main.ts b/apps/local-agent-bridge/src/main.ts
+index 3000201..bde967b 100644
+--- a/apps/local-agent-bridge/src/main.ts
++++ b/apps/local-agent-bridge/src/main.ts
+@@ -1,69 +1,102 @@
+ import { randomBytes } from "node:crypto";
+ import {
+   chmodSync,
+   lstatSync,
+   mkdirSync,
+   realpathSync,
+   rmSync,
+   type Stats,
+   statSync,
+ } from "node:fs";
++import { connect } from "node:net";
+ import os from "node:os";
+ import path from "node:path";
+ import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
+ import { BRIDGE_VERSION, createBridgeServer } from "./server.ts";
+-import { removeSessionFile, writeSessionFile } from "./session-file.ts";
+-import { createWorkspaceRegistry } from "./workspace.ts";
++import { removeSessionFile, SESSION_FILE_NAME, writeSessionFile } from "./session-file.ts";
++import { createWorkspaceRegistry, type WorkspaceRegistry } from "./workspace.ts";
+ 
+ interface Options {
+   socket: string | null;
+   sessionDir: string | null;
+   workspaces: string[];
+   version: boolean;
+ }
+ 
+ const USAGE =
+   "usage: --socket <path> [--session-dir <path>] --workspace <root> [--workspace <root> ...]";
+ 
+ /** The private per-user directory the bridge keeps its session file in. */
+ const defaultSessionDir = (): string =>
+   path.join(os.tmpdir(), `codehaven-bridge-${os.userInfo().username}`);
+ 
++/**
++ * A startup failure the bridge explains itself.
++ *
++ * Its message is written by the bridge and carries no path, so it can be
++ * printed. A system error carries a filesystem path in its message and is
++ * never printed.
++ */
++class StartupError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = "StartupError";
++  }
++}
++
+ /**
+  * The session directory must be a real directory that this user owns.
+  *
+  * The default lives in a world-writable temp dir, where a symlink of the same
+  * name would send the session file and the socket into a foreign directory.
+  * A directory owned by another user is not the bridge's to lock down either.
+  * Both are refused before the directory is created or changed.
+  */
+ const assertSessionDirectory = (directory: string): void => {
+   let stats: Stats;
+   try {
+     stats = lstatSync(directory);
+   } catch {
+     // The directory does not exist yet: the bridge creates it and owns it.
+     return;
+   }
+   if (stats.isSymbolicLink()) {
+-    throw new Error("the session directory must not be a symbolic link");
++    throw new StartupError("the session directory must not be a symbolic link");
+   }
+   if (!stats.isDirectory()) {
+-    throw new Error("the session directory must be a directory");
++    throw new StartupError("the session directory must be a directory");
+   }
+   const uid = process.getuid?.();
+   if (uid !== undefined && statSync(directory).uid !== uid) {
+-    throw new Error("the session directory must be owned by this user");
++    throw new StartupError("the session directory must be owned by this user");
+   }
+ };
+ 
++/**
++ * True when a bridge is already listening on the socket path.
++ *
++ * A crashed bridge leaves its socket file behind, and that file has to go
++ * before the bridge can start again. A bridge that is still running must not
++ * be taken over: the second start refuses instead.
++ */
++const isSocketInUse = (socketPath: string): Promise<boolean> =>
++  new Promise((resolve) => {
++    const socket = connect(socketPath);
++    const finish = (inUse: boolean): void => {
++      socket.destroy();
++      resolve(inUse);
++    };
++    socket.once("connect", () => finish(true));
++    socket.once("error", () => finish(false));
++  });
++
+ /**
+  * Read the command line.
+  *
+  * The arguments are read from the array, never from a shell string, so an
+  * argument is never interpreted as a command.
+  */
+ const parseArgs = (argv: string[]): Options => {
+   const options: Options = { socket: null, sessionDir: null, workspaces: [], version: false };
+   for (let index = 0; index < argv.length; index += 1) {
+     const argument = argv[index];
+@@ -104,100 +137,140 @@ const main = async (): Promise<void> => {
+   }
+ 
+   const sessionDirectory = path.resolve(options.sessionDir ?? defaultSessionDir());
+   const socketPath = path.resolve(options.socket);
+   assertSessionDirectory(sessionDirectory);
+   // The socket lives in the bridge's own private directory, next to the
+   // session file that holds the token. A shared directory is never locked
+   // down by the bridge, so the socket may not live in one.
+   const relative = path.relative(sessionDirectory, socketPath);
+   if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+-    throw new Error("the socket must be inside the session directory");
++    throw new StartupError("the socket must be inside the session directory");
+   }
+   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
+   chmodSync(sessionDirectory, 0o700);
+   // The real paths decide: a symlinked subdirectory would put the socket
+   // outside the private directory the bridge just locked down.
+   const realSessionDirectory = realpathSync(sessionDirectory);
+   let realSocketDirectory: string;
+   try {
+     realSocketDirectory = realpathSync(path.dirname(socketPath));
+   } catch {
+-    throw new Error("the socket's directory does not exist");
++    throw new StartupError("the socket's directory does not exist");
+   }
+   const realRelative = path.relative(realSessionDirectory, realSocketDirectory);
+   if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
+-    throw new Error("the socket must be inside the session directory");
++    throw new StartupError("the socket must be inside the session directory");
+   }
+ 
+-  const workspaces = createWorkspaceRegistry(options.workspaces);
++  let workspaces: WorkspaceRegistry;
++  try {
++    workspaces = createWorkspaceRegistry(options.workspaces);
++  } catch (error) {
++    // The registry's own messages name no path, so the operator learns why
++    // the bridge refused to start.
++    throw new StartupError(
++      error instanceof Error ? error.message : "the workspace roots are not usable",
++    );
++  }
+   const token = randomBytes(32).toString("hex");
+   const logger = createLogger((line) => {
+     process.stderr.write(`${line}\n`);
+   });
+   const server = createBridgeServer({ token, workspaces, logger });
+ 
+   // The session file appears when it is written; a signal that arrives before
+   // that leaves nothing to remove.
+   let sessionFile: string | undefined;
++  // Only the bridge that bound the socket may remove it. A bridge that
++  // refused to start shares the path with the live bridge, and removing the
++  // socket there would take the live bridge away from its clients while it
++  // keeps running.
++  let boundSocket = false;
+   const ignoreFailure = (error: unknown): void => {
+     logger.error("bridge.shutdown.failed", {
+       errorClass: error instanceof Error ? error.name : "unknown",
+     });
+   };
+   const shutdown = async (): Promise<void> => {
+     try {
+       await server.close();
+     } catch (error) {
+       ignoreFailure(error);
+     }
+     // The session file carries a live token, so it goes even when the server
+     // could not be closed cleanly.
+     if (sessionFile !== undefined) {
+       try {
+         removeSessionFile(sessionFile);
+       } catch (error) {
+         ignoreFailure(error);
+       }
+     }
+-    try {
+-      rmSync(socketPath, { force: true });
+-    } catch (error) {
+-      ignoreFailure(error);
++    // The socket belongs to the bridge that bound it. A bridge that never
++    // bound it must not remove the file, or the live bridge loses the socket
++    // its clients connect to.
++    if (boundSocket) {
++      try {
++        rmSync(socketPath, { force: true });
++      } catch (error) {
++        ignoreFailure(error);
++      }
+     }
+     process.exit(0);
+   };
+   const handleSignal = (): void => {
+     void shutdown().catch((error: unknown) => {
+       ignoreFailure(error);
+       process.exit(0);
+     });
+   };
+   // The handlers are in place before the bridge serves and before it
+   // announces itself. A signal that arrives in the first moments of the
+   // bridge's life must still clean up, or a session file with a live token
+   // and a stale socket are left behind.
+   process.on("SIGINT", handleSignal);
+   process.on("SIGTERM", handleSignal);
+ 
++  // A bridge that crashed leaves its socket file behind: Node unlinks a Unix
++  // socket on a clean close, but a killed process never gets to. A bridge
++  // that is still running must not be taken over, so the socket is probed
++  // before anything is removed.
++  if (await isSocketInUse(socketPath)) {
++    throw new StartupError("another bridge is already listening on the socket");
++  }
++  rmSync(socketPath, { force: true });
++  rmSync(path.join(sessionDirectory, SESSION_FILE_NAME), { force: true });
++
+   // The socket listens before the session file appears, so a client that reads
+   // the file never finds a socket that is not there yet.
+   await server.listen(socketPath);
++  boundSocket = true;
+   sessionFile = writeSessionFile(sessionDirectory, {
+     socketPath,
+     token,
+     protocolVersion: BRIDGE_PROTOCOL_VERSION,
+     bridgeVersion: BRIDGE_VERSION,
+     pid: process.pid,
+     workspaces: workspaces.workspaces,
+   });
+   process.stdout.write(`${sessionFile}\n`);
+ };
+ 
+ try {
+   await main();
+ } catch (error) {
++  // A system error carries a filesystem path in its message, so only the
++  // bridge's own message is printed and the log line carries the class alone.
++  const logger = createLogger((line) => {
++    process.stderr.write(`${line}\n`);
++  });
++  logger.error("bridge.startup.failed", {
++    errorClass: error instanceof Error ? error.name : "unknown",
++  });
+   process.stderr.write(
+-    `the bridge could not start: ${error instanceof Error ? error.message : "unknown error"}\n`,
++    error instanceof StartupError
++      ? `the bridge could not start: ${error.message}\n`
++      : "the bridge could not start\n",
+   );
+   process.exit(1);
+ }
+diff --git a/apps/local-agent-bridge/src/session-file.ts b/apps/local-agent-bridge/src/session-file.ts
+index a44ffad..35b3591 100644
+--- a/apps/local-agent-bridge/src/session-file.ts
++++ b/apps/local-agent-bridge/src/session-file.ts
+@@ -1,25 +1,28 @@
+ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import path from "node:path";
+ import { type BridgeSessionFile, bridgeSessionFileSchema } from "@codehaven/contracts";
+ 
++/** The name of the session file inside the session directory. */
++export const SESSION_FILE_NAME = "session.json";
++
+ /**
+  * Write the session file into `directory` and return its path.
+  * The directory is 0700 and the file is 0600, so only the owner can read the token.
+  * The modes are enforced, not merely requested: a directory or file that already
+  * exists keeps its own mode otherwise. An existing `session.json` is removed first,
+  * so a planted symlink is replaced instead of written through.
+  */
+ export const writeSessionFile = (directory: string, session: BridgeSessionFile): string => {
+   mkdirSync(directory, { recursive: true, mode: 0o700 });
+   chmodSync(directory, 0o700);
+-  const file = path.join(directory, "session.json");
++  const file = path.join(directory, SESSION_FILE_NAME);
+   rmSync(file, { force: true });
+   writeFileSync(file, JSON.stringify(session), { mode: 0o600 });
+   chmodSync(file, 0o600);
+   return file;
+ };
+ 
+ /** Read the session file and validate it against the contract. Throws on invalid content. */
+ export const readSessionFile = (file: string): BridgeSessionFile =>
+   bridgeSessionFileSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+ 
+diff --git a/apps/local-agent-bridge/src/workspace.ts b/apps/local-agent-bridge/src/workspace.ts
+index 1fefce9..9adcd17 100644
+--- a/apps/local-agent-bridge/src/workspace.ts
++++ b/apps/local-agent-bridge/src/workspace.ts
+@@ -1,28 +1,44 @@
+ import { randomUUID } from "node:crypto";
+ import { statSync } from "node:fs";
+ import path from "node:path";
+-import { type BridgeWorkspace, workspaceIdSchema } from "@codehaven/contracts";
++import {
++  BRIDGE_MAX_WORKSPACE_ROOT_LENGTH,
++  BRIDGE_MAX_WORKSPACES,
++  type BridgeWorkspace,
++  workspaceIdSchema,
++} from "@codehaven/contracts";
+ 
+ /** The approved workspaces, and the rule that keeps a cwd inside one of their roots. */
+ export class WorkspaceRegistry {
+   readonly workspaces: BridgeWorkspace[];
+   readonly #roots: Map<string, string>;
+ 
+   constructor(roots: string[]) {
+     if (roots.length === 0) {
+       throw new Error("at least one workspace root is required");
+     }
++    if (roots.length > BRIDGE_MAX_WORKSPACES) {
++      // A list of workspaces that does not fit one frame cannot be reported.
++      throw new Error("too many workspace roots");
++    }
+     const workspaces: BridgeWorkspace[] = [];
+     const rootsById = new Map<string, string>();
+     for (const root of roots) {
+       const resolved = path.resolve(root);
++      if (resolved.length > BRIDGE_MAX_WORKSPACE_ROOT_LENGTH) {
++        // A root this long does not fit the frame that carries it, and the
++        // rejected value is never echoed.
++        throw new Error(
++          `a workspace root must be at most ${BRIDGE_MAX_WORKSPACE_ROOT_LENGTH} characters`,
++        );
++      }
+       let isDirectory: boolean;
+       try {
+         isDirectory = statSync(resolved).isDirectory();
+       } catch {
+         // The rejected value is never echoed: a path must not reach a log or a wire error.
+         throw new Error("workspace root does not exist");
+       }
+       if (!isDirectory) {
+         throw new Error("workspace root is not a directory");
+       }
+@@ -33,28 +49,32 @@ export class WorkspaceRegistry {
+     this.workspaces = workspaces;
+     this.#roots = rootsById;
+   }
+ 
+   has(workspaceId: string): boolean {
+     return this.#roots.has(workspaceId);
+   }
+ 
+   /**
+    * The absolute cwd when it lies inside the workspace root, otherwise null.
+-   * A cwd that leaves the root by `..` or by an unrelated absolute path is rejected.
++   *
++   * A relative cwd is resolved against the workspace root, not against the
++   * bridge's working directory, so a request that names a subdirectory of the
++   * workspace means that subdirectory. A cwd that leaves the root by `..` or
++   * by an unrelated absolute path is rejected.
+    */
+   resolveCwd(workspaceId: string, cwd: string): string | null {
+     const root = this.#roots.get(workspaceId);
+     if (root === undefined) {
+       return null;
+     }
+-    const resolved = path.resolve(cwd);
++    const resolved = path.resolve(root, cwd);
+     const relative = path.relative(root, resolved);
+     if (relative.startsWith("..") || path.isAbsolute(relative)) {
+       return null;
+     }
+     return resolved;
+   }
+ }
+ 
+ /** Build a registry over the given roots, one workspace id per root. */
+ export const createWorkspaceRegistry = (roots: string[]): WorkspaceRegistry =>
+diff --git a/apps/local-agent-bridge/test/server.test.ts b/apps/local-agent-bridge/test/server.test.ts
+index 4c025aa..898e574 100644
+--- a/apps/local-agent-bridge/test/server.test.ts
++++ b/apps/local-agent-bridge/test/server.test.ts
+@@ -4,35 +4,37 @@ import {
+   chmodSync,
+   chownSync,
+   existsSync,
+   mkdirSync,
+   mkdtempSync,
+   readFileSync,
+   realpathSync,
+   rmSync,
+   statSync,
+   symlinkSync,
++  writeFileSync,
+ } from "node:fs";
+ import { createConnection } from "node:net";
+ import { tmpdir } from "node:os";
+ import path from "node:path";
+ import test, { type TestContext } from "node:test";
+ import {
+   type BridgeResponse,
+   createLogger,
+   gitStatusResultSchema,
+   handshakeResultSchema,
+   processLaunchResultSchema,
+   processStopResultSchema,
+ } from "@codehaven/contracts";
+ import { ProcessRegistry } from "../src/process-registry.ts";
+ import { createBridgeServer } from "../src/server.ts";
++import { readSessionFile } from "../src/session-file.ts";
+ import { createWorkspaceRegistry } from "../src/workspace.ts";
+ 
+ const TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+ const CLIENT_VERSION = "1.0.0";
+ const MAIN = path.join(import.meta.dirname, "..", "src", "main.ts");
+ const ANSWER_TIMEOUT_MS = 5000;
+ 
+ const tempDir = (t: TestContext): string => {
+   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
+   t.after(() => rmSync(base, { recursive: true, force: true }));
+@@ -191,47 +193,96 @@ const readLine = (stream: NodeJS.ReadableStream): Promise<string> =>
+ /** Everything a child process writes to a stream. */
+ const readAll = (stream: NodeJS.ReadableStream): Promise<string> =>
+   new Promise((resolve) => {
+     let buffered = "";
+     stream.on("data", (chunk: Buffer | string) => {
+       buffered += chunk.toString();
+     });
+     stream.on("end", () => resolve(buffered));
+   });
+ 
++/** Resolve with a child's standard error once it contains the given text. */
++const waitForStderr = (child: ChildProcess, text: string): Promise<string> =>
++  new Promise((resolve) => {
++    let buffered = "";
++    const stream = child.stderr as NodeJS.ReadableStream;
++    stream.on("data", (chunk: Buffer | string) => {
++      buffered += chunk.toString();
++      if (buffered.includes(text)) {
++        resolve(buffered);
++      }
++    });
++  });
++
+ /** The exit code of a child process. */
+ const exited = (child: ChildProcess): Promise<number | null> =>
+   new Promise((resolve) => {
+     child.once("exit", (code) => resolve(code));
+   });
+ 
+ interface BridgeProcess {
+   child: ChildProcess;
+   code: Promise<number | null>;
+   stdout: Promise<string>;
+   stderr: Promise<string>;
+ }
+ 
+ /** Start the real bridge as a child process. */
+-const startBridgeProcess = (t: TestContext, args: string[]): BridgeProcess => {
+-  const child = spawn(process.execPath, [MAIN, ...args], { stdio: ["ignore", "pipe", "pipe"] });
++const startBridgeProcess = (
++  t: TestContext,
++  args: string[],
++  nodeArgs: string[] = [],
++): BridgeProcess => {
++  const child = spawn(process.execPath, [...nodeArgs, MAIN, ...args], {
++    stdio: ["ignore", "pipe", "pipe"],
++  });
+   t.after(() => {
+     child.kill("SIGKILL");
+   });
+   return {
+     child,
+     code: exited(child),
+     stdout: readLine(child.stdout as NodeJS.ReadableStream),
+     stderr: readAll(child.stderr as NodeJS.ReadableStream),
+   };
+ };
+ 
++/**
++ * Write a preload that holds a bridge in the window where it refused to start.
++ *
++ * The bridge refuses to start by throwing, and the throw ends in
++ * `process.exit(1)`. The window in which a signal still reaches the bridge's
++ * own shutdown is a few microseconds wide, so a test needs the bridge to stay
++ * alive in it. The preload defers the first exit, which holds the bridge
++ * there until the test signals it.
++ */
++const writeDeferExitPreload = (t: TestContext): string => {
++  const file = path.join(tempDir(t), "defer-exit.cjs");
++  writeFileSync(
++    file,
++    [
++      "const realExit = process.exit.bind(process);",
++      "let deferred = false;",
++      "process.exit = (code) => {",
++      "  if (deferred) {",
++      "    realExit(code);",
++      "    return;",
++      "  }",
++      "  deferred = true;",
++      "  setTimeout(() => realExit(code), 3000);",
++      "};",
++      "",
++    ].join("\n"),
++  );
++  return file;
++};
++
+ test("a valid handshake is answered with the approved workspaces", async (t) => {
+   const root = workspaceRoot(t);
+   const bridge = await startBridge(t, [root]);
+   const client = connectClient(bridge.socketPath);
+ 
+   client.send({
+     id: "r1",
+     command: "handshake",
+     payload: { token: TOKEN, protocolVersion: 1, clientVersion: CLIENT_VERSION },
+   });
+@@ -595,20 +646,202 @@ test("a signal that arrives right after the bridge announces itself still cleans
+ 
+     assert.equal(
+       await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"),
+       0,
+       `round ${round}`,
+     );
+     assert.equal(existsSync(path.join(sessionDirectory, "session.json")), false, `round ${round}`);
+     assert.equal(existsSync(socketPath), false, `round ${round}`);
+   }
+ });
++
++test("the bridge starts again after a crash and refuses the old token", async (t) => {
++  const base = tempDir(t);
++  const sessionDirectory = path.join(base, "session");
++  const socketPath = path.join(sessionDirectory, "bridge.sock");
++  const workspace = path.join(base, "workspace");
++  mkdirSync(workspace);
++  const bridgeArguments = [
++    "--socket",
++    socketPath,
++    "--session-dir",
++    sessionDirectory,
++    "--workspace",
++    workspace,
++  ];
++
++  const first = startBridgeProcess(t, bridgeArguments);
++  const firstSession = await withTimeout(
++    first.stdout,
++    ANSWER_TIMEOUT_MS,
++    "the bridge never printed its session file",
++  );
++  const firstToken = readSessionFile(firstSession).token;
++
++  // A crash leaves the socket file behind: the process is killed, so nothing
++  // cleans up after it.
++  first.child.kill("SIGKILL");
++  await withTimeout(first.code, ANSWER_TIMEOUT_MS, "the bridge never died");
++  assert.equal(existsSync(socketPath), true);
++
++  // The new bridge takes the socket path over and starts again.
++  const second = startBridgeProcess(t, bridgeArguments);
++  const secondSession = await withTimeout(
++    second.stdout,
++    ANSWER_TIMEOUT_MS,
++    "the bridge never started again",
++  );
++  assert.notEqual(readSessionFile(secondSession).token, firstToken);
++
++  // The token of the crashed run is refused.
++  const client = connectClient(socketPath);
++  client.send({
++    id: "r1",
++    command: "handshake",
++    payload: { token: firstToken, protocolVersion: 1, clientVersion: CLIENT_VERSION },
++  });
++  const response = await client.next();
++
++  assert.equal(response.status, "error");
++  assert.equal(response.error?.code, "unauthorized");
++});
++
++test("a second bridge refuses to take over a live bridge's socket", async (t) => {
++  const base = tempDir(t);
++  const sessionDirectory = path.join(base, "session");
++  const socketPath = path.join(sessionDirectory, "bridge.sock");
++  const workspace = path.join(base, "workspace");
++  mkdirSync(workspace);
++  const bridgeArguments = [
++    "--socket",
++    socketPath,
++    "--session-dir",
++    sessionDirectory,
++    "--workspace",
++    workspace,
++  ];
++
++  const first = startBridgeProcess(t, bridgeArguments);
++  await withTimeout(first.stdout, ANSWER_TIMEOUT_MS, "the bridge never printed its session file");
++
++  // The second bridge finds a live socket and refuses to start.
++  const second = startBridgeProcess(t, bridgeArguments);
++  assert.equal(await withTimeout(second.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 1);
++  assert.match(await second.stderr, /already listening/);
++
++  // The first bridge is untouched and still serves a handshake.
++  const client = connectClient(socketPath);
++  client.send({
++    id: "r1",
++    command: "handshake",
++    payload: {
++      token: readSessionFile(path.join(sessionDirectory, "session.json")).token,
++      protocolVersion: 1,
++      clientVersion: CLIENT_VERSION,
++    },
++  });
++  const response = await client.next();
++
++  assert.equal(response.status, "ok");
++});
++
++test("a bridge that refused to start leaves the live bridge's socket alone", async (t) => {
++  const base = tempDir(t);
++  const sessionDirectory = path.join(base, "session");
++  const socketPath = path.join(sessionDirectory, "bridge.sock");
++  const workspace = path.join(base, "workspace");
++  mkdirSync(workspace);
++  const bridgeArguments = [
++    "--socket",
++    socketPath,
++    "--session-dir",
++    sessionDirectory,
++    "--workspace",
++    workspace,
++  ];
++
++  const live = startBridgeProcess(t, bridgeArguments);
++  await withTimeout(live.stdout, ANSWER_TIMEOUT_MS, "the bridge never printed its session file");
++
++  // The second bridge finds the live socket and refuses to start. It is held
++  // in that state, so the signal below reaches a bridge that never bound the
++  // socket: its shutdown must not take the live bridge's socket away.
++  const second = startBridgeProcess(t, bridgeArguments, ["--require", writeDeferExitPreload(t)]);
++  await withTimeout(
++    waitForStderr(second.child, "already listening"),
++    ANSWER_TIMEOUT_MS,
++    "the second bridge never refused to start",
++  );
++
++  second.child.kill("SIGTERM");
++  await withTimeout(second.code, ANSWER_TIMEOUT_MS, "the second bridge never exited");
++
++  // The live bridge keeps its socket and still answers its clients.
++  assert.equal(existsSync(socketPath), true);
++  const client = connectClient(socketPath);
++  client.send({
++    id: "r1",
++    command: "handshake",
++    payload: {
++      token: readSessionFile(path.join(sessionDirectory, "session.json")).token,
++      protocolVersion: 1,
++      clientVersion: CLIENT_VERSION,
++    },
++  });
++  const response = await client.next();
++
++  assert.equal(response.status, "ok");
++});
++
++test("a startup failure names the reason without naming a path", async (t) => {
++  const base = tempDir(t);
++  const missing = path.join(base, "not-a-workspace");
++
++  const bridge = startBridgeProcess(t, [
++    "--socket",
++    path.join(base, "session", "bridge.sock"),
++    "--session-dir",
++    path.join(base, "session"),
++    "--workspace",
++    missing,
++  ]);
++
++  assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 1);
++  const stderr = await bridge.stderr;
++  assert.match(stderr, /workspace root does not exist/);
++  assert.equal(stderr.includes(missing), false);
++  assert.equal(stderr.includes(base), false);
++});
++
++test("a startup failure never prints a filesystem path", async (t) => {
++  const base = tempDir(t);
++  const blocker = path.join(base, "blocker");
++  writeFileSync(blocker, "not a directory");
++  const workspace = path.join(base, "workspace");
++  mkdirSync(workspace);
++
++  // The session directory cannot be created: its parent is a file.
++  const bridge = startBridgeProcess(t, [
++    "--socket",
++    path.join(blocker, "session", "bridge.sock"),
++    "--session-dir",
++    path.join(blocker, "session"),
++    "--workspace",
++    workspace,
++  ]);
++
++  assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 1);
++  const stderr = await bridge.stderr;
++  assert.equal(stderr.includes(base), false);
++  assert.match(stderr, /bridge\.startup\.failed/);
++});
++
+ test("the bridge refuses a socket outside the session directory", async (t) => {
+   const base = tempDir(t);
+   const shared = path.join(base, "shared");
+   mkdirSync(shared);
+   chmodSync(shared, 0o755);
+ 
+   const bridge = startBridgeProcess(t, [
+     "--socket",
+     path.join(shared, "bridge.sock"),
+     "--session-dir",
+diff --git a/apps/local-agent-bridge/test/workspace.test.ts b/apps/local-agent-bridge/test/workspace.test.ts
+index 8e0b6b3..9b8afc5 100644
+--- a/apps/local-agent-bridge/test/workspace.test.ts
++++ b/apps/local-agent-bridge/test/workspace.test.ts
+@@ -1,16 +1,16 @@
+ import assert from "node:assert/strict";
+ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import path from "node:path";
+ import test, { type TestContext } from "node:test";
+-import { workspaceIdSchema } from "@codehaven/contracts";
++import { BRIDGE_MAX_WORKSPACE_ROOT_LENGTH, workspaceIdSchema } from "@codehaven/contracts";
+ import { tokensMatch } from "../src/auth.ts";
+ import { createWorkspaceRegistry } from "../src/workspace.ts";
+ 
+ const tempDir = (t: TestContext): string => {
+   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
+   t.after(() => rmSync(base, { recursive: true, force: true }));
+   return base;
+ };
+ 
+ const workspaceRoot = (t: TestContext): string => {
+@@ -27,20 +27,48 @@ test("a registry turns one existing directory into one approved workspace", (t)
+   assert.equal(registry.workspaces.length, 1);
+   assert.equal(registry.workspaces[0]?.root, path.resolve(root));
+   assert.equal(workspaceIdSchema.safeParse(registry.workspaces[0]?.workspaceId).success, true);
+ });
+ 
+ test("a registry needs at least one existing directory root", () => {
+   assert.throws(() => createWorkspaceRegistry([]));
+   assert.throws(() => createWorkspaceRegistry(["/definitely/not/here"]));
+ });
+ 
++test("a registry refuses more workspaces than one frame can carry", (t) => {
++  const base = tempDir(t);
++  const roots = Array.from({ length: 17 }, (_value, index) => {
++    const root = path.join(base, `workspace-${index}`);
++    mkdirSync(root);
++    return root;
++  });
++
++  assert.throws(() => createWorkspaceRegistry(roots));
++  assert.equal(createWorkspaceRegistry(roots.slice(0, 16)).workspaces.length, 16);
++});
++
++test("a registry refuses a root that is longer than one frame can carry", (t) => {
++  const base = tempDir(t);
++  const long = path.join(base, "r".repeat(BRIDGE_MAX_WORKSPACE_ROOT_LENGTH));
++
++  assert.throws(
++    () => createWorkspaceRegistry([long]),
++    (error: unknown) => {
++      assert.ok(error instanceof Error);
++      assert.match(error.message, new RegExp(String(BRIDGE_MAX_WORKSPACE_ROOT_LENGTH)));
++      // The rejected value is never echoed.
++      assert.equal(error.message.includes(long), false);
++      return true;
++    },
++  );
++});
++
+ test("a rejected root never echoes its path", (t) => {
+   const base = tempDir(t);
+   const file = path.join(base, "a-file");
+   writeFileSync(file, "not a directory");
+   const missing = path.join(base, "missing");
+ 
+   assert.throws(
+     () => createWorkspaceRegistry([file]),
+     (error: unknown) => {
+       assert.ok(error instanceof Error);
+@@ -65,20 +93,38 @@ test("resolveCwd accepts a path inside the root", (t) => {
+   const root = workspaceRoot(t);
+   const registry = createWorkspaceRegistry([root]);
+   const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
+ 
+   assert.equal(
+     registry.resolveCwd(workspaceId, path.join(root, "sub")),
+     path.join(path.resolve(root), "sub"),
+   );
+ });
+ 
++test("resolveCwd resolves a relative path against the root", (t) => {
++  const root = workspaceRoot(t);
++  const registry = createWorkspaceRegistry([root]);
++  const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
++
++  assert.equal(registry.resolveCwd(workspaceId, "sub"), path.join(path.resolve(root), "sub"));
++  assert.equal(registry.resolveCwd(workspaceId, "."), path.resolve(root));
++});
++
++test("resolveCwd refuses a relative path that leaves the root", (t) => {
++  const root = workspaceRoot(t);
++  const registry = createWorkspaceRegistry([root]);
++  const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
++
++  assert.equal(registry.resolveCwd(workspaceId, "../outside"), null);
++  assert.equal(registry.resolveCwd(workspaceId, "sub/../../outside"), null);
++});
++
+ test("resolveCwd rejects a path that leaves the root", (t) => {
+   const root = workspaceRoot(t);
+   const registry = createWorkspaceRegistry([root]);
+   const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
+ 
+   assert.equal(registry.resolveCwd(workspaceId, path.join(root, "..", "escape")), null);
+   assert.equal(registry.resolveCwd(workspaceId, "/etc"), null);
+ });
+ 
+ test("resolveCwd rejects an unknown workspace id", (t) => {
+diff --git a/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md b/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
+index c4a93dc..71e5f43 100644
+--- a/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
++++ b/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
+@@ -565,21 +565,21 @@ Expected: everything exits 0.
+ ```bash
+ git add tests/integration
+ git commit -m "test(contracts): round-trip a fixture through the bridge and the client"
+ ```
+ 
+ ---
+ 
+ ## Exit Criteria for This Plan
+ 
+ - [ ] A bridge process starts, writes a `0600` session file in a `0700` directory, and answers a valid handshake with the approved workspaces.
+-- [ ] A wrong token, a protocol-version mismatch, an unauthenticated command, and a malformed frame are each rejected with the documented error code; only the wrong token and the version mismatch close the connection.
++- [ ] A wrong token, a protocol-version mismatch, an unauthenticated command, and a malformed frame are each rejected with the documented error code. The wrong token, the version mismatch, and an unauthenticated command close the connection; a malformed frame does not (a malformed frame is a client bug, not a credential problem).
+ - [ ] `process.launch` uses an argument array with no shell, requires an approval record, and refuses a cwd outside the approved workspace.
+ - [ ] `git.status` runs inside an approved workspace with an argument array and returns the repository root, branch, and head.
+ - [ ] The token never appears in a log line, in a response payload, or in the bridge's stdout.
+ - [ ] A valid contract fixture round-trips through the contracts package, the live bridge, and the live client to the same canonical value.
+ - [ ] `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, and `pnpm build` all exit 0.
+ 
+ ## Follow-on Plans (not part of this plan)
+ 
+ 1. **CP1.3 — Extension shell.** Activation, workspace and trust detection, the collaboration activity-bar entry, the status bar, the sign-in placeholder, and the empty/offline states, all built on the client this plan delivers. Needs the VS Code extension toolchain (`@types/vscode`, a bundle step) and the roadmap's extension smoke tests.
+ 2. **CP1.5 — Fork integration seam.** Pins the editor build, installs the first-party extension artifact in CI, and records the fork patch inventory.
+@@ -590,10 +590,20 @@ git commit -m "test(contracts): round-trip a fixture through the bridge and the
+ ## Implementation Amendments (recorded after execution)
+ 
+ 1. **The `*At` logging allow-list suffix was replaced with exact timestamp keys.** The Task 1 text specified an `At` suffix, but any key ending in `At` (`pathAt`, `textAt`) would then pass through unredacted, and neither the allow list nor the value-level secret patterns catch a path or free text under such a key. The shipped rule adds the exact keys `detectedAt`, `createdAt`, and `updatedAt`; `startedAt`, `endedAt`, and `occurredAt` were already exact keys. Cost if wrong: a future timestamp key must be added by name.
+ 
+ ---
+ 
+ ## Implementation Amendments (recorded after execution)
+ 
+ 1. **The handshake payload's `protocolVersion` accepts any positive integer; the server enforces the supported version.** Task 1 specified `z.literal(BRIDGE_PROTOCOL_VERSION)`, which makes a version-2 handshake unparseable and forces the server to detect a mismatch with a loose pre-parse outside the contract path. The contract now validates the SHAPE of a version (`z.number().int().positive()`) and the server owns the POLICY: after the token check it compares the version against `BRIDGE_PROTOCOL_VERSION` and answers `unsupported` on a mismatch. The two changes land together — changing only the contract would make the bridge accept version-2 handshakes. Cost if wrong: one contract field and one server comparison.
+ 2. **The bridge owns its session directory.** `main.ts` no longer infers the session directory from the socket path's parent: `--socket /tmp/bridge.sock` would have made the bridge chmod `/tmp` to `0700`. The bridge takes `--session-dir <path>` (default: a per-user directory under the OS temp dir) and requires the socket to live inside it. Cost if wrong: one CLI flag.
++
++---
++
++## Implementation Amendments (recorded after execution, second pass)
++
++3. **Reconnect and cancellation are scoped explicitly.** The roadmap's CP1.4 line names "reconnect" and "cancellation" without defining them. This increment implements them as: **reconnect** — the client is a one-shot connection, so a supervisor (the desktop extension) re-establishes it by calling `connectBridge` again after the bridge restarts, which re-reads the session file and re-handshakes; the integration suite proves a fresh client connects to a restarted bridge and that the pre-restart token is refused. **Cancellation** — a launched process is cancelled with `process.stop`, and a request the bridge never answers is abandoned by the client's per-request timeout. A transparent, always-on reconnecting client is deferred to the extension plan, which owns the retry policy. Cost if wrong: the extension plan adds a persistent client.
++4. **The `Code` logging allow-list suffix was removed; `exitCode` is an exact key.** The suffix rule let `inviteCode`, `verificationCode`, and `oneTimeCode` pass through unredacted — the same class of hole the `*At` amendment was written to close, and the module's own policy names invite tokens as never-loggable. `errorCode` was already an exact key; `exitCode` is now too.
++5. **A legal payload must fit a legal frame.** `processLaunchPayloadSchema` allowed 256 arguments of 4096 characters (about 1 MB) while the wire frame cap is 64 KiB, so a valid request could be refused by the bridge as oversized. The caps are tightened (at most 32 arguments of at most 1024 characters; at most 16 workspaces with roots of at most 1024 characters) and the client measures the serialized frame before writing it, so an oversized request fails locally with a clear error instead of resetting the connection.
++6. **A relative `cwd` is resolved against the workspace root**, not the bridge's own working directory, so naming a valid subdirectory works instead of being refused as "outside the workspace".
++7. **A stale socket no longer blocks a restart.** Node unlinks a Unix socket on a clean close but not after a crash, so the bridge removes a leftover socket (and a stale session file) in its own private session directory before it listens.
+diff --git a/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md b/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
+new file mode 100644
+index 0000000..22e5795
+--- /dev/null
++++ b/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
+@@ -0,0 +1,584 @@
++# CP1.3 — Extension Shell Implementation Plan
++
++> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
++
++**Goal:** Ship the first-party VS Code extension shell: activation that starts nothing, a collaboration activity-bar view, a status bar that shows the real state, a sign-in placeholder, and the empty / offline / untrusted states — all driven by a pure state model that is testable without launching an editor.
++
++**Architecture:** The shell is split in two. Everything that decides anything is pure TypeScript with no `vscode` import: a state model (workspace kind, trust, bridge status → view items and a status bar presentation), a bridge manager (idle → connecting → connected → failed, with an explicit-user-action gate and an untrusted-workspace refusal), and an activation function that talks to a small `ShellHost` interface. The only file that imports `vscode` is a thin adapter that maps the shell's descriptors onto real workbench objects. That split is what makes the shell testable with `node --test` and no editor download.
++
++**Tech Stack:** VS Code extension API (`@types/vscode` 1.140.0, editor under test 1.143.0), TypeScript 6.0.3 (ESM source, CJS bundle), esbuild 0.28.2 (bundle, `vscode` external), Node 26.7.0, `node --test`, Biome 2.5.15, pnpm 12.14.0.
++
++**Spec:**
++- `references and planning/development-roadmap-and-checkpoints.md` — §6 CP1.3 (extension shell), §6 CP1 exit gate, §14.3 editor and frontend quality
++- `references and planning/frontend-design-guide.md` — §3 workbench layout, §6 state language, §8 native workbench first, §13 UI quality checklist
++- `references and planning/architecture-blueprint.md` — §"Security, privacy, and reliability requirements" (workspace trust, no silent local execution)
++- `AGENTS.md` (repo root) — toolchain, architecture constraints
++- `docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md` — the bridge client this shell consumes
++
++**Scope note:** The roadmap's CP1.3 also asks for "extension smoke tests for empty window, normal workspace, multi-root workspace, untrusted workspace, and offline startup". Those smoke tests need a real editor (download + `xvfb` + a window), which is exactly what CP1.5 owns ("CI that installs the first-party extension artifact into the selected fork build" and "a smoke-tested editor build"). This plan delivers the same five states as **unit-level** state-model and activation tests, with the editor-hosted smoke tests deferred to CP1.5 — recorded as an amendment below with its cost.
++
++## Global Constraints
++
++- Node `>= 26.7.0`; pnpm `12.14.0`; TypeScript `6.0.3`; esbuild `0.28.2`; `@types/vscode` `1.140.0`; zod `4.6.7`. Exact pins, no `^`/`~`.
++- Source is ESM with `module`/`moduleResolution` = `nodenext`; every relative import carries an explicit `.ts` extension.
++- `verbatimModuleSyntax` and `erasableSyntaxOnly` are on: no `enum`, no `namespace`, no parameter properties, no decorators.
++- Tests use the Node built-in runner (`node --test`). No test framework, assertion library, or TS loader dependency.
++- Biome is the only linter and formatter. The root `lint` script is `biome check --formatter-enabled=false .`.
++- **Only `src/extension.ts` and the VS Code adapter may import `vscode`.** Every other module in the extension package is testable without an editor.
++- **Activation must not start a process, run a Git command, connect to the bridge, or touch the network.** The bridge is connected only by an explicit user command, and never in an untrusted workspace.
++- Semantic UI states map to VS Code theme tokens and Codicons. No hard-coded colors, no inline hex.
++- The extension package is bundled with esbuild into a CommonJS `dist/extension.js` with `vscode` marked external.
++- One logical conventional commit per task. No grouped commits.
++- The VS Code fork in `vscode/` stays outside this workspace, outside Biome's scan, and outside every build.
++
++## Review Focus
++
++The five failure classes most likely to hurt a user even when the happy path works. Each line is pinned by a test in the task that owns the code.
++
++1. **The editor becomes unusable in a degraded state.** No folder open, a multi-root folder, an untrusted folder, and a bridge that is not running must each leave a coherent, readable shell — never a blank panel, a spinner, or an exception.
++2. **Local execution without an explicit user action.** Opening a workspace, granting trust, or activating the window must not start the bridge, spawn a process, run Git, or make a network request. A user who never asks for collaboration gets a static editor.
++3. **The untrusted-workspace boundary.** In an untrusted workspace the extension must refuse to connect the bridge, must say why, and must not be recoverable into a connected state without trust being granted.
++4. **A state the user cannot act on.** Every state shown in the view or the status bar must name the next action, and every action must be reachable. The status bar is never the only place an error appears.
++5. **A shipped bundle that does not match the source.** The packaged `dist/extension.js` must contain the shell's code, must keep `vscode` external (the editor provides it), and must not resolve the workspace packages at runtime.
++
++---
++
++## File Structure
++
++```
++apps/desktop-extension/
++  package.json                 # VS Code extension manifest + npm workspace manifest
++  tsconfig.json                # app types: node + vscode; emits to dist/tsc (esbuild owns dist/)
++  esbuild.config.mjs           # bundle config: entry src/extension.ts, out dist/extension.js, vscode external
++  src/extension.ts             # the ONLY file that imports vscode; builds the host and activates the shell
++  src/shell/host.ts            # the ShellHost interface the shell needs from the editor
++  src/shell/model.ts           # pure: ShellState, deriveShellState, view items, status bar presentation
++  src/shell/bridge-manager.ts  # pure: bridge state machine, explicit-action gate, untrusted refusal
++  src/shell/activate.ts        # pure: command registration, state wiring, controller
++  src/shell/commands.ts        # command ids
++  src/shell/vscode-host.ts     # the vscode adapter: descriptors -> TreeItem / StatusBarItem / ThemeIcon
++  test/model.test.ts
++  test/bridge-manager.test.ts
++  test/activate.test.ts
++  test/manifest.test.ts        # the manifest's contributed ids match the shell's registered ids
++  test/bundle.test.ts          # esbuild produces a CJS bundle with vscode external and no workspace imports
++```
++
++`packages/contracts` gains two small additions used by both the bridge and the extension: the session file name and the session directory name, so neither side hard-codes the other's convention.
++
++---
++
++### Task 1: Extension manifest, build pipeline, and bundle
++
++**Files:**
++- Modify: `apps/desktop-extension/package.json`
++- Modify: `apps/desktop-extension/tsconfig.json`
++- Create: `apps/desktop-extension/esbuild.config.mjs`
++- Create: `apps/desktop-extension/test/bundle.test.ts`
++- Modify: `packages/contracts/src/bridge.ts` (+ its test), `packages/contracts/src/index.ts`
++
++**Interfaces:**
++- Consumes: the existing `apps/desktop-extension/src/bridge-client/` client.
++- Produces:
++  - `BRIDGE_SESSION_FILE_NAME = "session.json"` and `bridgeSessionDirectoryName(username: string): string` (returns `codehaven-bridge-<username>`) in `packages/contracts/src/bridge.ts`, re-exported from the barrel.
++  - The extension manifest: `main` → `./dist/extension.js`, `engines.vscode` → `^1.140.0`, `contributes` (activity bar container, a tree view, four commands, one configuration property), and the scripts `build` (esbuild) and `watch` (esbuild --watch).
++  - `apps/desktop-extension/esbuild.config.mjs` exporting the esbuild options object.
++  - `dist/extension.js` — a CommonJS bundle with `vscode` external.
++
++- [ ] **Step 1: Write the failing bundle test**
++
++`apps/desktop-extension/test/bundle.test.ts`:
++
++- Import `build` from `esbuild` and run the bundle programmatically into a temp outfile using the exported options from `esbuild.config.mjs` (override `outfile` and `write: false`).
++- Assert the output is non-empty and contains `require("vscode")` — the editor provides that module, so it must stay external.
++- Assert the output does NOT contain the string `@codehaven/contracts` — the workspace package must be BUNDLED, not resolved at runtime.
++- Assert the output does not contain the string `node_modules` — no dependency is left to be resolved at runtime.
++
++- [ ] **Step 2: Run the test to verify it fails**
++
++Run: `node --test apps/desktop-extension/test/bundle.test.ts`
++
++Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../esbuild.config.mjs`.
++
++- [ ] **Step 3: Add the shared session-file convention to the contracts**
++
++In `packages/contracts/src/bridge.ts`:
++
++```ts
++export const BRIDGE_SESSION_FILE_NAME = "session.json";
++export function bridgeSessionDirectoryName(username: string): string {
++  return `codehaven-bridge-${username}`;
++}
++```
++
++Re-export both from `packages/contracts/src/index.ts` and update the barrel's expected export list in `packages/contracts/test/index.test.ts`. Add a test in `packages/contracts/test/bridge.test.ts`: `bridgeSessionDirectoryName("ada")` is `"codehaven-bridge-ada"`, and `BRIDGE_SESSION_FILE_NAME` is `"session.json"`.
++
++- [ ] **Step 4: Write the extension manifest**
++
++Rewrite `apps/desktop-extension/package.json` as BOTH the VS Code extension manifest and the workspace package manifest:
++
++```json
++{
++  "name": "@codehaven/desktop-extension",
++  "displayName": "Codehaven",
++  "description": "Collaborate with local coding agents in shared, Git-backed sessions.",
++  "version": "0.1.0",
++  "publisher": "codehaven",
++  "license": "UNLICENSED",
++  "private": true,
++  "type": "module",
++  "engines": { "vscode": "^1.140.0" },
++  "categories": ["Other"],
++  "main": "./dist/extension.js",
++  "activationEvents": [],
++  "exports": {
++    ".": "./src/bridge-client/client.ts",
++    "./errors": "./src/bridge-client/errors.ts"
++  },
++  "contributes": {
++    "viewsContainers": {
++      "activitybar": [
++        {
++          "id": "codehaven",
++          "title": "Codehaven",
++          "icon": "organization"
++        }
++      ]
++    },
++    "views": {
++      "codehaven": [{ "id": "codehaven.collaboration", "name": "Collaboration" }]
++    },
++    "commands": [
++      { "command": "codehaven.connectBridge", "title": "Connect Local Bridge", "icon": "$(vm-connect)" },
++      { "command": "codehaven.disconnectBridge", "title": "Disconnect Local Bridge", "icon": "$(vm-outline)" },
++      { "command": "codehaven.signIn", "title": "Sign In", "icon": "$(sign-in)" },
++      { "command": "codehaven.openMissionControl", "title": "Open Mission Control", "icon": "$(dashboard)" }
++    ],
++    "configuration": {
++      "title": "Codehaven",
++      "properties": {
++        "codehaven.bridge.sessionFilePath": {
++          "type": "string",
++          "default": "",
++          "description": "Path to the local bridge session file. Empty uses the default per-user session directory."
++        }
++      }
++    },
++    "menus": {
++      "view/title": [
++        {
++          "command": "codehaven.connectBridge",
++          "when": "view == codehaven.collaboration",
++          "group": "navigation@1"
++        }
++      ]
++    }
++  },
++  "scripts": {
++    "build": "node esbuild.config.mjs",
++    "watch": "node esbuild.config.mjs --watch",
++    "typecheck": "tsc --build"
++  },
++  "dependencies": { "@codehaven/contracts": "workspace:*" },
++  "devDependencies": {
++    "@types/node": "26.6.5",
++    "@types/vscode": "1.140.0",
++    "esbuild": "0.28.2",
++    "typescript": "6.0.3"
++  }
++}
++```
++
++Keep the `exports` map exactly as it is — the integration suite imports the client through it.
++
++- [ ] **Step 5: Write the build pipeline**
++
++`apps/desktop-extension/tsconfig.json`:
++
++```json
++{
++  "extends": "../../tsconfig.base.json",
++  "compilerOptions": {
++    "rootDir": "src",
++    "outDir": "dist/tsc",
++    "tsBuildInfoFile": "dist/tsc/.tsbuildinfo",
++    "types": ["node", "vscode"]
++  },
++  "include": ["src/**/*.ts"]
++}
++```
++
++`"types": ["node", "vscode"]` is REQUIRED: TypeScript 6 no longer auto-includes `@types` packages, so without it the `vscode` module has no types.
++
++`apps/desktop-extension/esbuild.config.mjs`:
++
++```js
++import { build, context } from "esbuild";
++import { pathToFileURL } from "node:url";
++
++export const options = {
++  entryPoints: ["src/extension.ts"],
++  outfile: "dist/extension.js",
++  bundle: true,
++  platform: "node",
++  target: "node20",
++  format: "cjs",
++  external: ["vscode"],
++  sourcemap: true,
++  minify: process.env.NODE_ENV === "production",
++  logLevel: "info",
++};
++
++const isEntryPoint = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
++
++if (isEntryPoint) {
++  if (process.argv.includes("--watch")) {
++    const ctx = await context(options);
++    await ctx.watch();
++  } else {
++    await build(options);
++  }
++}
++```
++
++The module MUST NOT build when it is merely imported — the test imports it to read `options`. Use the entry-point guard above (`pathToFileURL` comes from `node:url`).
++
++- [ ] **Step 6: Run the checks**
++
++Run: `node --test apps/desktop-extension/test/bundle.test.ts && pnpm --filter @codehaven/desktop-extension build && pnpm typecheck && pnpm test && pnpm lint && pnpm format:check`
++
++Expected: everything exits 0; `apps/desktop-extension/dist/extension.js` exists.
++
++- [ ] **Step 7: Commit**
++
++```bash
++git add apps/desktop-extension packages/contracts pnpm-lock.yaml
++git commit -m "feat(extension): add the extension manifest and bundle pipeline"
++```
++
++---
++
++### Task 2: The shell state model (pure)
++
++**Files:**
++- Create: `apps/desktop-extension/src/shell/model.ts`
++- Create: `apps/desktop-extension/test/model.test.ts`
++
++**Interfaces:**
++- Consumes: nothing (pure module).
++- Produces:
++  - `type BridgeStatus = "idle" | "connecting" | "connected" | "failed" | "refused";`
++  - `type WorkspaceKind = "empty" | "single" | "multi";`
++  - `interface ShellState { workspace: WorkspaceKind; workspaceLabel: string; workspaceDetail: string; isTrusted: boolean; bridge: BridgeStatus; bridgeDetail: string; }`
++  - `interface ShellViewItem { id: string; label: string; description: string; tooltip: string; iconId: string; commandId?: string; warning: boolean; }`
++  - `interface StatusBarPresentation { text: string; tooltip: string; iconId: string; themeColorId: string | null; }`
++  - `deriveShellState(input: { workspaceFolders: readonly string[]; isTrusted: boolean; bridge: BridgeStatus; bridgeDetail?: string }): ShellState`
++  - `shellViewItems(state: ShellState): ShellViewItem[]`
++  - `statusBarPresentation(state: ShellState): StatusBarPresentation`
++
++- [ ] **Step 1: Write the failing test**
++
++`apps/desktop-extension/test/model.test.ts` — table-driven over the states:
++
++- No folder, trusted, bridge idle → `workspace` is `"empty"`, `workspaceLabel` is `"No folder open"`.
++- One folder → `workspace` is `"single"`, `workspaceLabel` is the folder's name.
++- Two folders → `workspace` is `"multi"`, `workspaceLabel` names both.
++- `shellViewItems` for the empty state contains an item whose label is `"No folder open"` and one whose label mentions the trust state.
++- `shellViewItems` for an untrusted state contains an item with `warning: true` and the label mentions "trust".
++- `shellViewItems` for a connected bridge contains an item whose label mentions "bridge" and says "Connected".
++- `shellViewItems` for a failed bridge contains an item with `warning: true` and the detail text.
++- `shellViewItems` for a refused bridge contains an item with `warning: true` whose label mentions trust.
++- `statusBarPresentation` for the connected state has `text` containing `"Codehaven"`, a `themeColorId` of `null`, and an `iconId`.
++- `statusBarPresentation` for the untrusted state has a `themeColorId` of `"statusBarItem.warningForeground"`.
++- `statusBarPresentation` for the failed state also has a warning theme color.
++- `statusBarPresentation` for the idle state has `themeColorId` of `null`.
++- Every view item's `iconId` is a non-empty string, and every `commandId` (when present) is one of the four command ids.
++
++- [ ] **Step 2: Run the test to verify it fails**
++
++Run: `node --test apps/desktop-extension/test/model.test.ts`
++
++Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/shell/model.ts`.
++
++- [ ] **Step 3: Implement `apps/desktop-extension/src/shell/model.ts`**
++
++Pure module, no `vscode` import. Required content:
++
++- `deriveShellState` maps `workspaceFolders.length` to `empty` / `single` / `multi`; `workspaceLabel` is `"No folder open"` for empty, the single folder's base name for one, and `"<name> +N more"` for many; `workspaceDetail` is the folder path(s) joined with `, `.
++- `shellViewItems(state)` returns, in order:
++  1. the workspace item — label `state.workspaceLabel`, description `state.workspaceDetail`, icon `folder` (or `folder-opened` for a single folder), `warning: false`;
++  2. the trust item — label `"Workspace trust: Trusted"` (icon `unlock`) or `"Workspace trust: Untrusted — local actions are paused"` (icon `lock`, `warning: true` when untrusted), and its `commandId` is undefined;
++  3. the bridge item — label `"Local bridge: Connected"` (icon `vm-connect`), `"Local bridge: Connecting…"` (icon `vm-connect`), `"Local bridge: Not running"` (icon `vm-outline`), `"Local bridge: Unavailable"` (icon `error`, `warning: true`, description = `state.bridgeDetail`), or `"Local bridge: Blocked — workspace is not trusted"` (icon `lock`, `warning: true`);
++  4. the sign-in item — label `"Sign in"`, icon `sign-in`, `commandId: "codehaven.signIn"`, description `"Not signed in"`;
++  5. the mission-control item — label `"Open Mission Control"`, icon `dashboard`, `commandId: "codehaven.openMissionControl"`, description `"Session overview, lanes, and plan appear here"`.
++- `statusBarPresentation(state)` returns:
++  - connected → `text: "$(vm-connect) Codehaven"`, `tooltip: "Codehaven: local bridge connected"`, `iconId: "vm-connect"`, `themeColorId: null`;
++  - connecting → `text: "$(vm-connect) Codehaven …"`, tooltip `"Codehaven: connecting to the local bridge"`, `themeColorId: null`;
++  - idle → `text: "$(vm-outline) Codehaven"`, tooltip `"Codehaven: local bridge not running"`, `themeColorId: null`;
++  - failed → `text: "$(error) Codehaven"`, tooltip `"Codehaven: the local bridge is unavailable"`, `themeColorId: "statusBarItem.warningForeground"`;
++  - refused → `text: "$(lock) Codehaven"`, tooltip `"Codehaven: the local bridge is blocked until this workspace is trusted"`, `themeColorId: "statusBarItem.warningForeground"`.
++  - The untrusted workspace ALSO forces the warning color even when the bridge is idle: when `state.isTrusted` is false, the theme color is `"statusBarItem.warningForeground"` and the tooltip says the workspace is untrusted.
++
++- [ ] **Step 4: Run the test to verify it passes**
++
++Run: `node --test apps/desktop-extension/test/model.test.ts`
++
++Expected: PASS.
++
++- [ ] **Step 5: Run the package checks**
++
++Run: `pnpm typecheck && pnpm test && pnpm lint && pnpm format:check`
++
++- [ ] **Step 6: Commit**
++
++```bash
++git add apps/desktop-extension/src/shell/model.ts apps/desktop-extension/test/model.test.ts
++git commit -m "feat(extension): add the pure shell state model"
++```
++
++---
++
++### Task 3: The bridge manager (pure)
++
++**Files:**
++- Create: `apps/desktop-extension/src/shell/bridge-manager.ts`
++- Create: `apps/desktop-extension/test/bridge-manager.test.ts`
++
++**Interfaces:**
++- Consumes: `bridgeSessionDirectoryName`, `BRIDGE_SESSION_FILE_NAME` from `@codehaven/contracts`.
++- Produces:
++  - `type BridgeState = { status: "idle" | "connecting" | "connected" | "failed" | "refused"; detail: string };`
++  - `createBridgeManager(options: { sessionFilePath: string; isTrusted: () => boolean; connect: (sessionFilePath: string) => Promise<void>; onChange: (state: BridgeState) => void }): { readonly state: BridgeState; connectNow(): Promise<void>; disconnect(): void; }`
++
++- [ ] **Step 1: Write the failing test**
++
++`apps/desktop-extension/test/bridge-manager.test.ts`:
++
++- The initial state is `{ status: "idle", detail: "..." }` and `onChange` has NOT been called.
++- `connectNow()` in a TRUSTED workspace calls the injected `connect` exactly once with the configured session file path, and the state moves `idle → connecting → connected`.
++- `connectNow()` when the injected `connect` REJECTS leaves the state `failed` with a detail that does not contain the error's secret-shaped text (the detail must be a fixed message or the error's class only — never a token or a path).
++- `connectNow()` in an UNTRUSTED workspace does NOT call `connect`, and the state becomes `refused` with a detail naming the reason.
++- After a refusal, `connectNow()` in a trusted workspace works normally (the refusal is not sticky).
++- `disconnect()` moves the state back to `idle` and calls `onChange`.
++- Every state change calls `onChange` exactly once with the new state.
++
++- [ ] **Step 2: Run the test to verify it fails**
++
++Run: `node --test apps/desktop-extension/test/bridge-manager.test.ts`
++
++Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/shell/bridge-manager.ts`.
++
++- [ ] **Step 3: Implement `apps/desktop-extension/src/shell/bridge-manager.ts`**
++
++Pure module, no `vscode` import:
++
++- `connectNow()`:
++  1. if `isTrusted()` is false → set `{ status: "refused", detail: "This workspace is not trusted, so the local bridge stays disconnected." }`, notify, and return WITHOUT calling `connect`;
++  2. otherwise set `{ status: "connecting", detail: "Connecting to the local bridge." }`, notify;
++  3. `await connect(sessionFilePath)`; on success set `{ status: "connected", detail: "The local bridge is connected." }`; on failure set `{ status: "failed", detail: "The local bridge could not be reached. Run the local bridge, then try again." }` — a FIXED message; never interpolate the error, its message, or a path.
++- `disconnect()` sets `{ status: "idle", detail: "The local bridge is not running." }` and notifies.
++- Every transition notifies `onChange` exactly once.
++
++- [ ] **Step 4: Run the test to verify it passes**
++
++Run: `node --test apps/desktop-extension/test/bridge-manager.test.ts`
++
++Expected: PASS.
++
++- [ ] **Step 5: Run the package checks**
++
++Run: `pnpm typecheck && pnpm test && pnpm lint && pnpm format:check`
++
++- [ ] **Step 6: Commit**
++
++```bash
++git add apps/desktop-extension/src/shell/bridge-manager.ts apps/desktop-extension/test/bridge-manager.test.ts
++git commit -m "feat(extension): add the local bridge state manager"
++```
++
++---
++
++### Task 4: Activation, commands, and the host interface
++
++**Files:**
++- Create: `apps/desktop-extension/src/shell/host.ts`, `src/shell/commands.ts`, `src/shell/activate.ts`
++- Create: `apps/desktop-extension/test/activate.test.ts`
++
++**Interfaces:**
++- Consumes: `deriveShellState`, `shellViewItems`, `statusBarPresentation` from `./model.ts`; `createBridgeManager` from `./bridge-manager.ts`.
++- Produces:
++  - `src/shell/commands.ts` exporting `COMMAND_IDS = { connectBridge: "codehaven.connectBridge", disconnectBridge: "codehaven.disconnectBridge", signIn: "codehaven.signIn", openMissionControl: "codehaven.openMissionControl" }`.
++  - `src/shell/host.ts` exporting the `ShellHost` interface:
++    - `workspaceFolders(): readonly string[]` — the names of the open folders;
++    - `isWorkspaceTrusted(): boolean`;
++    - `onWorkspaceTrustGranted(listener: () => void): void`;
++    - `registerCommand(id: string, handler: () => void | Promise<void>): void`;
++    - `setStatusBar(presentation: StatusBarPresentation): void`;
++    - `setViewItems(items: readonly ShellViewItem[]): void`;
++    - `showInformation(message: string): void`;
++    - `showWarning(message: string): void`;
++  - `src/shell/activate.ts` exporting `activateShell(host: ShellHost, options: { sessionFilePath: string; connect: (sessionFilePath: string) => Promise<void> }): { dispose(): void }` and the command handlers it registers.
++
++- [ ] **Step 1: Write the failing test**
++
++`apps/desktop-extension/test/activate.test.ts` — with a fake host that records every call:
++
++- Activation registers exactly the four command ids.
++- Activation sets the status bar and the view items once, and does NOT call the injected `connect` — activation starts nothing.
++- Activation does not call `registerCommand` for anything outside the four ids.
++- Running the `codehaven.connectBridge` command in an UNTRUSTED workspace shows a warning, does NOT call `connect`, and the view items then show the refused state.
++- Running `codehaven.connectBridge` in a TRUSTED workspace calls `connect` exactly once and the view items then show the connected state.
++- Running `codehaven.disconnectBridge` returns the state to idle.
++- Running `codehaven.signIn` shows an INFORMATION message that says sign-in is not available yet, and calls nothing else.
++- Running `codehaven.openMissionControl` shows an INFORMATION message that the session overview is not available yet.
++- The trust listener: granting trust re-derives the state and updates the view items.
++
++- [ ] **Step 2: Run the test to verify it fails**
++
++Run: `node --test apps/desktop-extension/test/activate.test.ts`
++
++Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/shell/activate.ts`.
++
++- [ ] **Step 3: Implement the three modules**
++
++- `src/shell/commands.ts`: the four ids, exactly as specified.
++- `src/shell/host.ts`: the `ShellHost` interface exactly as specified, plus the `StatusBarPresentation` and `ShellViewItem` type re-exports it needs.
++- `src/shell/activate.ts`:
++  - `activateShell(host, options)` creates the bridge manager with `isTrusted: () => host.isWorkspaceTrusted()`, `connect: options.connect`, and an `onChange` that re-derives and repaints.
++  - It derives the initial state from `host.workspaceFolders()`, `host.isWorkspaceTrusted()`, and the manager's initial state, then paints the status bar and the view items. The manager's `BridgeState` (`{ status, detail }`) maps onto the model's input (`bridge: manager.state.status`, `bridgeDetail: manager.state.detail`).
++  - It registers the four commands:
++    - `connectBridge` → `await manager.connectNow()`;
++    - `disconnectBridge` → `manager.disconnect()`;
++    - `signIn` → `host.showInformation("Sign-in is not available in this build yet. It arrives with the identity checkpoint.")`;
++    - `openMissionControl` → `host.showInformation("Mission Control is not available in this build yet. It arrives with the session checkpoint.")`.
++  - It subscribes to `host.onWorkspaceTrustGranted(...)` and repaints on trust change.
++  - `dispose()` removes the trust subscription.
++
++- [ ] **Step 4: Run the test to verify it passes**
++
++Run: `node --test apps/desktop-extension/test/activate.test.ts`
++
++Expected: PASS.
++
++- [ ] **Step 5: Run the package checks**
++
++Run: `pnpm typecheck && pnpm test && pnpm lint && pnpm format:check`
++
++- [ ] **Step 6: Commit**
++
++```bash
++git add apps/desktop-extension/src/shell apps/desktop-extension/test/activate.test.ts
++git commit -m "feat(extension): add the shell activation and commands"
++```
++
++---
++
++### Task 5: The VS Code adapter and the shipped extension entry point
++
++**Files:**
++- Create: `apps/desktop-extension/src/shell/vscode-host.ts`, `apps/desktop-extension/src/extension.ts`
++- Create: `apps/desktop-extension/test/manifest.test.ts`
++
++**Interfaces:**
++- Consumes: `ShellHost`, `activateShell`, `COMMAND_IDS`, the model, and the bridge client (`connectBridge` from `./bridge-client/client.ts`).
++- Produces: `dist/extension.js` — the packaged extension.
++
++- [ ] **Step 1: Write the failing test**
++
++`apps/desktop-extension/test/manifest.test.ts`:
++
++- Read `apps/desktop-extension/package.json` and assert:
++  - `main` is `"./dist/extension.js"`;
++  - `engines.vscode` is present;
++  - the four contributed command ids are exactly `COMMAND_IDS`' values (imported from `../src/shell/commands.ts`);
++  - the contributed view id is `codehaven.collaboration` and the view container id is `codehaven`;
++  - the configuration property `codehaven.bridge.sessionFilePath` exists with type `string`;
++  - every `$(codicon)` used in the manifest is a plain identifier with no path separators (a codicon reference must be `$(name)`, not `$(path/to/name)`).
++
++- [ ] **Step 2: Run the test to verify it fails**
++
++Run: `node --test apps/desktop-extension/test/manifest.test.ts`
++
++Expected: FAIL — the manifest or the command ids do not match yet.
++
++- [ ] **Step 3: Implement the adapter and the entry point**
++
++- `src/shell/vscode-host.ts`: builds a `ShellHost` from the real `vscode` API:
++  - `workspaceFolders()` → `vscode.workspace.workspaceFolders?.map((folder) => folder.name) ?? []`;
++  - `isWorkspaceTrusted()` → `vscode.workspace.isTrusted`;
++  - `onWorkspaceTrustGranted(listener)` → `vscode.workspace.onDidGrantWorkspaceTrust(listener)`;
++  - `registerCommand(id, handler)` → `vscode.commands.registerCommand(id, handler)`;
++  - `setStatusBar(presentation)` → keeps one `vscode.StatusBarItem` (`vscode.StatusBarAlignment.Left`, priority 100), sets `text` to the presentation's text, `tooltip`, `command` to `codehaven.openMissionControl`, and `backgroundColor` to `new vscode.ThemeColor(presentation.themeColorId)` when a theme color is given, otherwise `undefined`; then `item.show()`;
++  - `setViewItems(items)` → pushes the items into a `vscode.TreeDataProvider` and fires `onDidChangeTreeData`;
++  - `showInformation` / `showWarning` → `vscode.window.showInformationMessage` / `showWarningMessage`.
++  - The tree provider maps a `ShellViewItem` to a `vscode.TreeItem` with `label`, `description`, `tooltip`, `iconPath: new vscode.ThemeIcon(item.iconId)`, and `command: item.commandId ? { command: item.commandId } : undefined`.
++  - The view is created with `vscode.window.createTreeView("codehaven.collaboration", { treeDataProvider })` — a NATIVE tree view, no webview.
++- `src/extension.ts`:
++  ```ts
++  import * as vscode from "vscode";
++  import { activateShell } from "./shell/activate.ts";
++  import { createVsCodeHost } from "./shell/vscode-host.ts";
++  import { bridgeSessionDirectoryName, BRIDGE_SESSION_FILE_NAME } from "@codehaven/contracts";
++  import { connectBridge } from "./bridge-client/client.ts";
++  import * as os from "node:os";
++  import * as path from "node:path";
++
++  export function activate(context: vscode.ExtensionContext): void {
++    const configured = vscode.workspace.getConfiguration("codehaven").get<string>("bridge.sessionFilePath", "");
++    const sessionFilePath = configured || defaultSessionFilePath();
++    const controller = activateShell(createVsCodeHost(), {
++      sessionFilePath,
++      connect: async (path) => { await connectBridge({ sessionFilePath: path }); },
++    });
++    context.subscriptions.push({ dispose: () => controller.dispose() });
++  }
++  ```
++  with `defaultSessionFilePath()` computing `path.join(os.tmpdir(), bridgeSessionDirectoryName(username), BRIDGE_SESSION_FILE_NAME)`, where `username` comes from `os.userInfo().username` inside a try/catch that falls back to `"user"`.
++  **The activation must NOT connect, spawn, or fetch.** `connectBridge` is only called from the `codehaven.connectBridge` command.
++
++- [ ] **Step 4: Run the test to verify it passes**
++
++Run: `node --test apps/desktop-extension/test/manifest.test.ts`
++
++Expected: PASS.
++
++- [ ] **Step 5: Bundle and verify**
++
++Run: `pnpm --filter @codehaven/desktop-extension build && node --test apps/desktop-extension/test/bundle.test.ts`
++
++Expected: the bundle is written and the test passes. Confirm `apps/desktop-extension/dist/extension.js` contains `require("vscode")` and does not contain `@codehaven/contracts`.
++
++- [ ] **Step 6: Run the full check set**
++
++Run: `pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm test:integration && pnpm test:e2e && pnpm build`
++
++Expected: everything exits 0.
++
++- [ ] **Step 7: Commit**
++
++```bash
++git add apps/desktop-extension
++git commit -m "feat(extension): add the VS Code adapter and extension entry point"
++```
++
++---
++
++## Exit Criteria for This Plan
++
++- [ ] Activation registers four commands, paints a status bar and a tree view, and starts nothing: no process, no Git command, no bridge connection, no network request.
++- [ ] The five states (no folder, single folder, multi-root, untrusted, bridge offline) each produce a coherent view and a coherent status bar, and each names a next action.
++- [ ] The bridge connects only through the explicit `codehaven.connectBridge` command, and never in an untrusted workspace.
++- [ ] A failed bridge connection shows a fixed message that carries no path, token, or provider output.
++- [ ] The packaged bundle exists, keeps `vscode` external, and resolves no workspace package at runtime.
++- [ ] The manifest's contributed ids match the shell's registered ids (pinned by a test).
++- [ ] `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, and `pnpm build` all exit 0.
++
++## Follow-on Plans (not part of this plan)
++
++1. **CP1.5 — Fork integration seam.** The editor-hosted smoke tests for the five shell states (empty window, normal workspace, multi-root, untrusted, offline) — a real editor, a real window, `xvfb` in CI — plus the CI artifact install of this extension into the fork build, the fork patch inventory, and the pinned editor version. The states are already unit-tested here; what remains is the editor-hosted proof.
++2. **CP2 — Identity, workspaces, invites, and roles.** Replaces the sign-in placeholder with a real sign-in, and gives the workspace the identity the shell shows.
++3. **CP3 — Sessions, plan, lanes, activity, and realtime.** Replaces the "Mission Control is not available yet" message with the real session overview.
++
++## Implementation Amendments (recorded after execution)
++
++_(filled in as the plan is executed)_
+diff --git a/packages/contracts/src/bridge.ts b/packages/contracts/src/bridge.ts
+index 07a91ac..41e0840 100644
+--- a/packages/contracts/src/bridge.ts
++++ b/packages/contracts/src/bridge.ts
+@@ -2,62 +2,78 @@ import { z } from "zod";
+ import { errorEnvelopeSchema } from "./errors.ts";
+ import { workspaceIdSchema } from "./ids.ts";
+ import { isoTimestampSchema } from "./schemas.ts";
+ 
+ /** The protocol version the bridge and the desktop extension agree on. */
+ export const BRIDGE_PROTOCOL_VERSION = 1;
+ 
+ /** The maximum length of one frame line on the wire. */
+ export const BRIDGE_MAX_MESSAGE_BYTES = 65_536;
+ 
++/** The most workspaces one frame can carry. */
++export const BRIDGE_MAX_WORKSPACES = 16;
++
++/** The longest workspace root one frame can carry. */
++export const BRIDGE_MAX_WORKSPACE_ROOT_LENGTH = 1024;
++
++/**
++ * The caps of the shapes below keep a legal payload inside a legal frame.
++ *
++ * A request or a result that fits the schema must also fit the frame the
++ * bridge and the client exchange, or a legal payload would be refused as an
++ * oversized frame. The workspace root, the argument list, and the workspace
++ * count are therefore capped so that the largest legal payload stays well
++ * below `BRIDGE_MAX_MESSAGE_BYTES`.
++ */
++
+ export const bridgeCommandSchema = z.enum([
+   "handshake",
+   "workspace.list",
+   "process.launch",
+   "process.stop",
+   "git.status",
+ ]);
+ 
+ export const bridgeWorkspaceSchema = z.strictObject({
+   workspaceId: workspaceIdSchema,
+-  root: z.string().min(1).max(4096),
++  root: z.string().min(1).max(BRIDGE_MAX_WORKSPACE_ROOT_LENGTH),
+ });
+ 
+ /** A launch is approved by a person, never by the bridge itself. */
+ export const bridgeApprovalSchema = z.strictObject({
+   approvedAt: isoTimestampSchema,
+   approvedBy: z.literal("user"),
+ });
+ 
+ export const handshakePayloadSchema = z.strictObject({
+   token: z.string().min(16).max(256),
+   // The shape carries any positive protocol version. Which version a bridge
+   // supports is the server's policy, so the version is compared there and not
+   // pinned by the shape.
+   protocolVersion: z.number().int().positive(),
+   clientVersion: z.string().min(1).max(64),
+ });
+ 
+ export const handshakeResultSchema = z.strictObject({
+   protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
+   bridgeVersion: z.string().min(1).max(64),
+-  workspaces: z.array(bridgeWorkspaceSchema).max(64),
++  workspaces: z.array(bridgeWorkspaceSchema).max(BRIDGE_MAX_WORKSPACES),
+ });
+ 
+ export const workspaceListResultSchema = z.strictObject({
+-  workspaces: z.array(bridgeWorkspaceSchema).max(64),
++  workspaces: z.array(bridgeWorkspaceSchema).max(BRIDGE_MAX_WORKSPACES),
+ });
+ 
+ export const processLaunchPayloadSchema = z.strictObject({
+   workspaceId: workspaceIdSchema,
+   executable: z.string().min(1).max(4096),
+-  args: z.array(z.string().max(4096)).max(256),
++  args: z.array(z.string().max(1024)).max(32),
+   cwd: z.string().min(1).max(4096),
+   approval: bridgeApprovalSchema,
+ });
+ 
+ export const processLaunchResultSchema = z.strictObject({
+   processId: z.string().min(1).max(64),
+   pid: z.number().int().positive(),
+   startedAt: isoTimestampSchema,
+ });
+ 
+@@ -130,20 +146,28 @@ export const bridgeResponseSchema = z
+ 
+ export const bridgeSessionFileSchema = z.strictObject({
+   socketPath: z.string().min(1).max(4096),
+   token: z.string().min(16).max(256),
+   protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
+   bridgeVersion: z.string().min(1).max(64),
+   pid: z.number().int().positive(),
+   workspaces: z.array(bridgeWorkspaceSchema).min(1).max(64),
+ });
+ 
++/** The name of the session file the bridge writes and the extension reads. */
++export const BRIDGE_SESSION_FILE_NAME = "session.json";
++
++/** The per-user directory the session file lives in. */
++export function bridgeSessionDirectoryName(username: string): string {
++  return `codehaven-bridge-${username}`;
++}
++
+ export type BridgeCommand = z.infer<typeof bridgeCommandSchema>;
+ export type BridgeWorkspace = z.infer<typeof bridgeWorkspaceSchema>;
+ export type BridgeApproval = z.infer<typeof bridgeApprovalSchema>;
+ export type HandshakePayload = z.infer<typeof handshakePayloadSchema>;
+ export type HandshakeResult = z.infer<typeof handshakeResultSchema>;
+ export type WorkspaceListResult = z.infer<typeof workspaceListResultSchema>;
+ export type ProcessLaunchPayload = z.infer<typeof processLaunchPayloadSchema>;
+ export type ProcessLaunchResult = z.infer<typeof processLaunchResultSchema>;
+ export type ProcessStopPayload = z.infer<typeof processStopPayloadSchema>;
+ export type ProcessStopResult = z.infer<typeof processStopResultSchema>;
+diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
+index 5d6eb64..a9df5f0 100644
+--- a/packages/contracts/src/index.ts
++++ b/packages/contracts/src/index.ts
+@@ -10,25 +10,29 @@ export type {
+   HandshakePayload,
+   HandshakeResult,
+   ProcessLaunchPayload,
+   ProcessLaunchResult,
+   ProcessStopPayload,
+   ProcessStopResult,
+   WorkspaceListResult,
+ } from "./bridge.ts";
+ export {
+   BRIDGE_MAX_MESSAGE_BYTES,
++  BRIDGE_MAX_WORKSPACE_ROOT_LENGTH,
++  BRIDGE_MAX_WORKSPACES,
+   BRIDGE_PROTOCOL_VERSION,
++  BRIDGE_SESSION_FILE_NAME,
+   bridgeApprovalSchema,
+   bridgeCommandSchema,
+   bridgeRequestSchema,
+   bridgeResponseSchema,
++  bridgeSessionDirectoryName,
+   bridgeSessionFileSchema,
+   bridgeWorkspaceSchema,
+   gitStatusPayloadSchema,
+   gitStatusResultSchema,
+   handshakePayloadSchema,
+   handshakeResultSchema,
+   processLaunchPayloadSchema,
+   processLaunchResultSchema,
+   processStopPayloadSchema,
+   processStopResultSchema,
+diff --git a/packages/contracts/src/logging.ts b/packages/contracts/src/logging.ts
+index f3943f4..e6dba10 100644
+--- a/packages/contracts/src/logging.ts
++++ b/packages/contracts/src/logging.ts
+@@ -66,32 +66,36 @@ const ALLOWED_KEYS = new Set([
+   "duration",
+   "elapsedMs",
+   "startedAt",
+   "endedAt",
+   "occurredAt",
+   "detectedAt",
+   "createdAt",
+   "updatedAt",
+   "errorCode",
+   "errorClass",
++  "exitCode",
+ ]);
+ 
+ /**
+  * A key ending with one of these suffixes may reach a log line.
+  *
+- * The suffixes cover the result codes, durations, and byte counts a bridge
+- * reports. A timestamp is allowed by its exact key only, never by a suffix:
+- * a broad `At` suffix would let a path or free text through under a key like
+- * `pathAt`. `executable`, `cwd`, `args`, `stdout`, and `stderr` end with none
+- * of these suffixes and stay redacted.
++ * The suffixes cover the identifiers, the counts, the versions, the durations,
++ * and the byte counts a bridge reports. A result code is allowed by its exact
++ * key only, never by a suffix: a broad `Code` suffix would let a secret
++ * through under a key like `inviteCode` or `verificationCode`. A timestamp is
++ * allowed by its exact key only, never by a suffix: a broad `At` suffix would
++ * let a path or free text through under a key like `pathAt`. `executable`,
++ * `cwd`, `args`, `stdout`, and `stderr` end with none of these suffixes and
++ * stay redacted.
+  */
+-const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Code", "Ms", "Bytes"];
++const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version", "Ms", "Bytes"];
+ 
+ /** Maximum length of an event name in a log line. */
+ const MAX_EVENT_LENGTH = 64;
+ 
+ type LogLevel = "debug" | "info" | "warn" | "error";
+ 
+ /** True when the key is on the allow list, exactly or by suffix. */
+ function isAllowedKey(key: string): boolean {
+   if (ALLOWED_KEYS.has(key)) {
+     return true;
+diff --git a/packages/contracts/test/bridge.test.ts b/packages/contracts/test/bridge.test.ts
+index 9cd93f6..f429ad3 100644
+--- a/packages/contracts/test/bridge.test.ts
++++ b/packages/contracts/test/bridge.test.ts
+@@ -1,17 +1,22 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
+ import {
++  BRIDGE_MAX_MESSAGE_BYTES,
++  BRIDGE_MAX_WORKSPACE_ROOT_LENGTH,
++  BRIDGE_MAX_WORKSPACES,
+   BRIDGE_PROTOCOL_VERSION,
++  BRIDGE_SESSION_FILE_NAME,
+   bridgeCommandSchema,
+   bridgeRequestSchema,
+   bridgeResponseSchema,
++  bridgeSessionDirectoryName,
+   bridgeSessionFileSchema,
+   gitStatusResultSchema,
+   handshakeResultSchema,
+   processLaunchPayloadSchema,
+ } from "../src/bridge.ts";
+ 
+ const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+ const TOKEN = "0123456789abcdef0123456789abcdef";
+ const COMMIT = "b".repeat(40);
+ 
+@@ -26,20 +31,61 @@ const LAUNCH_PAYLOAD = {
+   executable: "/bin/echo",
+   args: ["a", "b"],
+   cwd: "/tmp/ws",
+   approval: { approvedAt: "2026-10-20T10:00:00.000Z", approvedBy: "user" },
+ };
+ 
+ test("the protocol version is 1", () => {
+   assert.equal(BRIDGE_PROTOCOL_VERSION, 1);
+ });
+ 
++test("the frame cap is 64 KiB", () => {
++  assert.equal(BRIDGE_MAX_MESSAGE_BYTES, 65_536);
++});
++
++test("the workspace caps are the exported limits", () => {
++  const workspaces = Array.from({ length: BRIDGE_MAX_WORKSPACES }, () => ({
++    workspaceId: UUID,
++    root: "/tmp/ws",
++  }));
++  const result = {
++    protocolVersion: 1,
++    bridgeVersion: "0.1.0",
++    workspaces,
++  };
++
++  assert.equal(handshakeResultSchema.safeParse(result).success, true);
++  assert.equal(
++    handshakeResultSchema.safeParse({
++      ...result,
++      workspaces: [...workspaces, ...workspaces].slice(0, BRIDGE_MAX_WORKSPACES + 1),
++    }).success,
++    false,
++  );
++  assert.equal(
++    handshakeResultSchema.safeParse({
++      ...result,
++      workspaces: [{ workspaceId: UUID, root: `/${"r".repeat(BRIDGE_MAX_WORKSPACE_ROOT_LENGTH)}` }],
++    }).success,
++    false,
++  );
++  assert.equal(
++    handshakeResultSchema.safeParse({
++      ...result,
++      workspaces: [
++        { workspaceId: UUID, root: `/${"r".repeat(BRIDGE_MAX_WORKSPACE_ROOT_LENGTH - 1)}` },
++      ],
++    }).success,
++    true,
++  );
++});
++
+ test("a command is one of the known ones", () => {
+   assert.equal(bridgeCommandSchema.parse("handshake"), "handshake");
+   assert.equal(bridgeCommandSchema.safeParse("process.run").success, false);
+   assert.equal(bridgeCommandSchema.safeParse("HANDshake").success, false);
+ });
+ 
+ test("a handshake request parses", () => {
+   const request = bridgeRequestSchema.parse({
+     id: "r1",
+     command: "handshake",
+@@ -157,26 +203,59 @@ test("a launch payload is approved by a user only", () => {
+ 
+ test("a launch payload carries no environment", () => {
+   const result = processLaunchPayloadSchema.safeParse({ ...LAUNCH_PAYLOAD, env: { PATH: "/bin" } });
+ 
+   assert.equal(result.success, false);
+ });
+ 
+ test("a launch argument is capped in length", () => {
+   const result = processLaunchPayloadSchema.safeParse({
+     ...LAUNCH_PAYLOAD,
+-    args: ["x".repeat(4097)],
++    args: ["x".repeat(1025)],
+   });
+ 
+   assert.equal(result.success, false);
+ });
+ 
++test("a launch carries a bounded number of arguments", () => {
++  const result = processLaunchPayloadSchema.safeParse({
++    ...LAUNCH_PAYLOAD,
++    args: Array.from({ length: 33 }, () => "x"),
++  });
++
++  assert.equal(result.success, false);
++});
++
++test("a legal launch payload fits a legal frame", () => {
++  const payload = {
++    ...LAUNCH_PAYLOAD,
++    args: Array.from({ length: 32 }, () => "x".repeat(1024)),
++  };
++
++  const frame = JSON.stringify({ id: "r1", command: "process.launch", payload });
++
++  assert.equal(Buffer.byteLength(frame, "utf8") <= BRIDGE_MAX_MESSAGE_BYTES, true);
++});
++
++test("a legal workspace list fits a legal frame", () => {
++  const payload = {
++    workspaces: Array.from({ length: 16 }, () => ({
++      workspaceId: UUID,
++      root: `/${"r".repeat(1023)}`,
++    })),
++  };
++
++  const frame = JSON.stringify({ id: "r1", command: "workspace.list", payload });
++
++  assert.equal(Buffer.byteLength(frame, "utf8") <= BRIDGE_MAX_MESSAGE_BYTES, true);
++});
++
+ test("an ok response parses", () => {
+   const response = bridgeResponseSchema.parse({
+     id: "r1",
+     status: "ok",
+     payload: { any: "thing" },
+   });
+ 
+   assert.equal(response.status, "ok");
+ });
+ 
+@@ -230,20 +309,28 @@ test("a session file lists its workspaces", () => {
+     socketPath: "/tmp/x/bridge.sock",
+     token: TOKEN,
+     protocolVersion: 1,
+     bridgeVersion: "0.1.0",
+     pid: 4242,
+   });
+ 
+   assert.equal(result.success, false);
+ });
+ 
++test("the session file name is the shared convention", () => {
++  assert.equal(BRIDGE_SESSION_FILE_NAME, "session.json");
++});
++
++test("the session directory belongs to one user", () => {
++  assert.equal(bridgeSessionDirectoryName("ada"), "codehaven-bridge-ada");
++});
++
+ test("a handshake result parses", () => {
+   const result = handshakeResultSchema.parse({
+     protocolVersion: 1,
+     bridgeVersion: "0.1.0",
+     workspaces: [{ workspaceId: UUID, root: "/tmp/ws" }],
+   });
+ 
+   assert.equal(result.protocolVersion, 1);
+ });
+ 
+diff --git a/packages/contracts/test/index.test.ts b/packages/contracts/test/index.test.ts
+index 56e72d3..7133a50 100644
+--- a/packages/contracts/test/index.test.ts
++++ b/packages/contracts/test/index.test.ts
+@@ -40,33 +40,37 @@ import type {
+   WorkspaceListResult,
+   WorkspaceRole,
+ } from "../src/index.ts";
+ import * as contracts from "../src/index.ts";
+ 
+ const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+ 
+ /** Every public value name the barrel must export, and nothing else. */
+ const PUBLIC_NAMES = [
+   "BRIDGE_MAX_MESSAGE_BYTES",
++  "BRIDGE_MAX_WORKSPACE_ROOT_LENGTH",
++  "BRIDGE_MAX_WORKSPACES",
+   "BRIDGE_PROTOCOL_VERSION",
++  "BRIDGE_SESSION_FILE_NAME",
+   "ContractValidationError",
+   "EVENT_PAYLOAD_MAX_BYTES",
+   "EVENT_PAYLOAD_MAX_KEYS",
+   "REDACTED",
+   "agentCapabilitiesSchema",
+   "agentCapabilityManifestSchema",
+   "agentEventSchema",
+   "agentStateSchema",
+   "bridgeApprovalSchema",
+   "bridgeCommandSchema",
+   "bridgeRequestSchema",
+   "bridgeResponseSchema",
++  "bridgeSessionDirectoryName",
+   "bridgeSessionFileSchema",
+   "bridgeWorkspaceSchema",
+   "contextManifestSchema",
+   "createLogger",
+   "deviceIdSchema",
+   "durableEventSchema",
+   "errorCodeSchema",
+   "errorEnvelopeSchema",
+   "eventCursorSchema",
+   "eventIdSchema",
+diff --git a/packages/contracts/test/logging.test.ts b/packages/contracts/test/logging.test.ts
+index bcc7da8..5d3b1ec 100644
+--- a/packages/contracts/test/logging.test.ts
++++ b/packages/contracts/test/logging.test.ts
+@@ -192,25 +192,36 @@ test("redactValue keeps allowed keys", () => {
+   assert.equal(redacted.workspaceId, "w1");
+   assert.equal(redacted.count, 3);
+   assert.equal(redacted.providerVersion, "1.2.3");
+ });
+ 
+ test("redactValue keeps result codes", () => {
+   const redacted = redactValue({ code: "abc" }) as Record<string, unknown>;
+   assert.equal(redacted.code, "abc");
+ });
+ 
+-test("redactValue keeps a result code by suffix", () => {
++test("redactValue keeps an exit code", () => {
+   const redacted = redactValue({ exitCode: 137 }) as Record<string, unknown>;
+   assert.equal(redacted.exitCode, 137);
+ });
+ 
++test("redactValue redacts a secret that only looks like a result code", () => {
++  const redacted = redactValue({
++    inviteCode: "invite-1234",
++    verificationCode: "verify-1234",
++    oneTimeCode: "otp-1234",
++  }) as Record<string, unknown>;
++  for (const key of ["inviteCode", "verificationCode", "oneTimeCode"]) {
++    assert.equal(redacted[key], "[redacted]");
++  }
++});
++
+ test("redactValue keeps a duration by suffix", () => {
+   const redacted = redactValue({ latencyMs: 12 }) as Record<string, unknown>;
+   assert.equal(redacted.latencyMs, 12);
+ });
+ 
+ test("redactValue keeps a timestamp by its exact key", () => {
+   const redacted = redactValue({
+     detectedAt: "2026-10-20T10:00:00.000Z",
+     createdAt: "2026-10-20T10:00:00.000Z",
+   }) as Record<string, unknown>;
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 7a1ff3e..c5705f0 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -174,20 +174,33 @@ importers:
+         version: 26.6.5
+       typescript:
+         specifier: 6.0.3
+         version: 6.0.3
+ 
+   apps/desktop-extension:
+     dependencies:
+       '@codehaven/contracts':
+         specifier: workspace:*
+         version: link:../../packages/contracts
++    devDependencies:
++      '@types/node':
++        specifier: 26.6.5
++        version: 26.6.5
++      '@types/vscode':
++        specifier: 1.140.0
++        version: 1.140.0
++      esbuild:
++        specifier: 0.28.2
++        version: 0.28.2
++      typescript:
++        specifier: 6.0.3
++        version: 6.0.3
+ 
+   apps/local-agent-bridge:
+     dependencies:
+       '@codehaven/contracts':
+         specifier: workspace:*
+         version: link:../../packages/contracts
+ 
+   packages/contracts:
+     dependencies:
+       zod:
+@@ -265,23 +278,187 @@ packages:
+     engines: {node: '>=14.21.3'}
+     cpu: [arm64]
+     os: [win32]
+ 
+   '@biomejs/cli-win32-x64@2.5.15':
+     resolution: {integrity: sha512-yAzh4UqEImV6Hcy0zjUqNfJAsUhoD64FBQCdTG8Md/Z2wQeVP/ZmJ3XRYAs1g8J9fjTFyl2fCtc5FB5til47+g==}
+     engines: {node: '>=14.21.3'}
+     cpu: [x64]
+     os: [win32]
+ 
++  '@esbuild/aix-ppc64@0.28.2':
++    resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
++    engines: {node: '>=18'}
++    cpu: [ppc64]
++    os: [aix]
++
++  '@esbuild/android-arm64@0.28.2':
++    resolution: {integrity: sha512-5YfKeeI8qWfBZIX+u2xZC3Zlb3Os/gLS2sbEKM+I4ZOcsWmHS2WLysCcQZDAFRslDUU5Oiq44gf6PYN1vGwG5A==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [android]
++
++  '@esbuild/android-arm@0.28.2':
++    resolution: {integrity: sha512-kXXoiPVVGQcnIYGOeaovwOURpniDBpSq4A03qkQ+BMQqtGG6HYap3xne9C1O1yo4TR3qxlCX5IqqmX6fFo2Lqg==}
++    engines: {node: '>=18'}
++    cpu: [arm]
++    os: [android]
++
++  '@esbuild/android-x64@0.28.2':
++    resolution: {integrity: sha512-O387ite7SzUyCcy3JQX4P4bLtEA7bLLkx+esve5JHnyYfNTxcVpXZo9jhdB0lTKN44gztELTdU7nS8Nr16Fs1Q==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [android]
++
++  '@esbuild/darwin-arm64@0.28.2':
++    resolution: {integrity: sha512-n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [darwin]
++
++  '@esbuild/darwin-x64@0.28.2':
++    resolution: {integrity: sha512-uq6suIWYP37qzGddBKPw5QEQPi6HiLGsO7UmkpfyaYNQ3D+rN6w6WfwH+nuqcGXWvawGwxOEroO4YGnFh95azw==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [darwin]
++
++  '@esbuild/freebsd-arm64@0.28.2':
++    resolution: {integrity: sha512-n+I0BTSRIoy+d6RPKnEVwql5UwBJolytvY4mAOIEJorKlqgPII8ix6slVVrfZ5Tnj7glIZvloylbB/EJPMWEXw==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [freebsd]
++
++  '@esbuild/freebsd-x64@0.28.2':
++    resolution: {integrity: sha512-78XJTJkvPs0kz2w61301PJjXl4g7q3JqiYMZ/M/yVI73EHBrCRTgkhu9oqG7vPqq+a/yadEW8aD+agKlk5xrmg==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [freebsd]
++
++  '@esbuild/linux-arm64@0.28.2':
++    resolution: {integrity: sha512-pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [linux]
++
++  '@esbuild/linux-arm@0.28.2':
++    resolution: {integrity: sha512-XlDnu2q5yoqems+xay6wSAcg9DDD7K9RLKZEBOMZm3ckNpJBvOX20tSfby8KfrrhINDyv9V2YVZKY/SpoGJI8w==}
++    engines: {node: '>=18'}
++    cpu: [arm]
++    os: [linux]
++
++  '@esbuild/linux-ia32@0.28.2':
++    resolution: {integrity: sha512-CYbnj78HsIeA+DhgUKgFCfvNsTHFhMMrinUrMZpDXJXKN8T3XViTZ/+wtHeVxEWY8ewSzTFN+nRmSwO2tZaLUQ==}
++    engines: {node: '>=18'}
++    cpu: [ia32]
++    os: [linux]
++
++  '@esbuild/linux-loong64@0.28.2':
++    resolution: {integrity: sha512-buwkd8nsph4R+ajRvw0qM5Hja/TXQow3ptzWO2EbG/cqcIkHloRrdlBtQlshyYGTNFvfkfJ5tpPLVkY4DtsPfQ==}
++    engines: {node: '>=18'}
++    cpu: [loong64]
++    os: [linux]
++
++  '@esbuild/linux-mips64el@0.28.2':
++    resolution: {integrity: sha512-ZVykbDyk7519VwiNb9Lcj9m8XM6v5V9uKPvrEMkkEedVewf+0itkhahp4HDpgERXhwLRpWFypsGbG/J8s0QjJA==}
++    engines: {node: '>=18'}
++    cpu: [mips64el]
++    os: [linux]
++
++  '@esbuild/linux-ppc64@0.28.2':
++    resolution: {integrity: sha512-CAXl+Dtd9UUuJd8pKKdwh6MLm3MUMiqMPmhZ3tTSXPqfyQ3vDl6R5hZdZ/kYojK4ofXtdfSv1tFq8XzWx3heNQ==}
++    engines: {node: '>=18'}
++    cpu: [ppc64]
++    os: [linux]
++
++  '@esbuild/linux-riscv64@0.28.2':
++    resolution: {integrity: sha512-GeXCej4IQtU1B+QlDV8W/RRvbzI3O/Stss+/bCXv4lZls5WGRtu2a+3JkA3i4qIUlMXpcHebWpF8AkJhATowuA==}
++    engines: {node: '>=18'}
++    cpu: [riscv64]
++    os: [linux]
++
++  '@esbuild/linux-s390x@0.28.2':
++    resolution: {integrity: sha512-3H1weTYZPxt/WOhByszQZybS9w5lKzUn1FDMsgEChbHWQwHYQQRfBxgCcZvPhjHfKyJjIievvMmEUawJrdY9Dg==}
++    engines: {node: '>=18'}
++    cpu: [s390x]
++    os: [linux]
++
++  '@esbuild/linux-x64@0.28.2':
++    resolution: {integrity: sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [linux]
++
++  '@esbuild/netbsd-arm64@0.28.2':
++    resolution: {integrity: sha512-sSATRjPeDBg3pdgHoQfoYBob11Kk1FGa9lui5RIHZCoCkJa9QKlvl3/vKz2usCmYYjs7ymJR/2Nnsqe+Hjt5nw==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [netbsd]
++
++  '@esbuild/netbsd-x64@0.28.2':
++    resolution: {integrity: sha512-lqnzCV+mM0gIADaKihiCg6ifgfU2L3h5E33rNQBN1Y4MaVGnzryzmvvf7UHxprpQdE8hpqLolJ9Rl+SkIRDpyw==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [netbsd]
++
++  '@esbuild/openbsd-arm64@0.28.2':
++    resolution: {integrity: sha512-AL2qJILH7lNjrDmCQDvdxMfAUIv8KMNZOvrwAQ8i8//ntL9FflhOyMJ8OZSMBb8/AWXe3/5v5S20y3zCoZWKoQ==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [openbsd]
++
++  '@esbuild/openbsd-x64@0.28.2':
++    resolution: {integrity: sha512-QtiuPytchRyC4rwUKhexJdQKvDuZ6hWloi3igqPQNUJCS1/v9EiO3UTOXR6A3FoMo4fnAKbWJdqaIwhOzh8qEw==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [openbsd]
++
++  '@esbuild/openharmony-arm64@0.28.2':
++    resolution: {integrity: sha512-WkhYDmpTjLvGlScA1rwjRUmhl4k8oXR3cIbtqWmELgU/dFeHHlEllxDvdWcNJV9rbzCexB5vz8gtNewWLgCT7Q==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [openharmony]
++
++  '@esbuild/sunos-x64@0.28.2':
++    resolution: {integrity: sha512-GPMSkTOtMnv2U2F8gxe4Io6qmVs+YKyp832Etqqxr0hFngmXQ3rzwytelm3GIn7T4VviRUlf3sOgBOiTdvaf7g==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [sunos]
++
++  '@esbuild/win32-arm64@0.28.2':
++    resolution: {integrity: sha512-PIhhEkE9uPBleRBrQEJpUn7MBnibZzbGzYWPmY3x+YoVg/95zbjB4CxPPOQ8l5tYYM4mMaCthF8/1DIfBQQyWQ==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [win32]
++
++  '@esbuild/win32-ia32@0.28.2':
++    resolution: {integrity: sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA==}
++    engines: {node: '>=18'}
++    cpu: [ia32]
++    os: [win32]
++
++  '@esbuild/win32-x64@0.28.2':
++    resolution: {integrity: sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [win32]
++
+   '@types/node@26.6.5':
+     resolution: {integrity: sha512-uMzsv9stDdofIZBx4UGh4Z9ZgXnGC9seRDscilBcTHAeOFk67MZg/k9bWVfO+bk4qZmG+l52hRnLwUiH2LnJTg==}
+ 
++  '@types/vscode@1.140.0':
++    resolution: {integrity: sha512-KAB5RBZIgnUhpp4mKsVJPPHLOQKu6WtGy2xpfWjaajEXO4xIIC+UESAXLiQ9ewx6QD1uBmvC/S8BJzkbvv4bRA==}
++
++  esbuild@0.28.2:
++    resolution: {integrity: sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==}
++    engines: {node: '>=18'}
++    hasBin: true
++
+   typescript@6.0.3:
+     resolution: {integrity: sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==}
+     engines: {node: '>=14.17'}
+     hasBin: true
+ 
+   undici-types@8.9.0:
+     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
+ 
+   zod@4.6.7:
+     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
+@@ -316,19 +493,128 @@ snapshots:
+ 
+   '@biomejs/cli-linux-x64@2.5.15':
+     optional: true
+ 
+   '@biomejs/cli-win32-arm64@2.5.15':
+     optional: true
+ 
+   '@biomejs/cli-win32-x64@2.5.15':
+     optional: true
+ 
++  '@esbuild/aix-ppc64@0.28.2':
++    optional: true
++
++  '@esbuild/android-arm64@0.28.2':
++    optional: true
++
++  '@esbuild/android-arm@0.28.2':
++    optional: true
++
++  '@esbuild/android-x64@0.28.2':
++    optional: true
++
++  '@esbuild/darwin-arm64@0.28.2':
++    optional: true
++
++  '@esbuild/darwin-x64@0.28.2':
++    optional: true
++
++  '@esbuild/freebsd-arm64@0.28.2':
++    optional: true
++
++  '@esbuild/freebsd-x64@0.28.2':
++    optional: true
++
++  '@esbuild/linux-arm64@0.28.2':
++    optional: true
++
++  '@esbuild/linux-arm@0.28.2':
++    optional: true
++
++  '@esbuild/linux-ia32@0.28.2':
++    optional: true
++
++  '@esbuild/linux-loong64@0.28.2':
++    optional: true
++
++  '@esbuild/linux-mips64el@0.28.2':
++    optional: true
++
++  '@esbuild/linux-ppc64@0.28.2':
++    optional: true
++
++  '@esbuild/linux-riscv64@0.28.2':
++    optional: true
++
++  '@esbuild/linux-s390x@0.28.2':
++    optional: true
++
++  '@esbuild/linux-x64@0.28.2':
++    optional: true
++
++  '@esbuild/netbsd-arm64@0.28.2':
++    optional: true
++
++  '@esbuild/netbsd-x64@0.28.2':
++    optional: true
++
++  '@esbuild/openbsd-arm64@0.28.2':
++    optional: true
++
++  '@esbuild/openbsd-x64@0.28.2':
++    optional: true
++
++  '@esbuild/openharmony-arm64@0.28.2':
++    optional: true
++
++  '@esbuild/sunos-x64@0.28.2':
++    optional: true
++
++  '@esbuild/win32-arm64@0.28.2':
++    optional: true
++
++  '@esbuild/win32-ia32@0.28.2':
++    optional: true
++
++  '@esbuild/win32-x64@0.28.2':
++    optional: true
++
+   '@types/node@26.6.5':
+     dependencies:
+       undici-types: 8.9.0
+ 
++  '@types/vscode@1.140.0': {}
++
++  esbuild@0.28.2:
++    optionalDependencies:
++      '@esbuild/aix-ppc64': 0.28.2
++      '@esbuild/android-arm': 0.28.2
++      '@esbuild/android-arm64': 0.28.2
++      '@esbuild/android-x64': 0.28.2
++      '@esbuild/darwin-arm64': 0.28.2
++      '@esbuild/darwin-x64': 0.28.2
++      '@esbuild/freebsd-arm64': 0.28.2
++      '@esbuild/freebsd-x64': 0.28.2
++      '@esbuild/linux-arm': 0.28.2
++      '@esbuild/linux-arm64': 0.28.2
++      '@esbuild/linux-ia32': 0.28.2
++      '@esbuild/linux-loong64': 0.28.2
++      '@esbuild/linux-mips64el': 0.28.2
++      '@esbuild/linux-ppc64': 0.28.2
++      '@esbuild/linux-riscv64': 0.28.2
++      '@esbuild/linux-s390x': 0.28.2
++      '@esbuild/linux-x64': 0.28.2
++      '@esbuild/netbsd-arm64': 0.28.2
++      '@esbuild/netbsd-x64': 0.28.2
++      '@esbuild/openbsd-arm64': 0.28.2
++      '@esbuild/openbsd-x64': 0.28.2
++      '@esbuild/openharmony-arm64': 0.28.2
++      '@esbuild/sunos-x64': 0.28.2
++      '@esbuild/win32-arm64': 0.28.2
++      '@esbuild/win32-ia32': 0.28.2
++      '@esbuild/win32-x64': 0.28.2
++
+   typescript@6.0.3: {}
+ 
+   undici-types@8.9.0: {}
+ 
+   zod@4.6.7: {}
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+index 0b97884..e62811a 100644
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -1,4 +1,8 @@
+ packages:
+   - "packages/*"
+   - "apps/*"
+   - "tests/*"
++
++# esbuild ships a postinstall script that installs the platform binary.
++allowBuilds:
++  esbuild: true
+diff --git a/tests/integration/bridge/handshake.test.ts b/tests/integration/bridge/handshake.test.ts
+index 0d88cfd..7cb8650 100644
+--- a/tests/integration/bridge/handshake.test.ts
++++ b/tests/integration/bridge/handshake.test.ts
+@@ -67,37 +67,38 @@ interface RunningBridge {
+   /** The session file the bridge wrote. */
+   sessionFile: string;
+   /** The socket the bridge listens on. */
+   socketPath: string;
+   /** Everything the bridge has written to stdout so far. */
+   stdout: () => string;
+   /** Everything the bridge has written to stderr so far. */
+   stderr: () => string;
+   /** Stop the bridge and wait for it to exit. */
+   stop: () => Promise<void>;
++  /** Kill the bridge without letting it clean up, as a crash would. */
++  crash: () => Promise<void>;
+ }
+ 
+ /**
+  * Start the real bridge as a child process and wait for its session file.
+  *
+  * The bridge prints the absolute path of the session file on stdout as its
+  * only output, so the path the bridge itself reports is the one the test uses.
+  */
+ const startBridge = async (
+   t: TestContext,
+   sessionDir: string,
+   workspace: string,
+ ): Promise<RunningBridge> => {
+   const socketPath = path.join(sessionDir, "bridge.sock");
+-  // The socket must be free for the bridge to bind: a socket a previous run
+-  // left behind would make the bridge refuse to start.
+-  rmSync(socketPath, { force: true });
++  // The socket is not removed here: a socket a previous run left behind is
++  // what a crashed bridge leaves, and the bridge has to take it over.
+   const child = spawn(
+     process.execPath,
+     [BRIDGE_ENTRY, "--session-dir", sessionDir, "--socket", socketPath, "--workspace", workspace],
+     { stdio: ["ignore", "pipe", "pipe"] },
+   );
+   let stdout = "";
+   let stderr = "";
+   let reported: ((file: string) => void) | undefined;
+   let failed: ((error: Error) => void) | undefined;
+   const sessionFile = new Promise<string>((resolve, reject) => {
+@@ -137,29 +138,39 @@ const startBridge = async (
+     if (child.exitCode !== null || child.signalCode !== null) {
+       return;
+     }
+     const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+     child.kill("SIGTERM");
+     // A bridge that does not answer the signal is killed, so the test never hangs.
+     const killer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+     await exited;
+     clearTimeout(killer);
+   };
++  const crash = async (): Promise<void> => {
++    if (child.exitCode !== null || child.signalCode !== null) {
++      return;
++    }
++    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
++    // A killed bridge never cleans up: its socket file stays behind.
++    child.kill("SIGKILL");
++    await exited;
++  };
+   t.after(() => stop());
+ 
+   const file = await sessionFile;
+   return {
+     sessionFile: file,
+     socketPath: readSession(file).socketPath,
+     stdout: () => stdout,
+     stderr: () => stderr,
+     stop,
++    crash,
+   };
+ };
+ 
+ interface RawConnection {
+   /** Send one line to the bridge. */
+   send: (line: string) => void;
+   /** The next frame the bridge sent. */
+   next: () => Promise<BridgeFrame>;
+   /** Resolves when the bridge closed the connection. */
+   closed: () => Promise<void>;
+@@ -450,10 +461,67 @@ test("restarting the bridge issues a new token and refuses the old one", async (
+   // The bridge refuses the token the previous run issued.
+   const patched = path.join(base, "old-token.json");
+   writeFileSync(
+     patched,
+     JSON.stringify({ ...readSession(second.sessionFile), token: firstToken }),
+     { mode: 0o600 },
+   );
+   await assert.rejects(connectBridge({ sessionFilePath: patched }), isBridgeError("unauthorized"));
+   await second.stop();
+ });
++
++test("the bridge starts again after a crash and refuses the old token", async (t) => {
++  const base = tempDir(t);
++  const sessionDir = path.join(base, "session");
++  const root = workspaceRoot(base);
++  const first = await startBridge(t, sessionDir, root);
++  const firstToken = readSession(first.sessionFile).token;
++
++  // A crash leaves the socket file behind: the bridge is killed, so nothing
++  // cleans up after it.
++  await first.crash();
++  assert.equal(existsSync(first.socketPath), true);
++
++  // The new bridge takes the socket path over and starts again.
++  const second = await startBridge(t, sessionDir, root);
++  assert.notEqual(readSession(second.sessionFile).token, firstToken);
++
++  // The bridge refuses the token of the crashed run.
++  const patched = path.join(base, "crashed-token.json");
++  writeFileSync(
++    patched,
++    JSON.stringify({ ...readSession(second.sessionFile), token: firstToken }),
++    { mode: 0o600 },
++  );
++  await assert.rejects(connectBridge({ sessionFilePath: patched }), isBridgeError("unauthorized"));
++
++  // The new bridge serves a handshake.
++  const client = await connectBridge({ sessionFilePath: second.sessionFile });
++  t.after(() => client.close());
++  const workspaces = await client.listWorkspaces();
++  assert.equal(workspaces.length, 1);
++  await client.close();
++  await second.stop();
++});
++
++test("a secret-shaped argument never reaches the bridge's output", async (t) => {
++  const base = tempDir(t);
++  const root = workspaceRoot(base);
++  const bridge = await startBridge(t, path.join(base, "session"), root);
++  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
++  t.after(() => client.close());
++  const workspaceId = (await client.listWorkspaces())[0]?.workspaceId ?? "";
++  const secret = "sk-abcdefghijklmnopqrstuvwxyz012345";
++
++  await client.launchProcess({
++    workspaceId,
++    executable: process.execPath,
++    args: ["-e", "setTimeout(() => {}, 60000)", secret],
++    cwd: root,
++    approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
++  });
++
++  assert.equal(bridge.stdout().includes(secret), false);
++  assert.equal(bridge.stderr().includes(secret), false);
++  await client.close();
++  await bridge.stop();
++});
+diff --git a/tsconfig.test.json b/tsconfig.test.json
+index 8adb15f..8fec02f 100644
+--- a/tsconfig.test.json
++++ b/tsconfig.test.json
+@@ -1,11 +1,12 @@
+ {
+   "extends": "./tsconfig.base.json",
+   "compilerOptions": {
+     "noEmit": true,
+     "composite": false,
+     "declaration": false,
+     "declarationMap": false,
+-    "types": ["node"]
++    "types": ["node"],
++    "allowJs": true
+   },
+   "include": ["packages/*/test/**/*.ts", "apps/*/test/**/*.ts", "tests/**/*.ts"]
+ }

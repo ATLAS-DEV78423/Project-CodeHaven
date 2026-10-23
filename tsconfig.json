@@ -2,6 +2,9 @@
   "files": [],
   "references": [
     { "path": "packages/contracts" },
+    { "path": "packages/collaboration-domain" },
+    { "path": "packages/memory-core" },
+    { "path": "packages/context-core" },
     { "path": "apps/local-agent-bridge" },
     { "path": "apps/desktop-extension" }
   ]

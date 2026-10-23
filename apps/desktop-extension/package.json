@@ -25,7 +25,8 @@
   },
   "exports": {
     ".": "./src/bridge-client/client.ts",
-    "./errors": "./src/bridge-client/errors.ts"
+    "./errors": "./src/bridge-client/errors.ts",
+    "./coordination": "./src/coordination/model.ts"
   },
   "contributes": {
     "viewsContainers": {
@@ -93,6 +94,7 @@
     "typecheck": "tsc --build"
   },
   "dependencies": {
+    "@codehaven/collaboration-domain": "workspace:*",
     "@codehaven/contracts": "workspace:*"
   },
   "devDependencies": {

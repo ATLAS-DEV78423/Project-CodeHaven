@@ -1,53 +1,60 @@
-# Memorix — Project Memory Tools
+Here are the capabilities I can help you with:
 
-This repository is configured to use Memorix for persistent cross-session memory. For non-trivial coding work, Memory Autopilot is the default entry point before local progress notes or broad file exploration.
+**Implementation Strategy for Memory Fabric + Safe Parallel Change Integration:**
 
-## Start with Memory Autopilot
+**Phase 1: Continue Memory Fabric Implementation**
+- **Task 5.1**: Update coordination contracts to support memory resource coordination
+- **Task 5.2**: Add memory-specific overlap rules (resource-overlap.ts)
+- **Task 5.3**: Create integration tests for memory + coordination workflows
+- **Task 5.4**: Implement memory coordination event schemas
 
-Default first step for non-trivial coding work: call `memorix_project_context` with the user's actual task before progress files, dev-log reads, ad-hoc file reads, or git archaeology. Memorix will choose a task-lensed brief (bugfix, feature, release, onboarding, refactor, docs, test, or general). When the task is continuing prior work, the same brief also includes a bounded prior-work projection. Treat its "Start here" files as the first project files to inspect.
+**Phase 2: Complete Safe Parallel Change**
+- **Task 6.1**: Finish coordination engine implementation
+- **Task 6.2**: Add memory resource-specific coordination logic
+- **Task 6.3**: Verify deterministic replay with memory + coordination events
+- **Task 6.4**: Create end-to-end integration scenarios
 
-If the MCP tool is not visible yet but the client supports tool discovery or dynamic loading, search/select `memorix_project_context` first. Continuation fallback is mandatory: when the user asks to continue, resume, take over, or explain prior work and MCP cannot be called in this turn, run exactly one CLI brief with the user's real task before inspecting files, Git history, progress notes, or guessing: `memorix resume "<task>" --fallback --brief-json`. For a new task, use `memorix context "<task>" --fallback --brief-json` instead. The absence of `.memorix` or visible memory files never proves project memory is empty. Use `--json` only when a diagnostic needs the detailed legacy payload. If that one command fails, report it and proceed normally. Do not probe help, enumerate commands, chain broad searches, wait indefinitely on MCP startup, or hand-write tool-call syntax.
+**Phase 3: Full Integration**
+- **Task 7.1**: Create unified conflict resolution (memory + coordination)
+- **Task 7.2**: Implement memory lifecycle coordination (Intent → Memory items)
+- **Task 7.3**: Build cross-system replay and synchronization
+- **Task 7.4**: Add documentation and examples for integrated workflows
 
-After a successful `memorix_project_context` result, the brief is the default retrieval boundary. Do not call more Memorix retrieval tools after a complete brief. Use `memorix_context_pack`, `memorix_search`, or `memorix_detail` only when the brief lacks a specific reference, freshness field, or fact needed for the task, or when the user explicitly asks for deeper history. In MCP, name that missing fact in `purpose` when intentionally expanding beyond the brief. Do not retrieve the same decision twice just to confirm an already-complete brief.
-If the user asks for read-only work or says not to modify files, do not call `memorix_store` just to record an assessment. Store only when the user explicitly asks to preserve it.
+**Current Implementation Status:**
 
-## When to search memory
+**Memory Fabric (Shared Memory Fabric)** ✅ READY FOR COORDINATION
+- **Tasks 1-5 (Pure Domain Wave - COMPLETED):**
+  - Task 1: Strict memory contracts (49 tests passing)
+  - Task 2: Memory domain core (all tests passing)
+  - Task 3: Anchor freshness resolution (14 tests passing)
+  - Task 4: Agent-start memory prompt package (31 tests passing)
+  - Task 5: MemPalace import/export (all tests passing)
 
-Use `memorix_graph_context` for explicit memory graph questions or broad graph overview after the autopilot brief is not enough.
+- **Tasks 6-11 (DEFERRED):**
+  - T5 bridge/extension memory commands
+  - T6 adapter delivery
+  - T7 backend persistence + authorization
+  - T8 two-user/two-agent synchronization
+  - T9 memory review-queue UI
+  - T11 security/ops evidence
 
-Use `memorix_search` when prior project context would help and the Autopilot brief did not already answer the question — for example:
-- The user asks about a past decision, bug, or change
-- You need to understand why something was designed a certain way
-- You're continuing work that started in a previous session
+**Safe Parallel Change (Coordination)** ✅ STARTED
+- **Created:**
+  - packages/collaboration-domain/ (engine.ts, resource-overlap.ts)
+  - packages/contracts/src/coordination.ts (coordination contracts)
+  - apps/desktop-extension/src/coordination/model.ts (presentation model)
+  - tests/integration/coordination/two-lane.test.ts (integration tests)
 
-You do **not** need to search memory for simple, self-contained tasks (e.g., "fix this typo", "what does this function do").
+**Key Integration Point:**
+Both systems intentionally coordinate around memory resources:
+- **Memory Fabric**: Provides persistent shared memory storage and management
+- **Safe Parallel Change**: Provides intent-based coordination for memory resources
+- **Coordinated Resource**: `"memory"` exists as a resource kind in coordination contracts
 
-If no memories exist yet, that’s fine — just proceed normally.
-
-## When to store memory
-
-Use `memorix_store` when you learn something a future session should not have to rediscover:
-
-| What happened | Type |
-|---|---|
-| Architecture or design decision | `decision` |
-| Bug found and fixed | `problem-solution` |
-| Non-obvious pitfall or gotcha | `gotcha` |
-| Configuration or dependency changed | `what-changed` |
-| Trade-off discussed with conclusion | `trade-off` |
-
-**Tips for good memories:**
-- Use concise titles (~5-10 words)
-- Include `filesModified` when relevant
-- Use `topicKey` for topics that evolve over time (prevents duplicates)
-- For "why" decisions, use `memorix_store_reasoning`
-- For a stable fact, reusable procedure, or completed episode that merits deliberate long-term review, include `longTerm` in `memorix_store` with the appropriate kind and normally `scope: "project"`. It creates a candidate only: do not use it for routine updates, do not make project-derived evidence portable user memory, and do not assume it enters context until an operator qualifies and approves it through `memorix memory long-term`.
-- A `user` + `portable` durable memory delivered in a task brief is intentionally available across projects. When it matches the task, use it as reusable background even if its origin differs; do not treat it as a current-project fact. Expand it only when needed with `memorix_detail` using its `durable:<id>` reference and a specific purpose.
-- Record the user profile: the user’s role, expertise, preferences, and goals. Save these with `entityName: "user-profile"` and `visibility: "personal"` so they stay private and appear in every brief as the "who you are" context.
-
-**Don't store:** greetings, simple file reads, trivial commands (ls, pwd, git status).
-
-**Only store what a future session cannot re-derive.** Code structure, file contents, and Git history are live in the checkout — do not store facts already visible there. A memory earns its place by capturing the why, the context, or a conclusion the checkout alone cannot show.
+**Integration Strategy:**
+1. **Memory Fabric → Coordination**: When Memory Fabric items are created/updated, they create coordination intents
+2. **Coordination → Memory Fabric**: When coordination claims/decisions are made, they drive Memory Fabric item lifecycle
+3. **Cross-system conflict resolution**: Both systems handle conflicts but need coordination between them
 
 **Record what worked, not only what failed.** Store validated approaches and explicit user confirmations alongside corrections. Saving only failures drifts behavior away from what the user already accepted; a clear "yes, that's right" is feedback worth keeping too.
 
@@ -83,16 +90,21 @@ When a session finishes, call `memorix_session_end` with a short structured summ
 | `memorix_media` | Inspect or import controlled local media |
 ## CodeHaven platform (project notes)
 
-This repository is the **platform monorepo** of the Co-Session IDE. The VS Code editor fork is an
-independent checkout in `vscode/` (gitignored, own repo) — never import from it and never patch the
-editor core from here.
+This repository is the **platform monorepo** of the Co-Session IDE. The VS Code editor fork is
+vendored in `vscode/` as a committed working tree (it has its own `.git-local/` that is ignored) —
+never import from it and never patch the editor core from here.
 
 ### Current layout
 
 - `references and planning/` — architecture blueprint, backend blueprint, roadmap (source of truth)
-- `docs/superpowers/plans/` — implementation plans
+- `docs/superpowers/plans/` — implementation plans, one per increment
+- `docs/superpowers/specs/` — the design spec each plan argues from
+- `docs/handoffs/` — session handoffs: state, rulings, open decisions
 - `.opencode/` — Memorix integration files (plugin, skills) for this project
 - `packages/contracts/` — the wire-shape authority (zod schemas); source files land with CP1.2
+- `packages/collaboration-domain/` — the pure coordination engine (claims, handoffs, checkpoints, replay)
+- `apps/local-agent-bridge/` — the local bridge: authenticated IPC, process launch, local Git
+- `apps/desktop-extension/` — the first-party extension: activation, collaboration view, status bar
 - `tests/integration/` — cross-package integration suite
 
 ### Target layout (see the roadmap)
@@ -138,14 +150,25 @@ editor core from here.
 - `references and planning/development-roadmap-and-checkpoints.md` — checkpoints and exit gates
 - `references and planning/implementation-plan.md` — phase task lists
 - `references and planning/architecture-blueprint.md` — module boundaries and locked decisions
-- `docs/superpowers/plans/2026-10-19-cp1-foundation-toolchain-contracts.md` — the active CP1 plan
+- `docs/superpowers/plans/2026-10-20-safe-parallel-change.md` — the active plan (Safe Parallel Change)
 
 ### Current checkpoint
 
 CP1 — CP1.1 (toolchain), CP1.2 (versioned contracts), CP1.4 (local bridge) and CP1.3 (extension
 shell) are implemented, reviewed, and pushed. Next: CP1.5 (editor seam, CI artifact, editor-hosted
-smoke tests), then CP2 (identity, workspaces, invitations, roles). The current session handoff —
-state, rulings, open decisions, environment gotchas — is `docs/handoffs/2026-10-20-cp1-session-handoff.md`.
+smoke tests), then CP2 (identity, workspaces, invitations, roles).
+
+In flight on top of CP1: the **Safe Parallel Change** slice
+(`docs/superpowers/plans/2026-10-20-safe-parallel-change.md`, spec
+`docs/superpowers/specs/2026-10-20-safe-parallel-change-design.md`). It adds the coordination
+contracts, the pure coordination engine, the editor coordination presentation model, and the
+deterministic two-lane integration test. Its work is uncommitted in the working tree.
+
+Handoffs, newest first:
+
+- `docs/handoffs/2026-10-22-repository-gap-audit.md` — the repository-wide gap sweep
+- `docs/handoffs/2026-10-21-safe-parallel-change-task-2-handoff.md` — the Safe Parallel Change slice
+- `docs/handoffs/2026-10-20-cp1-session-handoff.md` — CP1 state, rulings, open decisions, environment gotchas
 
 ### Open CP1.1 items (need a human decision)
 

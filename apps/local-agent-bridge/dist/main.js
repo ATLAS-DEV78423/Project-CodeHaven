@@ -1,0 +1,251 @@
+import { randomBytes } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, rmSync, statSync, } from "node:fs";
+import { connect } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
+import { BRIDGE_VERSION, createBridgeServer } from "./server.js";
+import { removeSessionFile, SESSION_FILE_NAME, writeSessionFile } from "./session-file.js";
+import { createWorkspaceRegistry } from "./workspace.js";
+const USAGE = "usage: --socket <path> [--session-dir <path>] --workspace <root> [--workspace <root> ...]";
+/** The private per-user directory the bridge keeps its session file in. */
+const defaultSessionDir = () => path.join(os.tmpdir(), `codehaven-bridge-${os.userInfo().username}`);
+/**
+ * A startup failure the bridge explains itself.
+ *
+ * Its message is written by the bridge and carries no path, so it can be
+ * printed. A system error carries a filesystem path in its message and is
+ * never printed.
+ */
+class StartupError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "StartupError";
+    }
+}
+/**
+ * The session directory must be a real directory that this user owns.
+ *
+ * The default lives in a world-writable temp dir, where a symlink of the same
+ * name would send the session file and the socket into a foreign directory.
+ * A directory owned by another user is not the bridge's to lock down either.
+ * Both are refused before the directory is created or changed.
+ */
+const assertSessionDirectory = (directory) => {
+    let stats;
+    try {
+        stats = lstatSync(directory);
+    }
+    catch {
+        // The directory does not exist yet: the bridge creates it and owns it.
+        return;
+    }
+    if (stats.isSymbolicLink()) {
+        throw new StartupError("the session directory must not be a symbolic link");
+    }
+    if (!stats.isDirectory()) {
+        throw new StartupError("the session directory must be a directory");
+    }
+    const uid = process.getuid?.();
+    if (uid !== undefined && statSync(directory).uid !== uid) {
+        throw new StartupError("the session directory must be owned by this user");
+    }
+};
+/**
+ * True when a bridge is already listening on the socket path.
+ *
+ * A crashed bridge leaves its socket file behind, and that file has to go
+ * before the bridge can start again. A bridge that is still running must not
+ * be taken over: the second start refuses instead.
+ */
+const isSocketInUse = (socketPath) => new Promise((resolve) => {
+    const socket = connect(socketPath);
+    const finish = (inUse) => {
+        socket.destroy();
+        resolve(inUse);
+    };
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+});
+/**
+ * Read the command line.
+ *
+ * The arguments are read from the array, never from a shell string, so an
+ * argument is never interpreted as a command.
+ */
+const parseArgs = (argv) => {
+    const options = { socket: null, sessionDir: null, workspaces: [], version: false };
+    for (let index = 0; index < argv.length; index += 1) {
+        const argument = argv[index];
+        if (argument === "--version") {
+            options.version = true;
+            continue;
+        }
+        if (argument === "--socket" || argument === "--session-dir" || argument === "--workspace") {
+            const value = argv[index + 1];
+            if (value === undefined) {
+                throw new Error(`${argument} needs a value`);
+            }
+            index += 1;
+            if (argument === "--socket") {
+                options.socket = value;
+            }
+            else if (argument === "--session-dir") {
+                options.sessionDir = value;
+            }
+            else {
+                options.workspaces.push(value);
+            }
+            continue;
+        }
+        throw new Error("unknown argument");
+    }
+    return options;
+};
+const main = async () => {
+    const options = parseArgs(process.argv.slice(2));
+    if (options.version) {
+        process.stdout.write(`${BRIDGE_VERSION}\n`);
+        return;
+    }
+    if (options.socket === null || options.workspaces.length === 0) {
+        process.stderr.write(`${USAGE}\n`);
+        process.exitCode = 2;
+        return;
+    }
+    const sessionDirectory = path.resolve(options.sessionDir ?? defaultSessionDir());
+    const socketPath = path.resolve(options.socket);
+    assertSessionDirectory(sessionDirectory);
+    // The socket lives in the bridge's own private directory, next to the
+    // session file that holds the token. A shared directory is never locked
+    // down by the bridge, so the socket may not live in one.
+    const relative = path.relative(sessionDirectory, socketPath);
+    if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+        throw new StartupError("the socket must be inside the session directory");
+    }
+    mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
+    chmodSync(sessionDirectory, 0o700);
+    // The real paths decide: a symlinked subdirectory would put the socket
+    // outside the private directory the bridge just locked down.
+    const realSessionDirectory = realpathSync(sessionDirectory);
+    let realSocketDirectory;
+    try {
+        realSocketDirectory = realpathSync(path.dirname(socketPath));
+    }
+    catch {
+        throw new StartupError("the socket's directory does not exist");
+    }
+    const realRelative = path.relative(realSessionDirectory, realSocketDirectory);
+    if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
+        throw new StartupError("the socket must be inside the session directory");
+    }
+    let workspaces;
+    try {
+        workspaces = createWorkspaceRegistry(options.workspaces);
+    }
+    catch (error) {
+        // The registry's own messages name no path, so the operator learns why
+        // the bridge refused to start.
+        throw new StartupError(error instanceof Error ? error.message : "the workspace roots are not usable");
+    }
+    const token = randomBytes(32).toString("hex");
+    const logger = createLogger((line) => {
+        process.stderr.write(`${line}\n`);
+    });
+    const server = createBridgeServer({ token, workspaces, logger });
+    // The session file appears when it is written; a signal that arrives before
+    // that leaves nothing to remove.
+    let sessionFile;
+    // Only the bridge that bound the socket may remove it. A bridge that
+    // refused to start shares the path with the live bridge, and removing the
+    // socket there would take the live bridge away from its clients while it
+    // keeps running.
+    let boundSocket = false;
+    const ignoreFailure = (error) => {
+        logger.error("bridge.shutdown.failed", {
+            errorClass: error instanceof Error ? error.name : "unknown",
+        });
+    };
+    const shutdown = async () => {
+        try {
+            await server.close();
+        }
+        catch (error) {
+            ignoreFailure(error);
+        }
+        // The session file carries a live token, so it goes even when the server
+        // could not be closed cleanly.
+        if (sessionFile !== undefined) {
+            try {
+                removeSessionFile(sessionFile);
+            }
+            catch (error) {
+                ignoreFailure(error);
+            }
+        }
+        // The socket belongs to the bridge that bound it. A bridge that never
+        // bound it must not remove the file, or the live bridge loses the socket
+        // its clients connect to.
+        if (boundSocket) {
+            try {
+                rmSync(socketPath, { force: true });
+            }
+            catch (error) {
+                ignoreFailure(error);
+            }
+        }
+        process.exit(0);
+    };
+    const handleSignal = () => {
+        void shutdown().catch((error) => {
+            ignoreFailure(error);
+            process.exit(0);
+        });
+    };
+    // The handlers are in place before the bridge serves and before it
+    // announces itself. A signal that arrives in the first moments of the
+    // bridge's life must still clean up, or a session file with a live token
+    // and a stale socket are left behind.
+    process.on("SIGINT", handleSignal);
+    process.on("SIGTERM", handleSignal);
+    // A bridge that crashed leaves its socket file behind: Node unlinks a Unix
+    // socket on a clean close, but a killed process never gets to. A bridge
+    // that is still running must not be taken over, so the socket is probed
+    // before anything is removed.
+    if (await isSocketInUse(socketPath)) {
+        throw new StartupError("another bridge is already listening on the socket");
+    }
+    rmSync(socketPath, { force: true });
+    rmSync(path.join(sessionDirectory, SESSION_FILE_NAME), { force: true });
+    // The socket listens before the session file appears, so a client that reads
+    // the file never finds a socket that is not there yet.
+    await server.listen(socketPath);
+    boundSocket = true;
+    sessionFile = writeSessionFile(sessionDirectory, {
+        socketPath,
+        token,
+        protocolVersion: BRIDGE_PROTOCOL_VERSION,
+        bridgeVersion: BRIDGE_VERSION,
+        pid: process.pid,
+        workspaces: workspaces.workspaces,
+    });
+    process.stdout.write(`${sessionFile}\n`);
+};
+try {
+    await main();
+}
+catch (error) {
+    // A system error carries a filesystem path in its message, so only the
+    // bridge's own message is printed and the log line carries the class alone.
+    const logger = createLogger((line) => {
+        process.stderr.write(`${line}\n`);
+    });
+    logger.error("bridge.startup.failed", {
+        errorClass: error instanceof Error ? error.name : "unknown",
+    });
+    process.stderr.write(error instanceof StartupError
+        ? `the bridge could not start: ${error.message}\n`
+        : "the bridge could not start\n");
+    process.exit(1);
+}
+//# sourceMappingURL=main.js.map

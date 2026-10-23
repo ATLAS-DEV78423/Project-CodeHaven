@@ -1,0 +1,344 @@
+# Review package: f890f47..HEAD
+
+## Commits
+2d70c31 fix(extension): guard the bridge manager against stale and concurrent connects
+
+## Files changed
+ apps/desktop-extension/src/shell/bridge-manager.ts |  92 ++++++++++++----
+ apps/desktop-extension/test/bridge-manager.test.ts | 119 +++++++++++++++++++++
+ 2 files changed, 191 insertions(+), 20 deletions(-)
+
+## Diff
+diff --git a/apps/desktop-extension/src/shell/bridge-manager.ts b/apps/desktop-extension/src/shell/bridge-manager.ts
+index ceedf49..1bdf123 100644
+--- a/apps/desktop-extension/src/shell/bridge-manager.ts
++++ b/apps/desktop-extension/src/shell/bridge-manager.ts
+@@ -1,80 +1,132 @@
+ import type { BridgeStatus } from "./model.ts";
+ 
+ /**
+  * What the shell knows about the local bridge right now.
+  *
+  * The status is the set the shell model draws, so the manager's state goes
+  * straight into the model.
+  */
+ export type BridgeState = { status: BridgeStatus; detail: string };
+ 
+-/** What the manager says when the bridge is not running. */
+-const IDLE_DETAIL = "The local bridge is not running.";
++/**
++ * The fixed details the manager reports.
++ *
++ * A failed connection can carry a token or a path, so the failure text never
++ * repeats what the error said. Every detail the manager shows is one of
++ * these.
++ */
++const DETAILS = {
++  idle: "The local bridge is not running.",
++  connecting: "Connecting to the local bridge.",
++  connected: "The local bridge is connected.",
++  failed: "The local bridge could not be reached. Run the local bridge, then try again.",
++  refused: "This workspace is not trusted, so the local bridge stays disconnected.",
++};
+ 
+ /**
+  * The manager of the local bridge connection.
+  *
+  * The manager owns the shell's view of the bridge. It starts idle, it
+  * connects only when the caller says so, and it refuses to connect in a
+  * workspace that is not trusted.
+  *
+- * Every detail it reports is a fixed string. A failed connection can carry a
+- * token or a path, so the failure text never repeats what the error said.
++ * A connect takes time, and the world moves while it does. The manager
++ * therefore counts its attempts: a completion that carries an older number is
++ * stale and lands on nothing, and a workspace that loses its trust while the
++ * connect is in flight ends refused rather than connected.
++ *
++ * `onChange` must not throw. The manager reports every change to it, and a
++ * consumer that throws cannot break the state machine, so the throw is
++ * swallowed here — but the consumer still misses the change.
+  */
+ export const createBridgeManager = (options: {
+   sessionFilePath: string;
+   isTrusted: () => boolean;
+   connect: (sessionFilePath: string) => Promise<void>;
+   onChange: (state: BridgeState) => void;
+ }): {
+   readonly state: BridgeState;
+   connectNow(): Promise<void>;
+   disconnect(): void;
+ } => {
+-  let state: BridgeState = { status: "idle", detail: IDLE_DETAIL };
++  let state: BridgeState = { status: "idle", detail: DETAILS.idle };
++  // Counts the connect attempts. A completion that carries an older number
++  // is stale: a disconnect or a newer attempt has overtaken it.
++  let attempt = 0;
++  // Whether a connect is still in flight. One connection at a time: a second
++  // call while a connect is pending would open a second connection.
++  let inFlight = false;
+ 
+-  /** Move to a new state and tell the caller once. */
++  /**
++   * Move to a new state and tell the caller once.
++   *
++   * The caller gets a copy: a consumer that mutates what it receives cannot
++   * corrupt the manager.
++   */
+   const setState = (next: BridgeState): void => {
+     state = next;
+-    options.onChange(next);
++    try {
++      options.onChange({ ...next });
++    } catch {
++      // A consumer that throws must not break the state machine.
++    }
+   };
+ 
+   /**
+    * Connect to the bridge, on the caller's explicit request.
+    *
+    * An untrusted workspace never connects: the manager refuses and says why.
+    */
+   const connectNow = async (): Promise<void> => {
+-    if (!options.isTrusted()) {
+-      setState({
+-        status: "refused",
+-        detail: "This workspace is not trusted, so the local bridge stays disconnected.",
+-      });
++    if (inFlight) {
++      // A connect is already pending. It owns the outcome; a second call
++      // would open a second connection.
+       return;
+     }
+-    setState({ status: "connecting", detail: "Connecting to the local bridge." });
++    if (!options.isTrusted()) {
++      setState({ status: "refused", detail: DETAILS.refused });
++      return;
++    }
++    const mine = ++attempt;
++    inFlight = true;
++    setState({ status: "connecting", detail: DETAILS.connecting });
+     try {
+       await options.connect(options.sessionFilePath);
+     } catch {
+-      setState({
+-        status: "failed",
+-        detail: "The local bridge could not be reached. Run the local bridge, then try again.",
+-      });
++      if (mine === attempt) {
++        setState({ status: "failed", detail: DETAILS.failed });
++      }
++      return;
++    } finally {
++      inFlight = false;
++    }
++    if (mine !== attempt) {
++      // A disconnect overtook this attempt while it was in flight, so its
++      // completion is stale and lands on nothing.
+       return;
+     }
+-    setState({ status: "connected", detail: "The local bridge is connected." });
++    if (!options.isTrusted()) {
++      // The workspace lost its trust while the connect was in flight.
++      setState({ status: "refused", detail: DETAILS.refused });
++      return;
++    }
++    setState({ status: "connected", detail: DETAILS.connected });
+   };
+ 
+   /** Drop the connection and go back to idle. */
+   const disconnect = (): void => {
+-    setState({ status: "idle", detail: IDLE_DETAIL });
++    // A pending connect may no longer land. It stays in flight until it
++    // settles: the manager cannot close a transport it never opened, so it
++    // does not open a second one either.
++    attempt++;
++    setState({ status: "idle", detail: DETAILS.idle });
+   };
+ 
+   return {
+     get state(): BridgeState {
+-      return state;
++      return { ...state };
+     },
+     connectNow,
+     disconnect,
+   };
+ };
+diff --git a/apps/desktop-extension/test/bridge-manager.test.ts b/apps/desktop-extension/test/bridge-manager.test.ts
+index ddb28ba..6e3d8cc 100644
+--- a/apps/desktop-extension/test/bridge-manager.test.ts
++++ b/apps/desktop-extension/test/bridge-manager.test.ts
+@@ -18,20 +18,36 @@ const SESSION_FILE_PATH = path.join(
+ 
+ /** The fixed details the manager reports. */
+ const DETAILS = {
+   idle: "The local bridge is not running.",
+   connecting: "Connecting to the local bridge.",
+   connected: "The local bridge is connected.",
+   failed: "The local bridge could not be reached. Run the local bridge, then try again.",
+   refused: "This workspace is not trusted, so the local bridge stays disconnected.",
+ };
+ 
++/**
++ * A promise the test settles by hand.
++ *
++ * A connect that settles only when the test says so is what makes the races
++ * reachable: the manager can be observed while the connect is still in flight.
++ */
++const defer = () => {
++  let settle: () => void = () => {};
++  const promise = new Promise<void>((resolve) => {
++    settle = () => {
++      resolve();
++    };
++  });
++  return { promise, resolve: settle };
++};
++
+ /**
+  * A manager with a fake connect.
+  *
+  * The fake records the session file paths it was called with, and the manager
+  * records every state it reports.
+  */
+ const setup = (connect: (sessionFilePath: string) => Promise<void>) => {
+   const connectCalls: string[] = [];
+   const states: BridgeState[] = [];
+   let trusted = true;
+@@ -88,20 +104,37 @@ test("a failed connection reports a fixed detail that carries no secret", async
+   for (const state of states) {
+     assert.ok(!state.detail.includes(token), `the detail leaks the token: ${state.detail}`);
+     assert.ok(!state.detail.includes("/home/ada"), `the detail leaks a path: ${state.detail}`);
+   }
+   assert.deepEqual(
+     states.map((state) => state.status),
+     ["connecting", "failed"],
+   );
+ });
+ 
++test("a failed connect leaves the manager free to try again", async () => {
++  let failures = 1;
++  const { manager, connectCalls } = setup(async () => {
++    if (failures > 0) {
++      failures--;
++      throw new Error("the bridge is not there");
++    }
++  });
++
++  await manager.connectNow();
++  assert.equal(manager.state.status, "failed");
++
++  await manager.connectNow();
++  assert.equal(manager.state.status, "connected");
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH, SESSION_FILE_PATH]);
++});
++
+ test("an untrusted workspace refuses to connect", async () => {
+   const { manager, connectCalls, states, trust } = setup(async () => {});
+   trust(false);
+ 
+   await manager.connectNow();
+ 
+   assert.deepEqual(connectCalls, []);
+   assert.deepEqual(manager.state, { status: "refused", detail: DETAILS.refused });
+   assert.match(manager.state.detail, /not trusted/i);
+   assert.deepEqual(
+@@ -145,10 +178,96 @@ test("every change is reported exactly once", async () => {
+   await manager.connectNow();
+   manager.disconnect();
+ 
+   assert.equal(states.length, 3);
+   assert.deepEqual(
+     states.map((state) => state.status),
+     ["connecting", "connected", "idle"],
+   );
+   assert.deepEqual(states.at(-1), manager.state);
+ });
++
++test("a disconnect during a pending connect wins over the completion", async () => {
++  const pending = defer();
++  const { manager, states } = setup(() => pending.promise);
++
++  const connecting = manager.connectNow();
++  manager.disconnect();
++  pending.resolve();
++  await connecting;
++
++  assert.equal(manager.state.status, "idle");
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "idle"],
++  );
++});
++
++test("a second connect during a pending connect opens no second connection", async () => {
++  const pending = defer();
++  const { manager, connectCalls, states } = setup(() => pending.promise);
++
++  const first = manager.connectNow();
++  const second = manager.connectNow();
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting"],
++  );
++
++  pending.resolve();
++  await Promise.all([first, second]);
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "connected"],
++  );
++});
++
++test("trust revoked during a pending connect refuses the connection", async () => {
++  const pending = defer();
++  const { manager, states, trust } = setup(() => pending.promise);
++
++  const connecting = manager.connectNow();
++  trust(false);
++  pending.resolve();
++  await connecting;
++
++  assert.deepEqual(manager.state, { status: "refused", detail: DETAILS.refused });
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "refused"],
++  );
++});
++
++test("a throwing onChange does not break the state machine", async () => {
++  const connectCalls: string[] = [];
++  const manager = createBridgeManager({
++    sessionFilePath: SESSION_FILE_PATH,
++    isTrusted: () => true,
++    connect: async (sessionFilePath) => {
++      connectCalls.push(sessionFilePath);
++    },
++    onChange: () => {
++      throw new Error("the consumer failed");
++    },
++  });
++
++  await manager.connectNow();
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.deepEqual(manager.state, { status: "connected", detail: DETAILS.connected });
++});
++
++test("the state and the reported state are copies", async () => {
++  const { manager, states } = setup(async () => {});
++  await manager.connectNow();
++
++  const reported = states.at(-1);
++  assert.ok(reported !== undefined, "no state was reported");
++  reported.detail = "mutated";
++  manager.state.detail = "mutated too";
++
++  assert.deepEqual(manager.state, { status: "connected", detail: DETAILS.connected });
++});

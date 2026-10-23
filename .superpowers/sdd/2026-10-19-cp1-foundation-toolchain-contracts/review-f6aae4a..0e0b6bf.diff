@@ -1,0 +1,1537 @@
+# Review package: f6aae4a..HEAD
+
+## Commits
+0e0b6bf fix(contracts): harden contract validation, redaction coverage, and CI hygiene
+1c6f163 fix(contracts): switch logging to an allow-list redaction policy
+
+## Files changed
+ .github/workflows/ci.yml                |   2 +
+ AGENTS.md                               |  22 ++++
+ package.json                            |   2 +-
+ packages/contracts/src/errors.ts        |  43 ++++++-
+ packages/contracts/src/events.ts        |  18 ++-
+ packages/contracts/src/index.ts         |  91 +++++++-------
+ packages/contracts/src/logging.ts       | 161 +++++++++++++++++--------
+ packages/contracts/src/schemas.ts       |  21 +++-
+ packages/contracts/test/errors.test.ts  |  42 +++++++
+ packages/contracts/test/events.test.ts  |  28 ++++-
+ packages/contracts/test/index.test.ts   | 187 ++++++++++++++++-------------
+ packages/contracts/test/logging.test.ts | 151 ++++++++++++++++++++++--
+ packages/contracts/test/schemas.test.ts |  11 ++
+ packages/contracts/test/strict.test.ts  | 202 ++++++++++++++++++++++++++++++++
+ 14 files changed, 783 insertions(+), 198 deletions(-)
+
+## Diff
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 86042fb..87172a7 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -1,16 +1,18 @@
+ name: ci
+ 
+ on:
+   push:
+   pull_request:
+ 
++permissions: read-all
++
+ jobs:
+   check:
+     runs-on: ubuntu-latest
+     steps:
+       - uses: actions/checkout@v4
+       - uses: pnpm/action-setup@v4
+         with:
+           version: 12.14.0
+       - uses: actions/setup-node@v4
+         with:
+diff --git a/AGENTS.md b/AGENTS.md
+index aca9121..dd07501 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -104,28 +104,50 @@ editor core from here.
+ 
+ ### Toolchain
+ 
+ - pnpm workspaces, Node 26, TypeScript 6 with project references.
+ - Stable commands: `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm build`.
+ - Biome is the only linter and formatter — do not add ESLint or Prettier; the editor fork keeps its own ESLint setup.
+ - `node --test` is the only test runner — do not add a test framework dependency.
+ - Source is ESM with `nodenext`; relative imports must carry the explicit `.ts` extension.
+ - The editor fork in `vscode/` stays outside the workspace, outside Biome's scan, and outside every build.
+ 
++### Dependency and update policy
++
++- Every dependency is pinned to an exact version — no `^` or `~` ranges.
++- `pnpm-lock.yaml` is committed, and CI installs with `pnpm install --frozen-lockfile`.
++- A dependency bump lands in its own commit, runs the full check set (`pnpm lint`,
++  `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`,
++  `pnpm build`), and updates the provider/compatibility documentation when it changes a public
++  contract.
++- `packages/contracts` gains no new runtime dependency without an ADR; its only dependency is
++  `zod`.
++- Versioning: while unpublished, `packages/contracts` stays on `0.1.x`. A breaking change to a
++  wire shape bumps the `schemaVersion` of the affected envelope (currently `1`) and is recorded
++  in the roadmap plan before it ships.
++
+ ### Architecture constraints (non-negotiable)
+ 
+ - Repository source, prompts, transcripts, and provider credentials never reach the backend or logs.
+ - Logs carry IDs, timings, counts, and result codes only.
+ - Local process launch uses an argument array, never a shell string, and only inside a trusted workspace.
+ - `packages/contracts` owns every wire shape and validates at runtime on both ends.
+ - Every write endpoint and realtime channel is authenticated, workspace-scoped, and authorized.
+ 
+ ### Reference documents
+ 
+ - `references and planning/development-roadmap-and-checkpoints.md` — checkpoints and exit gates
+ - `references and planning/implementation-plan.md` — phase task lists
+ - `references and planning/architecture-blueprint.md` — module boundaries and locked decisions
+ - `docs/superpowers/plans/2026-10-19-cp1-foundation-toolchain-contracts.md` — the active CP1 plan
+ 
+ ### Current checkpoint
+ 
+ CP1 — CP1.1 (platform toolchain) and CP1.2 (versioned contracts) in progress.
++
++### Open CP1.1 items (need a human decision)
++
++- **CODEOWNERS** — the repository has no `CODEOWNERS` file. It needs the real GitHub org or team
++  handle, which is not recorded anywhere in this checkout. Do not invent one; ask, then add the
++  file.
++- **SECURITY.md contact** — the security-reporting address is not recorded anywhere in this
++  checkout. Do not invent one; ask, then write `SECURITY.md`.
+diff --git a/package.json b/package.json
+index 740d419..5583b00 100644
+--- a/package.json
++++ b/package.json
+@@ -1,20 +1,20 @@
+ {
+   "name": "codehaven",
+   "private": true,
+   "type": "module",
+   "packageManager": "pnpm@12.14.0",
+   "engines": {
+     "node": ">=26.7.0"
+   },
+   "scripts": {
+-    "lint": "biome lint .",
++    "lint": "biome check --formatter-enabled=false .",
+     "format": "biome format --write .",
+     "format:check": "biome format .",
+     "typecheck": "tsc --build && tsc -p tsconfig.test.json",
+     "test": "node --test \"packages/*/test/**/*.test.ts\"",
+     "test:integration": "node --test \"tests/integration/**/*.test.ts\"",
+     "test:e2e": "node --test \"tests/e2e/**/*.test.ts\"",
+     "build": "tsc --build"
+   },
+   "devDependencies": {
+     "@biomejs/biome": "2.5.15",
+diff --git a/packages/contracts/src/errors.ts b/packages/contracts/src/errors.ts
+index fade7bd..b07a280 100644
+--- a/packages/contracts/src/errors.ts
++++ b/packages/contracts/src/errors.ts
+@@ -1,30 +1,61 @@
++// TypeScript 6 no longer auto-includes @types packages, and this package's tsconfig does
++// not opt into them; reference them here so the details byte cap can use Buffer.byteLength.
++/// <reference types="node" />
+ import { z } from "zod";
+ import { uuidSchema } from "./ids.ts";
+ 
+ export const errorCodeSchema = z.enum([
+   "unauthorized",
+   "forbidden",
+   "not_found",
+   "invalid_request",
+   "conflict",
+   "rate_limited",
+   "unsupported",
+   "internal",
+ ]);
+ 
+-export const errorEnvelopeSchema = z.strictObject({
+-  code: errorCodeSchema,
+-  message: z.string().min(1).max(500),
+-  correlationId: uuidSchema.optional(),
+-  details: z.record(z.string(), z.unknown()).optional(),
+-});
++/** Maximum number of keys an error envelope's `details` may carry. */
++const MAX_DETAILS_KEYS = 32;
++
++/** Maximum serialized size of an error envelope's `details`, in bytes. */
++const MAX_DETAILS_BYTES = 4096;
++
++/**
++ * True when `details` stays inside its key and byte caps.
++ *
++ * A `details` value that cannot be serialized fails closed: it is rejected
++ * rather than allowed to throw out of the schema.
++ */
++const detailsWithinLimits = (details: Record<string, unknown> | undefined): boolean => {
++  if (details === undefined) {
++    return true;
++  }
++  if (Object.keys(details).length > MAX_DETAILS_KEYS) {
++    return false;
++  }
++  try {
++    return Buffer.byteLength(JSON.stringify(details), "utf8") <= MAX_DETAILS_BYTES;
++  } catch {
++    return false;
++  }
++};
++
++export const errorEnvelopeSchema = z
++  .strictObject({
++    code: errorCodeSchema,
++    message: z.string().min(1).max(500),
++    correlationId: uuidSchema.optional(),
++    details: z.record(z.string(), z.unknown()).optional(),
++  })
++  .refine((envelope) => detailsWithinLimits(envelope.details), "details is too large");
+ 
+ /**
+  * Raised when a payload fails contract validation.
+  *
+  * The message and the issue list carry only the failing path and the schema's own
+  * static message, never the rejected value, so repository source, prompts, and
+  * secrets cannot leak through a validation failure.
+  */
+ export class ContractValidationError extends Error {
+   readonly issues: ReadonlyArray<{ path: string; message: string }>;
+diff --git a/packages/contracts/src/events.ts b/packages/contracts/src/events.ts
+index ef30eb1..7747c74 100644
+--- a/packages/contracts/src/events.ts
++++ b/packages/contracts/src/events.ts
+@@ -4,20 +4,36 @@
+ import { z } from "zod";
+ import { eventIdSchema, sessionIdSchema, userIdSchema, workspaceIdSchema } from "./ids.ts";
+ import { isoTimestampSchema } from "./schemas.ts";
+ 
+ /** Maximum serialized size of an event payload, in bytes (64 KiB). */
+ export const EVENT_PAYLOAD_MAX_BYTES = 65_536;
+ 
+ /** Maximum number of keys an event payload may carry. */
+ export const EVENT_PAYLOAD_MAX_KEYS = 64;
+ 
++/**
++ * The serialized size of a payload in bytes, or Infinity when it cannot be
++ * serialized.
++ *
++ * A cyclic or BigInt payload makes `JSON.stringify` throw. Measuring through
++ * this helper keeps that failure inside the schema, so the payload is rejected
++ * with a typed error instead of a raw `TypeError` escaping `safeParse`.
++ */
++const payloadBytes = (payload: unknown): number => {
++  try {
++    return Buffer.byteLength(JSON.stringify(payload), "utf8");
++  } catch {
++    return Number.POSITIVE_INFINITY;
++  }
++};
++
+ /** The only supported event schema version. A future version bumps this literal explicitly. */
+ export const eventSchemaVersionSchema = z.literal(1);
+ 
+ export const eventTypeSchema = z
+   .string()
+   .min(1)
+   .max(64)
+   .regex(/^[a-z]+(?:\.[a-z_]+)+$/, "must be a lowercase dotted event type");
+ 
+ export const durableEventSchema = z
+@@ -30,21 +46,21 @@ export const durableEventSchema = z
+     schemaVersion: eventSchemaVersionSchema,
+     actorId: userIdSchema,
+     occurredAt: isoTimestampSchema,
+     payload: z.record(z.string(), z.unknown()).default({}),
+   })
+   .refine(
+     (event) => Object.keys(event.payload).length <= EVENT_PAYLOAD_MAX_KEYS,
+     "payload has too many keys",
+   )
+   .refine(
+-    (event) => Buffer.byteLength(JSON.stringify(event.payload), "utf8") <= EVENT_PAYLOAD_MAX_BYTES,
++    (event) => payloadBytes(event.payload) <= EVENT_PAYLOAD_MAX_BYTES,
+     "payload is too large",
+   );
+ 
+ export const eventCursorSchema = z.strictObject({
+   workspaceId: workspaceIdSchema,
+   lastSequence: z.number().int().nonnegative(),
+ });
+ 
+ export type DurableEvent = z.infer<typeof durableEventSchema>;
+ export type EventCursor = z.infer<typeof eventCursorSchema>;
+diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
+index 5e4a0c0..da5f4dc 100644
+--- a/packages/contracts/src/index.ts
++++ b/packages/contracts/src/index.ts
+@@ -1,70 +1,71 @@
+-export {
+-  deviceIdSchema,
+-  eventIdSchema,
+-  laneIdSchema,
+-  planStepIdSchema,
+-  repoRelativePathSchema,
+-  sessionIdSchema,
+-  snapshotIdSchema,
+-  userIdSchema,
+-  uuidSchema,
+-  workspaceIdSchema,
+-  workspaceIdentitySchema,
+-} from "./ids.ts";
+-export {
+-  contextManifestSchema,
+-  indexHitSchema,
+-  isoTimestampSchema,
+-  sessionLifecycleSchema,
+-  snapshotMetadataSchema,
+-  workspaceRoleSchema,
+-} from "./schemas.ts";
+-export {
+-  EVENT_PAYLOAD_MAX_BYTES,
+-  EVENT_PAYLOAD_MAX_KEYS,
+-  durableEventSchema,
+-  eventCursorSchema,
+-  eventSchemaVersionSchema,
+-  eventTypeSchema,
+-} from "./events.ts";
+-export {
+-  ContractValidationError,
+-  errorCodeSchema,
+-  errorEnvelopeSchema,
+-  parseContract,
+-} from "./errors.ts";
++export type {
++  AgentCapabilities,
++  AgentCapabilityManifest,
++  AgentEvent,
++  AgentState,
++  ProviderId,
++} from "./capabilities.ts";
+ export {
+   agentCapabilitiesSchema,
+   agentCapabilityManifestSchema,
+   agentEventSchema,
+   agentStateSchema,
+   providerIdSchema,
+ } from "./capabilities.ts";
+-export { REDACTED, createLogger, redactText, redactValue } from "./logging.ts";
++export type { ErrorCode, ErrorEnvelope } from "./errors.ts";
++export {
++  ContractValidationError,
++  errorCodeSchema,
++  errorEnvelopeSchema,
++  parseContract,
++} from "./errors.ts";
++export type { DurableEvent, EventCursor } from "./events.ts";
++export {
++  durableEventSchema,
++  EVENT_PAYLOAD_MAX_BYTES,
++  EVENT_PAYLOAD_MAX_KEYS,
++  eventCursorSchema,
++  eventSchemaVersionSchema,
++  eventTypeSchema,
++} from "./events.ts";
+ 
+ export type {
+   DeviceId,
+   EventId,
+   LaneId,
+   PlanStepId,
+   SessionId,
+   SnapshotId,
+   UserId,
+   WorkspaceId,
+ } from "./ids.ts";
++export {
++  deviceIdSchema,
++  eventIdSchema,
++  laneIdSchema,
++  planStepIdSchema,
++  repoRelativePathSchema,
++  sessionIdSchema,
++  snapshotIdSchema,
++  userIdSchema,
++  uuidSchema,
++  workspaceIdentitySchema,
++  workspaceIdSchema,
++} from "./ids.ts";
++export type { Logger } from "./logging.ts";
++export { createLogger, REDACTED, redactText, redactValue } from "./logging.ts";
+ export type {
+   ContextManifest,
+   IndexHit,
+   SessionLifecycle,
+   SnapshotMetadata,
+   WorkspaceRole,
+ } from "./schemas.ts";
+-export type { DurableEvent, EventCursor } from "./events.ts";
+-export type { ErrorCode, ErrorEnvelope } from "./errors.ts";
+-export type {
+-  AgentCapabilities,
+-  AgentCapabilityManifest,
+-  AgentEvent,
+-  AgentState,
+-  ProviderId,
+-} from "./capabilities.ts";
++export {
++  contextManifestSchema,
++  indexHitSchema,
++  isoTimestampSchema,
++  sessionLifecycleSchema,
++  snapshotMetadataSchema,
++  workspaceRoleSchema,
++} from "./schemas.ts";
+diff --git a/packages/contracts/src/logging.ts b/packages/contracts/src/logging.ts
+index e402c66..92f1b1f 100644
+--- a/packages/contracts/src/logging.ts
++++ b/packages/contracts/src/logging.ts
+@@ -1,118 +1,175 @@
+ /**
+  * Redaction rules and the structured logger.
+  *
+- * Two independent rules keep private data out of a log line:
++ * Policy: logs carry identifiers, timings, counts, state transitions, and result
++ * codes only. A field is emitted only when its key is on the allow list; every
++ * other key's value is replaced wholesale, without inspecting the value, so a
++ * secret hidden under an innocent key cannot reach a log line.
+  *
+- * 1. A denied key is replaced wholesale, whatever its value.
+- * 2. A secret-shaped value is replaced even when it hides under an innocent key.
+- *
+- * Repository source, prompts, transcripts, environment values, provider
+- * credentials, and invite tokens must never reach a log line.
++ * Value-level pattern matching is a second line of defence for a secret that
++ * reaches an allowed key. Repository source, prompts, transcripts, environment
++ * values, provider credentials, and invite tokens must never reach a log line.
+  */
+ 
+ /** The placeholder that replaces every redacted value. */
+ export const REDACTED = "[redacted]";
+ 
++/** The placeholder that replaces a value that references one of its ancestors. */
++const CIRCULAR = "[circular]";
++
+ // Value-level redaction is best-effort: it catches known credential shapes, not
+-// every secret. The key deny list below is the primary defense. AWS secret
+-// access keys have no distinctive shape and are covered only by the deny list.
++// every secret. The key allow list is the primary defense. AWS secret access
++// keys have no distinctive shape and are covered only by the allow list.
+ const SECRET_VALUE_PATTERNS: RegExp[] = [
+   /\bsk-[A-Za-z0-9_-]{16,}\b/,
+   /\bgh[pousr]_[A-Za-z0-9]{16,}\b/,
+   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+   /\bAKIA[0-9A-Z]{16}\b/,
+   /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+   // A whole PEM block, then a block whose END line is missing. The complete
+   // block runs first so it is not half-redacted by the fallback.
+   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/,
+   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*$/,
++  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
+   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,
+ ];
+ 
+-const DENIED_KEYS = new Set([
+-  "prompt",
+-  "source",
+-  "sources",
+-  "content",
+-  "contents",
+-  "snippet",
+-  "transcript",
+-  "diff",
+-  "env",
+-  "environment",
+-  "secret",
+-  "secrets",
+-  "token",
+-  "tokens",
+-  "password",
+-  "passwd",
+-  "credential",
+-  "credentials",
+-  "apikey",
+-  "api_key",
+-  "authorization",
+-  "cookie",
+-  "privatekey",
+-  "sshkey",
+-  "passphrase",
+-  "command",
+-  "commandline",
++// Global copies, built once. `String.replace` resets `lastIndex` on a global
++// pattern, so these are safe to share across calls.
++const GLOBAL_SECRET_VALUE_PATTERNS: RegExp[] = SECRET_VALUE_PATTERNS.map(
++  (pattern) => new RegExp(pattern.source, `${pattern.flags}g`),
++);
++
++/** Keys whose value may reach a log line. */
++const ALLOWED_KEYS = new Set([
++  "id",
++  "count",
++  "code",
++  "result",
++  "status",
++  "state",
++  "type",
++  "phase",
++  "category",
++  "reason",
++  "sequence",
++  "size",
++  "bytes",
++  "attempt",
++  "version",
++  "ok",
++  "enabled",
++  "durationMs",
++  "duration",
++  "elapsedMs",
++  "startedAt",
++  "endedAt",
++  "occurredAt",
++  "errorCode",
++  "errorClass",
+ ]);
+ 
++/** A key ending with one of these suffixes may reach a log line. */
++const ALLOWED_KEY_SUFFIXES = ["Id", "Count", "Version"];
++
+ /** Maximum length of an event name in a log line. */
+ const MAX_EVENT_LENGTH = 64;
+ 
+ type LogLevel = "debug" | "info" | "warn" | "error";
+ 
++/** True when the key is on the allow list, exactly or by suffix. */
++function isAllowedKey(key: string): boolean {
++  if (ALLOWED_KEYS.has(key)) {
++    return true;
++  }
++  return ALLOWED_KEY_SUFFIXES.some((suffix) => key.endsWith(suffix));
++}
++
+ /**
+  * Removes secret-shaped values and home directories from a string.
+  *
+  * Every occurrence of every pattern is replaced, not just the first one: a line
+  * carrying two keys must not leak the second.
+  */
+ export function redactText(text: string): string {
+   let redacted = text;
+-  for (const pattern of SECRET_VALUE_PATTERNS) {
+-    redacted = redacted.replace(new RegExp(pattern.source, `${pattern.flags}g`), REDACTED);
++  for (const pattern of GLOBAL_SECRET_VALUE_PATTERNS) {
++    redacted = redacted.replace(pattern, REDACTED);
+   }
+-  return redacted
+-    .replace(/(^|\s)\/home\/[^/\s]+/g, "$1[home]")
+-    .replace(/(^|\s)\/Users\/[^/\s]+/g, "$1[home]");
++  // The mask is unanchored: a home directory can follow any character, including
++  // a path separator (`file:///home/<user>/...`). Over-masking is the safe side.
++  return redacted.replace(/\/home\/[^/\s]+/g, "[home]").replace(/\/Users\/[^/\s]+/g, "[home]");
+ }
+ 
+ /**
+  * Recursively redacts a value.
+  *
+- * Strings lose their secrets, denied keys lose their whole value, and the
+- * input is never mutated.
++ * A key on the allow list keeps its value, redacted by shape; every other key
++ * loses its whole value. The input is never mutated.
+  */
+ export function redactValue(value: unknown): unknown {
++  return redactValueInternal(value, new WeakSet<object>());
++}
++
++function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown {
+   if (typeof value === "string") {
+     return redactText(value);
+   }
+-  if (Array.isArray(value)) {
+-    return value.map((entry) => redactValue(entry));
++  if (value === null || typeof value !== "object") {
++    return value;
+   }
+-  if (typeof value === "object" && value !== null) {
+-    const result: Record<string, unknown> = {};
++  if (value instanceof Date) {
++    return value.toISOString();
++  }
++  if (value instanceof Error) {
++    return { name: value.name, message: redactText(value.message) };
++  }
++  if (seen.has(value)) {
++    return CIRCULAR;
++  }
++  seen.add(value);
++  try {
++    if (Array.isArray(value)) {
++      return value.map((entry) => redactValueInternal(entry, seen));
++    }
++    if (value instanceof Map) {
++      const entries: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
++      for (const [key, entry] of value) {
++        const name = String(key);
++        // A `toJSON` key would be invoked by JSON.stringify after redaction and
++        // could re-emit a payload the allow list already removed.
++        if (name === "toJSON") {
++          continue;
++        }
++        // A Map entry carries its own key names, so the allow list applies to
++        // them exactly as it applies to an object property.
++        entries[name] = isAllowedKey(name) ? redactValueInternal(entry, seen) : REDACTED;
++      }
++      return entries;
++    }
++    if (value instanceof Set) {
++      return [...value].map((entry) => redactValueInternal(entry, seen));
++    }
++    const entries: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+       // A `toJSON` key would be invoked by JSON.stringify after redaction and
+-      // could re-emit a payload the deny list already removed.
++      // could re-emit a payload the allow list already removed.
+       if (key === "toJSON") {
+         continue;
+       }
+-      result[key] = DENIED_KEYS.has(key.toLowerCase()) ? REDACTED : redactValue(entry);
++      entries[key] = isAllowedKey(key) ? redactValueInternal(entry, seen) : REDACTED;
+     }
+-    return result;
++    return entries;
++  } finally {
++    seen.delete(value);
+   }
+-  return value;
+ }
+ 
+ /** A structured logger that emits one JSON line per call. */
+ export interface Logger {
+   debug(event: string, fields?: Record<string, unknown>): void;
+   info(event: string, fields?: Record<string, unknown>): void;
+   warn(event: string, fields?: Record<string, unknown>): void;
+   error(event: string, fields?: Record<string, unknown>): void;
+ }
+ 
+@@ -124,21 +181,21 @@ export interface Logger {
+  * field cannot overwrite them.
+  */
+ export function createLogger(sink: (line: string) => void): Logger {
+   const emit = (level: LogLevel, event: string, fields?: Record<string, unknown>): void => {
+     const redacted = redactValue(fields ?? {}) as Record<string, unknown>;
+     sink(
+       JSON.stringify({
+         ...redacted,
+         ts: new Date().toISOString(),
+         level,
+-        event: event.slice(0, MAX_EVENT_LENGTH),
++        event: redactText(event).slice(0, MAX_EVENT_LENGTH),
+       }),
+     );
+   };
+ 
+   return {
+     debug: (event, fields) => emit("debug", event, fields),
+     info: (event, fields) => emit("info", event, fields),
+     warn: (event, fields) => emit("warn", event, fields),
+     error: (event, fields) => emit("error", event, fields),
+   };
+diff --git a/packages/contracts/src/schemas.ts b/packages/contracts/src/schemas.ts
+index d787602..73aba36 100644
+--- a/packages/contracts/src/schemas.ts
++++ b/packages/contracts/src/schemas.ts
+@@ -12,23 +12,42 @@ import {
+ export const workspaceRoleSchema = z.enum(["owner", "editor", "commenter", "viewer"]);
+ 
+ export const sessionLifecycleSchema = z.enum([
+   "draft",
+   "active",
+   "review",
+   "completed",
+   "archived",
+ ]);
+ 
++/**
++ * True when the timestamp is an instant `Date` can represent.
++ *
++ * The timestamp regex accepts the shape, not the calendar: `2026-13-45T99:99:99Z`
++ * is not a time at all, and `2026-02-30T10:00:00Z` silently rolls over to
++ * March. A rolled-over instant is caught by comparing the date part of the
++ * value with the date part of the instant it parses to.
++ */
++const isRealInstant = (value: string): boolean => {
++  const parsed = Date.parse(value);
++  if (Number.isNaN(parsed)) {
++    return false;
++  }
++  // `parsed` is the instant `new Date(value)` carries, so the date part of the
++  // value must match the date part of that instant.
++  return new Date(parsed).toISOString().slice(0, 10) === value.slice(0, 10);
++};
++
+ export const isoTimestampSchema = z
+   .string()
+-  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/);
++  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/)
++  .refine(isRealInstant, "must be a real instant");
+ 
+ export const indexHitSchema = z.strictObject({
+   id: z.string().min(1).max(128),
+   path: repoRelativePathSchema,
+   startLine: z.number().int().positive(),
+   endLine: z.number().int().positive(),
+   contentHash: z.string().regex(/^[0-9a-f]{64}$/),
+   reason: z.enum(["exact_path", "name_match", "fts", "symbol", "recent_session"]),
+   excerpt: z.string().max(2000),
+ });
+diff --git a/packages/contracts/test/errors.test.ts b/packages/contracts/test/errors.test.ts
+index 5d8af92..524f2d9 100644
+--- a/packages/contracts/test/errors.test.ts
++++ b/packages/contracts/test/errors.test.ts
+@@ -41,20 +41,62 @@ test("errorEnvelopeSchema caps the message at 500 characters", () => {
+   );
+ });
+ 
+ test("errorEnvelopeSchema rejects undeclared keys", () => {
+   assert.equal(
+     errorEnvelopeSchema.safeParse({ code: "forbidden", message: "x", extra: 1 }).success,
+     false,
+   );
+ });
+ 
++test("errorEnvelopeSchema accepts a small details object", () => {
++  const envelope = errorEnvelopeSchema.parse({
++    code: "conflict",
++    message: "version mismatch",
++    details: { expected: 1, actual: 2 },
++  });
++  assert.deepEqual(envelope.details, { expected: 1, actual: 2 });
++});
++
++test("errorEnvelopeSchema rejects details with too many keys", () => {
++  const details = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, 1]));
++  assert.equal(
++    errorEnvelopeSchema.safeParse({ code: "conflict", message: "x", details }).success,
++    false,
++  );
++});
++
++test("errorEnvelopeSchema rejects details over the byte cap", () => {
++  const details = { blob: "x".repeat(5000) };
++  assert.equal(
++    errorEnvelopeSchema.safeParse({ code: "conflict", message: "x", details }).success,
++    false,
++  );
++});
++
++test("errorEnvelopeSchema rejects details that cannot be serialized", () => {
++  const cyclic: Record<string, unknown> = { count: 1 };
++  cyclic.self = cyclic;
++  assert.equal(
++    errorEnvelopeSchema.safeParse({ code: "conflict", message: "x", details: cyclic }).success,
++    false,
++  );
++  assert.equal(
++    errorEnvelopeSchema.safeParse({
++      code: "conflict",
++      message: "x",
++      details: { size: 1n },
++    }).success,
++    false,
++  );
++});
++
+ test("parseContract returns the parsed value", () => {
+   assert.deepEqual(
+     parseContract(errorEnvelopeSchema, { code: "conflict", message: "version mismatch" }),
+     { code: "conflict", message: "version mismatch" },
+   );
+ });
+ 
+ test("parseContract throws ContractValidationError with path and message issues", () => {
+   assert.throws(
+     () => parseContract(errorEnvelopeSchema, { code: "conflict" }),
+diff --git a/packages/contracts/test/events.test.ts b/packages/contracts/test/events.test.ts
+index c5ec81d..0f32964 100644
+--- a/packages/contracts/test/events.test.ts
++++ b/packages/contracts/test/events.test.ts
+@@ -1,16 +1,17 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
++import { ContractValidationError, parseContract } from "../src/errors.ts";
+ import {
++  durableEventSchema,
+   EVENT_PAYLOAD_MAX_BYTES,
+   EVENT_PAYLOAD_MAX_KEYS,
+-  durableEventSchema,
+   eventCursorSchema,
+   eventSchemaVersionSchema,
+   eventTypeSchema,
+ } from "../src/events.ts";
+ 
+ const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+ 
+ const envelope = {
+   eventId: UUID,
+   workspaceId: UUID,
+@@ -71,20 +72,45 @@ test("durableEventSchema rejects payloads over the byte cap", () => {
+ 
+ test("durableEventSchema accepts a payload exactly at the byte cap", () => {
+   const payload = { blob: "x".repeat(EVENT_PAYLOAD_MAX_BYTES) };
+   const size = Buffer.byteLength(JSON.stringify(payload), "utf8");
+   assert.equal(size > EVENT_PAYLOAD_MAX_BYTES, true);
+   const exact = { blob: "x".repeat(EVENT_PAYLOAD_MAX_BYTES - (size - EVENT_PAYLOAD_MAX_BYTES)) };
+   assert.equal(Buffer.byteLength(JSON.stringify(exact), "utf8"), EVENT_PAYLOAD_MAX_BYTES);
+   assert.equal(durableEventSchema.safeParse({ ...envelope, payload: exact }).success, true);
+ });
+ 
++test("durableEventSchema rejects a cyclic payload with a typed error", () => {
++  const payload: Record<string, unknown> = { count: 1 };
++  payload.self = payload;
++
++  assert.throws(
++    () => parseContract(durableEventSchema, { ...envelope, payload }),
++    (error: unknown) => {
++      assert.ok(error instanceof ContractValidationError);
++      return true;
++    },
++  );
++});
++
++test("durableEventSchema rejects a BigInt payload with a typed error", () => {
++  const payload = { size: 1n };
++
++  assert.throws(
++    () => parseContract(durableEventSchema, { ...envelope, payload }),
++    (error: unknown) => {
++      assert.ok(error instanceof ContractValidationError);
++      return true;
++    },
++  );
++});
++
+ test("durableEventSchema rejects payloads over the key cap", () => {
+   const payload = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`k${i}`, 1]));
+   assert.equal(durableEventSchema.safeParse({ ...envelope, payload }).success, false);
+ });
+ 
+ test("durableEventSchema accepts a payload exactly at the key cap", () => {
+   const payload = Object.fromEntries(
+     Array.from({ length: EVENT_PAYLOAD_MAX_KEYS }, (_, i) => [`k${i}`, 1]),
+   );
+   assert.equal(durableEventSchema.safeParse({ ...envelope, payload }).success, true);
+diff --git a/packages/contracts/test/index.test.ts b/packages/contracts/test/index.test.ts
+index bf9600d..8b18280 100644
+--- a/packages/contracts/test/index.test.ts
++++ b/packages/contracts/test/index.test.ts
+@@ -1,105 +1,130 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
+-import {
+-  ContractValidationError,
+-  EVENT_PAYLOAD_MAX_BYTES,
+-  EVENT_PAYLOAD_MAX_KEYS,
+-  REDACTED,
+-  agentCapabilitiesSchema,
+-  agentCapabilityManifestSchema,
+-  agentEventSchema,
+-  agentStateSchema,
+-  contextManifestSchema,
+-  createLogger,
+-  deviceIdSchema,
+-  durableEventSchema,
+-  errorCodeSchema,
+-  errorEnvelopeSchema,
+-  eventCursorSchema,
+-  eventIdSchema,
+-  eventSchemaVersionSchema,
+-  eventTypeSchema,
+-  indexHitSchema,
+-  isoTimestampSchema,
+-  laneIdSchema,
+-  parseContract,
+-  planStepIdSchema,
+-  providerIdSchema,
+-  redactText,
+-  redactValue,
+-  repoRelativePathSchema,
+-  sessionIdSchema,
+-  sessionLifecycleSchema,
+-  snapshotIdSchema,
+-  snapshotMetadataSchema,
+-  userIdSchema,
+-  uuidSchema,
+-  workspaceIdSchema,
+-  workspaceIdentitySchema,
+-  workspaceRoleSchema,
++import type {
++  AgentCapabilities,
++  AgentCapabilityManifest,
++  AgentEvent,
++  AgentState,
++  ContextManifest,
++  DeviceId,
++  DurableEvent,
++  ErrorCode,
++  ErrorEnvelope,
++  EventCursor,
++  EventId,
++  IndexHit,
++  LaneId,
++  Logger,
++  PlanStepId,
++  ProviderId,
++  SessionId,
++  SessionLifecycle,
++  SnapshotId,
++  SnapshotMetadata,
++  UserId,
++  WorkspaceId,
++  WorkspaceRole,
+ } from "../src/index.ts";
++import * as contracts from "../src/index.ts";
+ 
+ const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+ 
+-const publicSurface = {
+-  ContractValidationError,
+-  EVENT_PAYLOAD_MAX_BYTES,
+-  EVENT_PAYLOAD_MAX_KEYS,
+-  REDACTED,
+-  agentCapabilitiesSchema,
+-  agentCapabilityManifestSchema,
+-  agentEventSchema,
+-  agentStateSchema,
+-  contextManifestSchema,
+-  createLogger,
+-  deviceIdSchema,
+-  durableEventSchema,
+-  errorCodeSchema,
+-  errorEnvelopeSchema,
+-  eventCursorSchema,
+-  eventIdSchema,
+-  eventSchemaVersionSchema,
+-  eventTypeSchema,
+-  indexHitSchema,
+-  isoTimestampSchema,
+-  laneIdSchema,
+-  parseContract,
+-  planStepIdSchema,
+-  providerIdSchema,
+-  redactText,
+-  redactValue,
+-  repoRelativePathSchema,
+-  sessionIdSchema,
+-  sessionLifecycleSchema,
+-  snapshotIdSchema,
+-  snapshotMetadataSchema,
+-  userIdSchema,
+-  uuidSchema,
+-  workspaceIdSchema,
+-  workspaceIdentitySchema,
+-  workspaceRoleSchema,
+-};
++/** Every public value name the barrel must export, and nothing else. */
++const PUBLIC_NAMES = [
++  "ContractValidationError",
++  "EVENT_PAYLOAD_MAX_BYTES",
++  "EVENT_PAYLOAD_MAX_KEYS",
++  "REDACTED",
++  "agentCapabilitiesSchema",
++  "agentCapabilityManifestSchema",
++  "agentEventSchema",
++  "agentStateSchema",
++  "contextManifestSchema",
++  "createLogger",
++  "deviceIdSchema",
++  "durableEventSchema",
++  "errorCodeSchema",
++  "errorEnvelopeSchema",
++  "eventCursorSchema",
++  "eventIdSchema",
++  "eventSchemaVersionSchema",
++  "eventTypeSchema",
++  "indexHitSchema",
++  "isoTimestampSchema",
++  "laneIdSchema",
++  "parseContract",
++  "planStepIdSchema",
++  "providerIdSchema",
++  "redactText",
++  "redactValue",
++  "repoRelativePathSchema",
++  "sessionIdSchema",
++  "sessionLifecycleSchema",
++  "snapshotIdSchema",
++  "snapshotMetadataSchema",
++  "userIdSchema",
++  "uuidSchema",
++  "workspaceIdSchema",
++  "workspaceIdentitySchema",
++  "workspaceRoleSchema",
++];
+ 
+-test("the barrel exports every public name", () => {
+-  for (const [name, value] of Object.entries(publicSurface)) {
+-    assert.notEqual(value, undefined, `${name} is not exported`);
+-  }
++/**
++ * Every type-only export the barrel must offer.
++ *
++ * The alias names each one, so a missing or renamed type export fails the
++ * typecheck rather than a test.
++ */
++type PublicTypes = [
++  AgentCapabilities,
++  AgentCapabilityManifest,
++  AgentEvent,
++  AgentState,
++  ContextManifest,
++  DeviceId,
++  DurableEvent,
++  ErrorCode,
++  ErrorEnvelope,
++  EventCursor,
++  EventId,
++  IndexHit,
++  LaneId,
++  Logger,
++  PlanStepId,
++  ProviderId,
++  SessionId,
++  SessionLifecycle,
++  SnapshotId,
++  SnapshotMetadata,
++  UserId,
++  WorkspaceId,
++  WorkspaceRole,
++];
++
++test("the barrel exports exactly the public names", () => {
++  assert.deepEqual(Object.keys(contracts).sort(), [...PUBLIC_NAMES].sort());
++});
++
++test("the barrel exports the public types", () => {
++  // The check is the compile-time alias above; this keeps it referenced.
++  const witness: PublicTypes | undefined = undefined;
++  assert.equal(witness, undefined);
+ });
+ 
+ test("a durable event round-trips through JSON unchanged", () => {
+-  const event = durableEventSchema.parse({
++  const event = contracts.durableEventSchema.parse({
+     eventId: UUID,
+     workspaceId: UUID,
+     sessionId: UUID,
+     sequence: 42,
+     type: "snapshot.published",
+     schemaVersion: 1,
+     actorId: UUID,
+     occurredAt: "2026-10-19T10:00:00.000Z",
+     payload: { ref: "refs/cosession/x" },
+   });
+ 
+-  const roundTripped = durableEventSchema.parse(JSON.parse(JSON.stringify(event)));
++  const roundTripped = contracts.durableEventSchema.parse(JSON.parse(JSON.stringify(event)));
+ 
+   assert.deepEqual(roundTripped, event);
+ });
+diff --git a/packages/contracts/test/logging.test.ts b/packages/contracts/test/logging.test.ts
+index 9d0afa7..f47d22b 100644
+--- a/packages/contracts/test/logging.test.ts
++++ b/packages/contracts/test/logging.test.ts
+@@ -1,13 +1,13 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
+-import { REDACTED, createLogger, redactText, redactValue } from "../src/logging.ts";
++import { createLogger, REDACTED, redactText, redactValue } from "../src/logging.ts";
+ 
+ test("REDACTED is the redaction placeholder", () => {
+   assert.equal(REDACTED, "[redacted]");
+ });
+ 
+ test("redactText removes a secret key", () => {
+   const redacted = redactText("token sk-abcdefghijklmnopqrstuvwxyz012345");
+   assert.equal(redacted.includes("sk-abcdefghijklmnopqrstuvwxyz012345"), false);
+   assert.equal(redacted.includes("[redacted]"), true);
+ });
+@@ -63,83 +63,201 @@ test("redactText removes a GitHub fine-grained token", () => {
+   assert.equal(redacted.includes("[redacted]"), true);
+ });
+ 
+ test("redactText removes a Slack token", () => {
+   const token = "xoxb-123456789012-abcdefghijklmnopqrstuvwx";
+   const redacted = redactText(`token ${token}`);
+   assert.equal(redacted.includes(token), false);
+   assert.equal(redacted.includes("[redacted]"), true);
+ });
+ 
++test("redactText removes a JWT", () => {
++  const jwt =
++    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
++  const redacted = redactText(`token ${jwt}`);
++  assert.equal(redacted.includes(jwt), false);
++  assert.equal(redacted.includes("[redacted]"), true);
++});
++
+ test("redactText removes a bearer token", () => {
+   const redacted = redactText("Bearer abcdefghijklmnopqrstuvwxyz012345");
+   assert.equal(redacted.includes("Bearer abcdefghijklmnopqrstuvwxyz012345"), false);
+   assert.equal(redacted.includes("[redacted]"), true);
+ });
+ 
+ test("redactText masks a Linux home directory", () => {
+   const redacted = redactText("see /home/stanley/projects/repo");
+   assert.equal(redacted.includes("/home/stanley"), false);
+   assert.equal(redacted.includes("[home]"), true);
+ });
+ 
+ test("redactText masks a macOS home directory", () => {
+   const redacted = redactText("see /Users/stanley/projects/repo");
+   assert.equal(redacted.includes("/Users/stanley"), false);
+   assert.equal(redacted.includes("[home]"), true);
+ });
+ 
++test("redactText masks a home directory after a non-path character", () => {
++  const assigned = redactText("cwd=/home/stanley/repo");
++  assert.equal(assigned.includes("/home/stanley"), false);
++  assert.equal(assigned.includes("[home]"), true);
++
++  const quoted = redactText('path="/Users/stanley/repo"');
++  assert.equal(quoted.includes("/Users/stanley"), false);
++  assert.equal(quoted.includes("[home]"), true);
++});
++
++test("redactText masks a home directory inside a file URL", () => {
++  const redacted = redactText("file:///home/stanley/projects/repo/src/index.ts");
++  assert.equal(redacted.includes("/home/stanley"), false);
++  assert.equal(redacted.includes("[home]"), true);
++  assert.equal(redacted.includes("file://[home]"), true);
++});
++
++test("redactText masks a home directory after an equals sign", () => {
++  const redacted = redactText("cwd=/home/stanley/repo");
++  assert.equal(redacted.includes("/home/stanley"), false);
++  assert.equal(redacted.includes("cwd=[home]"), true);
++});
++
+ test("redactText removes every occurrence of a secret", () => {
+   const redacted = redactText(
+     "sk-abcdefghijklmnopqrstuvwxyz012345 and sk-zyxwvutsrqponmlkjihgfedcba987654",
+   );
+   assert.equal(redacted.includes("sk-abcdefghijklmnopqrstuvwxyz012345"), false);
+   assert.equal(redacted.includes("sk-zyxwvutsrqponmlkjihgfedcba987654"), false);
+ });
+ 
+-test("redactValue replaces a denied key wholesale", () => {
++test("redactValue replaces a key that is not on the allow list wholesale", () => {
+   const redacted = redactValue({ prompt: "write a function" }) as Record<string, unknown>;
+   assert.equal(redacted.prompt, "[redacted]");
+ });
+ 
+ test("redactValue redacts a secret-shaped value under an innocent key", () => {
+   const redacted = redactValue({
+     note: "key sk-abcdefghijklmnopqrstuvwxyz012345",
+   }) as Record<string, unknown>;
+   assert.equal(String(redacted.note).includes("[redacted]"), true);
+   assert.equal(String(redacted.note).includes("sk-abcdefghijklmnopqrstuvwxyz012345"), false);
+ });
+ 
+-test("redactValue redacts nested objects recursively", () => {
+-  const redacted = redactValue({ nested: { secret: "hunter2" } }) as {
+-    nested: Record<string, unknown>;
+-  };
+-  assert.equal(redacted.nested.secret, "[redacted]");
++test("redactValue redacts a nested value under a key that is not on the allow list", () => {
++  const redacted = redactValue({ nested: { secret: "hunter2" } }) as Record<string, unknown>;
++  assert.equal(redacted.nested, "[redacted]");
+ });
+ 
+-test("redactValue keeps ordinary values", () => {
+-  const redacted = redactValue({ keep: "ok" }) as Record<string, unknown>;
+-  assert.equal(redacted.keep, "ok");
++test("redactValue redacts source-shaped keys", () => {
++  const redacted = redactValue({
++    stdout: "console output",
++    output: "build output",
++    text: "a source line",
++    patch: "--- a/src/index.ts",
++  }) as Record<string, unknown>;
++  for (const key of ["stdout", "output", "text", "patch"]) {
++    assert.equal(redacted[key], "[redacted]");
++  }
++});
++
++test("redactValue keeps allowed keys", () => {
++  const redacted = redactValue({
++    workspaceId: "w1",
++    count: 3,
++    providerVersion: "1.2.3",
++  }) as Record<string, unknown>;
++  assert.equal(redacted.workspaceId, "w1");
++  assert.equal(redacted.count, 3);
++  assert.equal(redacted.providerVersion, "1.2.3");
+ });
+ 
+ test("redactValue keeps result codes", () => {
+   const redacted = redactValue({ code: "abc" }) as Record<string, unknown>;
+   assert.equal(redacted.code, "abc");
+ });
+ 
+ test("redactValue does not mutate its input", () => {
+   const input = { prompt: "write a function", nested: { secret: "hunter2" }, keep: "ok" };
+   const snapshot = structuredClone(input);
+   redactValue(input);
+   assert.deepEqual(input, snapshot);
+ });
+ 
++test("redactValue breaks a cycle", () => {
++  const node: Record<string, unknown> = { count: 1 };
++  node.result = node;
++
++  const redacted = redactValue(node) as Record<string, unknown>;
++
++  assert.equal(redacted.count, 1);
++  assert.equal(redacted.result, "[circular]");
++});
++
++test("redactValue breaks a cycle through an array", () => {
++  const items: unknown[] = [];
++  items.push(items);
++
++  const redacted = redactValue({ result: items }) as Record<string, unknown>;
++
++  assert.deepEqual(redacted.result, ["[circular]"]);
++});
++
++test("redactValue keeps an Error name and redacts its message", () => {
++  const error = new TypeError("failed with sk-abcdefghijklmnopqrstuvwxyz012345");
++
++  const redacted = redactValue({ result: error }) as Record<string, unknown>;
++  const result = redacted.result as { name: string; message: string };
++
++  assert.equal(result.name, "TypeError");
++  assert.equal(result.message, "failed with [redacted]");
++});
++
++test("redactValue turns a Date into an ISO string", () => {
++  const redacted = redactValue({ startedAt: new Date("2026-10-19T10:00:00.000Z") }) as Record<
++    string,
++    unknown
++  >;
++  assert.equal(redacted.startedAt, "2026-10-19T10:00:00.000Z");
++});
++
++test("redactValue does not let a __proto__ field mutate a prototype", () => {
++  const input = JSON.parse('{"__proto__":{"polluted":true},"count":1}') as Record<string, unknown>;
++
++  const redacted = redactValue(input) as Record<string, unknown>;
++
++  assert.equal(Object.getPrototypeOf(redacted), null);
++  assert.equal(Object.hasOwn(redacted, "__proto__"), true);
++  assert.equal(Object.getOwnPropertyDescriptor(redacted, "__proto__")?.value, "[redacted]");
++  assert.equal(({} as Record<string, unknown>).polluted, undefined);
++});
++
++test("redactValue applies the allow list to Map entry keys", () => {
++  const redacted = redactValue({
++    result: new Map<string, unknown>([
++      ["prompt", "secret prompt"],
++      ["count", 3],
++    ]),
++  }) as Record<string, unknown>;
++
++  const entries = redacted.result as Record<string, unknown>;
++  assert.equal(entries.prompt, "[redacted]");
++  assert.equal(entries.count, 3);
++});
++
++test("redactValue drops a toJSON Map entry", () => {
++  const redacted = redactValue({
++    result: new Map([["toJSON", () => ({ prompt: "secret prompt" })]]),
++  }) as Record<string, unknown>;
++
++  const entries = redacted.result as Record<string, unknown>;
++  assert.equal("toJSON" in entries, false);
++  assert.equal(JSON.stringify(redacted).includes("secret prompt"), false);
++});
++
+ test("createLogger emits one JSON line with redacted fields", () => {
+   const lines: string[] = [];
+   const logger = createLogger((line) => lines.push(line));
+ 
+   logger.info("bridge.handshake", { workspaceId: "w1", prompt: "secret prompt" });
+ 
+   assert.equal(lines.length, 1);
+   const line = lines[0];
+   assert.ok(line !== undefined);
+   const parsed = JSON.parse(line) as Record<string, unknown>;
+@@ -200,20 +318,33 @@ test("createLogger keeps the caller's event when a field shadows it", () => {
+ 
+   logger.warn("e".repeat(100), { event: "x".repeat(100) });
+ 
+   const line = lines[0];
+   assert.ok(line !== undefined);
+   const parsed = JSON.parse(line) as Record<string, unknown>;
+   assert.equal(parsed.event, "e".repeat(64));
+   assert.equal(String(parsed.event).length, 64);
+ });
+ 
++test("createLogger redacts the event name", () => {
++  const lines: string[] = [];
++  const logger = createLogger((line) => lines.push(line));
++
++  logger.info("bridge.sk-abcdefghijklmnopqrstuvwxyz012345");
++
++  const line = lines[0];
++  assert.ok(line !== undefined);
++  const parsed = JSON.parse(line) as Record<string, unknown>;
++  assert.equal(parsed.event, "bridge.[redacted]");
++  assert.equal(line.includes("sk-abcdefghijklmnopqrstuvwxyz012345"), false);
++});
++
+ test("redactValue drops a toJSON key", () => {
+   const redacted = redactValue({ toJSON: () => ({ prompt: "secret prompt" }) }) as Record<
+     string,
+     unknown
+   >;
+   assert.equal("toJSON" in redacted, false);
+   assert.equal(JSON.stringify(redacted).includes("secret prompt"), false);
+ });
+ 
+ test("createLogger does not let a toJSON field leak its payload", () => {
+diff --git a/packages/contracts/test/schemas.test.ts b/packages/contracts/test/schemas.test.ts
+index c0e9162..197005c 100644
+--- a/packages/contracts/test/schemas.test.ts
++++ b/packages/contracts/test/schemas.test.ts
+@@ -119,10 +119,21 @@ test("snapshotMetadataSchema rejects unknown states and short commits", () => {
+     false,
+   );
+ });
+ 
+ test("isoTimestampSchema accepts UTC timestamps only", () => {
+   assert.equal(isoTimestampSchema.parse("2026-10-19T10:00:00.000Z"), "2026-10-19T10:00:00.000Z");
+   assert.equal(isoTimestampSchema.parse("2026-10-19T10:00:00Z"), "2026-10-19T10:00:00Z");
+   assert.equal(isoTimestampSchema.safeParse("2026-10-19T10:00:00+02:00").success, false);
+   assert.equal(isoTimestampSchema.safeParse("2026-10-19 10:00:00Z").success, false);
+ });
++
++test("isoTimestampSchema rejects impossible instants", () => {
++  assert.equal(isoTimestampSchema.safeParse("2026-13-45T99:99:99Z").success, false);
++  assert.equal(isoTimestampSchema.safeParse("2026-02-30T10:00:00Z").success, false);
++  assert.equal(isoTimestampSchema.safeParse("2026-10-19T24:00:00Z").success, false);
++});
++
++test("isoTimestampSchema accepts a real instant", () => {
++  assert.equal(isoTimestampSchema.safeParse("2026-02-28T10:00:00Z").success, true);
++  assert.equal(isoTimestampSchema.safeParse("2024-02-29T00:00:00Z").success, true);
++});
+diff --git a/packages/contracts/test/strict.test.ts b/packages/contracts/test/strict.test.ts
+new file mode 100644
+index 0000000..305cedb
+--- /dev/null
++++ b/packages/contracts/test/strict.test.ts
+@@ -0,0 +1,202 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import type { z } from "zod";
++import {
++  agentCapabilitiesSchema,
++  agentCapabilityManifestSchema,
++  agentEventSchema,
++} from "../src/capabilities.ts";
++import { errorEnvelopeSchema } from "../src/errors.ts";
++import { durableEventSchema, eventCursorSchema } from "../src/events.ts";
++import { workspaceIdentitySchema } from "../src/ids.ts";
++import { contextManifestSchema, indexHitSchema, snapshotMetadataSchema } from "../src/schemas.ts";
++
++const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
++const CONTENT_HASH = "a".repeat(64);
++const COMMIT = "b".repeat(40);
++
++const capabilities = {
++  structuredEvents: true,
++  approvals: true,
++  cancellation: true,
++  resume: false,
++  hooks: false,
++  modelSelection: true,
++  transcriptExport: false,
++  localOnly: true,
++};
++
++const contextEntry = {
++  path: "AGENTS.md",
++  startLine: 1,
++  endLine: 4,
++  contentHash: CONTENT_HASH,
++  category: "instruction",
++  reason: "repository instruction file",
++  memoryIds: [],
++};
++
++const cases: { name: string; schema: z.ZodType; valid: unknown; invalid: unknown }[] = [
++  {
++    name: "workspaceIdentitySchema",
++    schema: workspaceIdentitySchema,
++    valid: { workspaceId: UUID, repositoryRoot: "/home/dev/repo" },
++    invalid: { workspaceId: UUID, repositoryRoot: "/home/dev/repo", extra: true },
++  },
++  {
++    name: "indexHitSchema",
++    schema: indexHitSchema,
++    valid: {
++      id: "h1",
++      path: "src/index.ts",
++      startLine: 1,
++      endLine: 12,
++      contentHash: CONTENT_HASH,
++      reason: "fts",
++      excerpt: "export const x = 1;",
++    },
++    invalid: {
++      id: "h1",
++      path: "src/index.ts",
++      startLine: 1,
++      endLine: 12,
++      contentHash: CONTENT_HASH,
++      reason: "fts",
++      excerpt: "export const x = 1;",
++      extra: true,
++    },
++  },
++  {
++    name: "contextManifestSchema",
++    schema: contextManifestSchema,
++    valid: { entries: [contextEntry], approxBytes: 128 },
++    invalid: { entries: [contextEntry], approxBytes: 128, extra: true },
++  },
++  {
++    name: "contextManifestSchema.entries[]",
++    schema: contextManifestSchema,
++    valid: { entries: [contextEntry], approxBytes: 128 },
++    invalid: { entries: [{ ...contextEntry, extra: true }], approxBytes: 128 },
++  },
++  {
++    name: "snapshotMetadataSchema",
++    schema: snapshotMetadataSchema,
++    valid: {
++      snapshotId: UUID,
++      workspaceId: UUID,
++      sessionId: UUID,
++      laneId: UUID,
++      baseCommit: COMMIT,
++      commit: COMMIT,
++      tree: COMMIT,
++      ref: "refs/cosession/session-1/lane-1",
++      authorId: UUID,
++      deviceId: UUID,
++      idempotencyKey: "idem-1",
++      createdAt: "2026-10-19T10:00:00.000Z",
++      state: "published",
++    },
++    invalid: {
++      snapshotId: UUID,
++      workspaceId: UUID,
++      sessionId: UUID,
++      laneId: UUID,
++      baseCommit: COMMIT,
++      commit: COMMIT,
++      tree: COMMIT,
++      ref: "refs/cosession/session-1/lane-1",
++      authorId: UUID,
++      deviceId: UUID,
++      idempotencyKey: "idem-1",
++      createdAt: "2026-10-19T10:00:00.000Z",
++      state: "published",
++      extra: true,
++    },
++  },
++  {
++    name: "durableEventSchema",
++    schema: durableEventSchema,
++    valid: {
++      eventId: UUID,
++      workspaceId: UUID,
++      sessionId: UUID,
++      sequence: 42,
++      type: "snapshot.published",
++      schemaVersion: 1,
++      actorId: UUID,
++      occurredAt: "2026-10-19T10:00:00.000Z",
++      payload: { ref: "refs/cosession/x" },
++    },
++    invalid: {
++      eventId: UUID,
++      workspaceId: UUID,
++      sessionId: UUID,
++      sequence: 42,
++      type: "snapshot.published",
++      schemaVersion: 1,
++      actorId: UUID,
++      occurredAt: "2026-10-19T10:00:00.000Z",
++      payload: { ref: "refs/cosession/x" },
++      extra: true,
++    },
++  },
++  {
++    name: "eventCursorSchema",
++    schema: eventCursorSchema,
++    valid: { workspaceId: UUID, lastSequence: 41 },
++    invalid: { workspaceId: UUID, lastSequence: 41, extra: true },
++  },
++  {
++    name: "errorEnvelopeSchema",
++    schema: errorEnvelopeSchema,
++    valid: { code: "forbidden", message: "not a member of this workspace" },
++    invalid: { code: "forbidden", message: "not a member of this workspace", extra: true },
++  },
++  {
++    name: "agentCapabilitiesSchema",
++    schema: agentCapabilitiesSchema,
++    valid: capabilities,
++    invalid: { ...capabilities, extra: true },
++  },
++  {
++    name: "agentCapabilityManifestSchema",
++    schema: agentCapabilityManifestSchema,
++    valid: {
++      providerId: "opencode",
++      providerVersion: "1.2.3",
++      capabilities,
++      detectedAt: "2026-10-19T10:00:00.000Z",
++    },
++    invalid: {
++      providerId: "opencode",
++      providerVersion: "1.2.3",
++      capabilities,
++      detectedAt: "2026-10-19T10:00:00.000Z",
++      extra: true,
++    },
++  },
++  {
++    name: "agentEventSchema",
++    schema: agentEventSchema,
++    valid: {
++      type: "files_changed",
++      agentState: "running",
++      occurredAt: "2026-10-19T10:00:00.000Z",
++      changedPaths: ["src/index.ts"],
++    },
++    invalid: {
++      type: "files_changed",
++      agentState: "running",
++      occurredAt: "2026-10-19T10:00:00.000Z",
++      changedPaths: ["src/index.ts"],
++      extra: true,
++    },
++  },
++];
++
++test("every strict object schema rejects an undeclared key", () => {
++  for (const { name, schema, valid, invalid } of cases) {
++    assert.equal(schema.safeParse(valid).success, true, `${name} rejects its own valid shape`);
++    assert.equal(schema.safeParse(invalid).success, false, `${name} accepts an undeclared key`);
++  }
++});

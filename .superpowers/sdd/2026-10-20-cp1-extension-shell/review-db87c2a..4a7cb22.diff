@@ -1,0 +1,553 @@
+# Review package: db87c2a..HEAD
+
+## Commits
+4a7cb22 feat(extension): add the pure shell state model
+70b9695 docs: sweep the stale extension bundle name in the CP1.3 plan
+4b298da docs: sweep the stale extension bundle name in the CP1.3 plan
+
+## Files changed
+ apps/desktop-extension/src/shell/model.ts          | 209 +++++++++++++++++++++
+ apps/desktop-extension/test/model.test.ts          | 196 +++++++++++++++++++
+ .../plans/2026-10-20-cp1-extension-shell.md        |  12 +-
+ 3 files changed, 411 insertions(+), 6 deletions(-)
+
+## Diff
+diff --git a/apps/desktop-extension/src/shell/model.ts b/apps/desktop-extension/src/shell/model.ts
+new file mode 100644
+index 0000000..21241dc
+--- /dev/null
++++ b/apps/desktop-extension/src/shell/model.ts
+@@ -0,0 +1,209 @@
++import * as path from "node:path";
++
++/** What the local bridge is doing right now. */
++export type BridgeStatus = "idle" | "connecting" | "connected" | "failed" | "refused";
++
++/** How many folders the window is open on. */
++export type WorkspaceKind = "empty" | "single" | "multi";
++
++/** Everything the shell shows, derived from the editor's state. */
++export interface ShellState {
++  workspace: WorkspaceKind;
++  workspaceLabel: string;
++  workspaceDetail: string;
++  isTrusted: boolean;
++  bridge: BridgeStatus;
++  bridgeDetail: string;
++}
++
++/** One row of the collaboration view. */
++export interface ShellViewItem {
++  id: string;
++  label: string;
++  description: string;
++  tooltip: string;
++  iconId: string;
++  commandId?: string;
++  warning: boolean;
++}
++
++/** What the status bar shows. */
++export interface StatusBarPresentation {
++  text: string;
++  tooltip: string;
++  iconId: string;
++  themeColorId: string | null;
++}
++
++/** The warning color the shell uses for a state the user has to act on. */
++const WARNING_COLOR = "statusBarItem.warningForeground";
++
++/**
++ * Derive the shell state from the editor's state.
++ *
++ * The folders arrive as paths, so the label names the folder and the detail
++ * names where it is.
++ */
++export const deriveShellState = (input: {
++  workspaceFolders: readonly string[];
++  isTrusted: boolean;
++  bridge: BridgeStatus;
++  bridgeDetail?: string;
++}): ShellState => {
++  const folders = input.workspaceFolders;
++  const workspace: WorkspaceKind =
++    folders.length === 0 ? "empty" : folders.length === 1 ? "single" : "multi";
++  const firstName = folders.length > 0 ? path.basename(folders[0] ?? "") : "";
++  const workspaceLabel =
++    workspace === "empty"
++      ? "No folder open"
++      : workspace === "single"
++        ? firstName
++        : `${firstName} +${folders.length - 1} more`;
++  return {
++    workspace,
++    workspaceLabel,
++    workspaceDetail: folders.join(", "),
++    isTrusted: input.isTrusted,
++    bridge: input.bridge,
++    bridgeDetail: input.bridgeDetail ?? "",
++  };
++};
++
++/** The view item of the bridge, per status. */
++const BRIDGE_ITEM: Record<BridgeStatus, { label: string; iconId: string; warning: boolean }> = {
++  connected: { label: "Local bridge: Connected", iconId: "vm-connect", warning: false },
++  connecting: { label: "Local bridge: Connecting…", iconId: "vm-connect", warning: false },
++  idle: { label: "Local bridge: Not running", iconId: "vm-outline", warning: false },
++  failed: { label: "Local bridge: Unavailable", iconId: "error", warning: true },
++  refused: {
++    label: "Local bridge: Blocked — workspace is not trusted",
++    iconId: "lock",
++    warning: true,
++  },
++};
++
++/**
++ * The rows of the collaboration view.
++ *
++ * Every row names the state and, through its description, what to do next.
++ */
++export const shellViewItems = (state: ShellState): ShellViewItem[] => {
++  const trust = state.isTrusted
++    ? {
++        label: "Workspace trust: Trusted",
++        description: "Local actions are allowed.",
++        iconId: "unlock",
++        warning: false,
++      }
++    : {
++        label: "Workspace trust: Untrusted — local actions are paused",
++        description: "Local actions are paused until this workspace is trusted.",
++        iconId: "lock",
++        warning: true,
++      };
++  const bridge = BRIDGE_ITEM[state.bridge];
++  const items: ShellViewItem[] = [
++    {
++      id: "workspace",
++      label: state.workspaceLabel,
++      description: state.workspaceDetail,
++      tooltip: state.workspaceDetail.length > 0 ? state.workspaceDetail : state.workspaceLabel,
++      iconId: state.workspace === "single" ? "folder-opened" : "folder",
++      warning: false,
++    },
++    {
++      id: "trust",
++      label: trust.label,
++      description: trust.description,
++      tooltip: trust.description,
++      iconId: trust.iconId,
++      warning: trust.warning,
++    },
++    {
++      id: "bridge",
++      label: bridge.label,
++      description: state.bridgeDetail,
++      tooltip: state.bridgeDetail.length > 0 ? state.bridgeDetail : bridge.label,
++      iconId: bridge.iconId,
++      warning: bridge.warning,
++    },
++    {
++      id: "signIn",
++      label: "Sign in",
++      description: "Not signed in",
++      tooltip: "Not signed in",
++      iconId: "sign-in",
++      commandId: "codehaven.signIn",
++      warning: false,
++    },
++    {
++      id: "missionControl",
++      label: "Open Mission Control",
++      description: "Session overview, lanes, and plan appear here",
++      tooltip: "Session overview, lanes, and plan appear here",
++      iconId: "dashboard",
++      commandId: "codehaven.openMissionControl",
++      warning: false,
++    },
++  ];
++  return items;
++};
++
++/** The status bar, per bridge status. */
++const STATUS_BAR: Record<
++  BridgeStatus,
++  { text: string; tooltip: string; iconId: string; themeColorId: string | null }
++> = {
++  connected: {
++    text: "$(vm-connect) Codehaven",
++    tooltip: "Codehaven: local bridge connected",
++    iconId: "vm-connect",
++    themeColorId: null,
++  },
++  connecting: {
++    text: "$(vm-connect) Codehaven …",
++    tooltip: "Codehaven: connecting to the local bridge",
++    iconId: "vm-connect",
++    themeColorId: null,
++  },
++  idle: {
++    text: "$(vm-outline) Codehaven",
++    tooltip: "Codehaven: local bridge not running",
++    iconId: "vm-outline",
++    themeColorId: null,
++  },
++  failed: {
++    text: "$(error) Codehaven",
++    tooltip: "Codehaven: the local bridge is unavailable",
++    iconId: "error",
++    themeColorId: WARNING_COLOR,
++  },
++  refused: {
++    text: "$(lock) Codehaven",
++    tooltip: "Codehaven: the local bridge is blocked until this workspace is trusted",
++    iconId: "lock",
++    themeColorId: WARNING_COLOR,
++  },
++};
++
++/**
++ * The status bar presentation.
++ *
++ * An untrusted workspace warns even when the bridge is fine, because the
++ * local actions are what the trust gates.
++ */
++export const statusBarPresentation = (state: ShellState): StatusBarPresentation => {
++  const base = STATUS_BAR[state.bridge];
++  if (state.isTrusted) {
++    return base;
++  }
++  return {
++    ...base,
++    tooltip:
++      state.bridge === "refused"
++        ? "Codehaven: the local bridge is blocked because this workspace is not trusted"
++        : "Codehaven: this workspace is not trusted, so local actions are paused",
++    themeColorId: WARNING_COLOR,
++  };
++};
+diff --git a/apps/desktop-extension/test/model.test.ts b/apps/desktop-extension/test/model.test.ts
+new file mode 100644
+index 0000000..9ffb0a2
+--- /dev/null
++++ b/apps/desktop-extension/test/model.test.ts
+@@ -0,0 +1,196 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import {
++  type BridgeStatus,
++  deriveShellState,
++  type ShellState,
++  shellViewItems,
++  statusBarPresentation,
++} from "../src/shell/model.ts";
++
++/** The command ids the manifest contributes; a view item may only name one of them. */
++const COMMAND_IDS = [
++  "codehaven.connectBridge",
++  "codehaven.disconnectBridge",
++  "codehaven.signIn",
++  "codehaven.openMissionControl",
++];
++
++const derive = (
++  workspaceFolders: readonly string[],
++  isTrusted: boolean,
++  bridge: BridgeStatus,
++  bridgeDetail?: string,
++): ShellState =>
++  deriveShellState({
++    workspaceFolders,
++    isTrusted,
++    bridge,
++    ...(bridgeDetail === undefined ? {} : { bridgeDetail }),
++  });
++
++/** The view item with the given id. */
++const item = (state: ShellState, id: string) => {
++  const found = shellViewItems(state).find((entry) => entry.id === id);
++  assert.ok(found !== undefined, `no view item with the id "${id}"`);
++  return found;
++};
++
++const STATES = {
++  empty: derive([], true, "idle"),
++  single: derive(["/home/ada/project"], true, "idle"),
++  multi: derive(["/home/ada/alpha", "/home/ada/beta"], true, "idle"),
++  untrusted: derive(["/home/ada/project"], false, "idle"),
++  connected: derive(["/home/ada/project"], true, "connected"),
++  failed: derive(["/home/ada/project"], true, "failed", "The local bridge could not be reached."),
++  refused: derive(["/home/ada/project"], false, "refused"),
++};
++
++test("deriveShellState maps the open folders to a workspace kind and a label", async (t) => {
++  const cases = [
++    { folders: [], kind: "empty", label: "No folder open" },
++    { folders: ["/home/ada/project"], kind: "single", label: "project" },
++    { folders: ["/home/ada/alpha", "/home/ada/beta"], kind: "multi", label: "alpha +1 more" },
++  ];
++
++  for (const expected of cases) {
++    await t.test(expected.kind, () => {
++      const state = derive(expected.folders, true, "idle");
++      assert.equal(state.workspace, expected.kind);
++      assert.equal(state.workspaceLabel, expected.label);
++    });
++  }
++});
++
++test("deriveShellState lists the open folders as the workspace detail", async (t) => {
++  await t.test("no folder", () => {
++    assert.equal(STATES.empty.workspaceDetail, "");
++  });
++
++  await t.test("one folder", () => {
++    assert.equal(STATES.single.workspaceDetail, "/home/ada/project");
++  });
++
++  await t.test("two folders name both", () => {
++    assert.equal(STATES.multi.workspaceDetail, "/home/ada/alpha, /home/ada/beta");
++  });
++});
++
++test("the empty state names the missing folder and the trust state", () => {
++  const labels = shellViewItems(STATES.empty).map((entry) => entry.label);
++
++  assert.ok(labels.includes("No folder open"), `no "No folder open" item in ${labels.join(", ")}`);
++  assert.ok(
++    labels.some((label) => /trust/i.test(label)),
++    `no trust item in ${labels.join(", ")}`,
++  );
++});
++
++test("the untrusted state warns and names the trust state", () => {
++  const trust = item(STATES.untrusted, "trust");
++
++  assert.equal(trust.warning, true);
++  assert.match(trust.label, /trust/i);
++});
++
++test("the connected bridge state says so", () => {
++  const bridge = item(STATES.connected, "bridge");
++
++  assert.match(bridge.label, /bridge/i);
++  assert.match(bridge.label, /connected/i);
++  assert.equal(bridge.warning, false);
++});
++
++test("the failed bridge state warns and carries the detail", () => {
++  const bridge = item(STATES.failed, "bridge");
++
++  assert.equal(bridge.warning, true);
++  assert.equal(bridge.description, "The local bridge could not be reached.");
++});
++
++test("the refused bridge state warns and names the trust state", () => {
++  const bridge = item(STATES.refused, "bridge");
++
++  assert.equal(bridge.warning, true);
++  assert.match(bridge.label, /trust/i);
++});
++
++test("every view item names an icon and only a contributed command", async (t) => {
++  for (const [name, state] of Object.entries(STATES)) {
++    await t.test(name, () => {
++      for (const entry of shellViewItems(state)) {
++        assert.ok(entry.iconId.length > 0, `the item "${entry.id}" has no icon`);
++        if (entry.commandId !== undefined) {
++          assert.ok(
++            COMMAND_IDS.includes(entry.commandId),
++            `the item "${entry.id}" names the unknown command "${entry.commandId}"`,
++          );
++        }
++      }
++    });
++  }
++});
++
++test("the sign-in and mission-control items carry their commands", () => {
++  const signIn = item(STATES.empty, "signIn");
++  const missionControl = item(STATES.empty, "missionControl");
++
++  assert.equal(signIn.commandId, "codehaven.signIn");
++  assert.equal(signIn.description, "Not signed in");
++  assert.equal(missionControl.commandId, "codehaven.openMissionControl");
++  assert.equal(missionControl.description, "Session overview, lanes, and plan appear here");
++});
++
++test("the status bar shows the state of the bridge", async (t) => {
++  const cases: {
++    bridge: BridgeStatus;
++    text: string;
++    iconId: string;
++    themeColorId: string | null;
++  }[] = [
++    {
++      bridge: "connected",
++      text: "$(vm-connect) Codehaven",
++      iconId: "vm-connect",
++      themeColorId: null,
++    },
++    {
++      bridge: "connecting",
++      text: "$(vm-connect) Codehaven …",
++      iconId: "vm-connect",
++      themeColorId: null,
++    },
++    { bridge: "idle", text: "$(vm-outline) Codehaven", iconId: "vm-outline", themeColorId: null },
++    {
++      bridge: "failed",
++      text: "$(error) Codehaven",
++      iconId: "error",
++      themeColorId: "statusBarItem.warningForeground",
++    },
++    {
++      bridge: "refused",
++      text: "$(lock) Codehaven",
++      iconId: "lock",
++      themeColorId: "statusBarItem.warningForeground",
++    },
++  ];
++
++  for (const expected of cases) {
++    await t.test(expected.bridge, () => {
++      const status = statusBarPresentation(derive(["/home/ada/project"], true, expected.bridge));
++
++      assert.match(status.text, /Codehaven/);
++      assert.equal(status.text, expected.text);
++      assert.equal(status.iconId, expected.iconId);
++      assert.equal(status.themeColorId, expected.themeColorId);
++      assert.ok(status.tooltip.length > 0, "the status bar has no tooltip");
++    });
++  }
++});
++
++test("the status bar warns about an untrusted workspace", () => {
++  const status = statusBarPresentation(STATES.untrusted);
++
++  assert.equal(status.themeColorId, "statusBarItem.warningForeground");
++  assert.match(status.tooltip, /not trusted|untrusted/i);
++});
+diff --git a/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md b/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
+index 2e1c803..0b440dd 100644
+--- a/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
++++ b/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
+@@ -32,31 +32,31 @@
+ - The VS Code fork in `vscode/` stays outside this workspace, outside Biome's scan, and outside every build.
+ 
+ ## Review Focus
+ 
+ The five failure classes most likely to hurt a user even when the happy path works. Each line is pinned by a test in the task that owns the code.
+ 
+ 1. **The editor becomes unusable in a degraded state.** No folder open, a multi-root folder, an untrusted folder, and a bridge that is not running must each leave a coherent, readable shell — never a blank panel, a spinner, or an exception.
+ 2. **Local execution without an explicit user action.** Opening a workspace, granting trust, or activating the window must not start the bridge, spawn a process, run Git, or make a network request. A user who never asks for collaboration gets a static editor.
+ 3. **The untrusted-workspace boundary.** In an untrusted workspace the extension must refuse to connect the bridge, must say why, and must not be recoverable into a connected state without trust being granted.
+ 4. **A state the user cannot act on.** Every state shown in the view or the status bar must name the next action, and every action must be reachable. The status bar is never the only place an error appears.
+-5. **A shipped bundle that does not match the source.** The packaged `dist/extension.js` must contain the shell's code, must keep `vscode` external (the editor provides it), and must not resolve the workspace packages at runtime.
++5. **A shipped bundle that does not match the source.** The packaged `dist/extension.cjs` must contain the shell's code, must keep `vscode` external (the editor provides it), and must not resolve the workspace packages at runtime.
+ 
+ ---
+ 
+ ## File Structure
+ 
+ ```
+ apps/desktop-extension/
+   package.json                 # VS Code extension manifest + npm workspace manifest
+   tsconfig.json                # app types: node + vscode; emits to dist/tsc (esbuild owns dist/)
+-  esbuild.config.mjs           # bundle config: entry src/extension.ts, out dist/extension.js, vscode external
++  esbuild.config.mjs           # bundle config: entry src/extension.ts, out dist/extension.cjs, vscode external
+   src/extension.ts             # the ONLY file that imports vscode; builds the host and activates the shell
+   src/shell/host.ts            # the ShellHost interface the shell needs from the editor
+   src/shell/model.ts           # pure: ShellState, deriveShellState, view items, status bar presentation
+   src/shell/bridge-manager.ts  # pure: bridge state machine, explicit-action gate, untrusted refusal
+   src/shell/activate.ts        # pure: command registration, state wiring, controller
+   src/shell/commands.ts        # command ids
+   src/shell/vscode-host.ts     # the vscode adapter: descriptors -> TreeItem / StatusBarItem / ThemeIcon
+   test/model.test.ts
+   test/bridge-manager.test.ts
+   test/activate.test.ts
+@@ -74,21 +74,21 @@ apps/desktop-extension/
+ - Modify: `apps/desktop-extension/package.json`
+ - Modify: `apps/desktop-extension/tsconfig.json`
+ - Create: `apps/desktop-extension/esbuild.config.mjs`
+ - Create: `apps/desktop-extension/test/bundle.test.ts`
+ - Modify: `packages/contracts/src/bridge.ts` (+ its test), `packages/contracts/src/index.ts`
+ 
+ **Interfaces:**
+ - Consumes: the existing `apps/desktop-extension/src/bridge-client/` client.
+ - Produces:
+   - `BRIDGE_SESSION_FILE_NAME = "session.json"` and `bridgeSessionDirectoryName(username: string): string` (returns `codehaven-bridge-<username>`) in `packages/contracts/src/bridge.ts`, re-exported from the barrel.
+-  - The extension manifest: `main` → `./dist/extension.js`, `engines.vscode` → `^1.140.0`, `contributes` (activity bar container, a tree view, four commands, one configuration property), and the scripts `build` (esbuild) and `watch` (esbuild --watch).
++  - The extension manifest: `main` → `./dist/extension.cjs`, `engines.vscode` → `^1.140.0`, `contributes` (activity bar container, a tree view, four commands, one configuration property), and the scripts `build` (esbuild) and `watch` (esbuild --watch).
+   - `apps/desktop-extension/esbuild.config.mjs` exporting the esbuild options object (typed with a `/** @type {import("esbuild").BuildOptions} */` annotation).
+   - `dist/extension.cjs` — a CommonJS bundle with `vscode` external.
+ 
+ - [ ] **Step 1: Write the failing bundle test**
+ 
+ `apps/desktop-extension/test/bundle.test.ts`:
+ 
+ - Import `build` from `esbuild` and run the bundle programmatically into a temp outfile using the exported options from `esbuild.config.mjs` (override `outfile` and `write: false`).
+ - Assert the output is non-empty and contains `require("vscode")` — the editor provides that module, so it must stay external.
+ - Assert the output does NOT contain the string `@codehaven/contracts` — the workspace package must be BUNDLED, not resolved at runtime.
+@@ -240,21 +240,21 @@ if (isEntryPoint) {
+   }
+ }
+ ```
+ 
+ The module MUST NOT build when it is merely imported — the test imports it to read `options`. Use the entry-point guard above (`pathToFileURL` comes from `node:url`).
+ 
+ - [ ] **Step 6: Run the checks**
+ 
+ Run: `node --test apps/desktop-extension/test/bundle.test.ts && pnpm --filter @codehaven/desktop-extension build && pnpm typecheck && pnpm test && pnpm lint && pnpm format:check`
+ 
+-Expected: everything exits 0; `apps/desktop-extension/dist/extension.js` exists.
++Expected: everything exits 0; `apps/desktop-extension/dist/extension.cjs` exists.
+ 
+ - [ ] **Step 7: Commit**
+ 
+ ```bash
+ git add apps/desktop-extension packages/contracts pnpm-lock.yaml
+ git commit -m "feat(extension): add the extension manifest and bundle pipeline"
+ ```
+ 
+ ---
+ 
+@@ -474,21 +474,21 @@ git commit -m "feat(extension): add the shell activation and commands"
+ ---
+ 
+ ### Task 5: The VS Code adapter and the shipped extension entry point
+ 
+ **Files:**
+ - Create: `apps/desktop-extension/src/shell/vscode-host.ts`, `apps/desktop-extension/src/extension.ts`
+ - Create: `apps/desktop-extension/test/manifest.test.ts`
+ 
+ **Interfaces:**
+ - Consumes: `ShellHost`, `activateShell`, `COMMAND_IDS`, the model, and the bridge client (`connectBridge` from `./bridge-client/client.ts`).
+-- Produces: `dist/extension.js` — the packaged extension.
++- Produces: `dist/extension.cjs` — the packaged extension.
+ 
+ - [ ] **Step 1: Write the failing test**
+ 
+ `apps/desktop-extension/test/manifest.test.ts`:
+ 
+ - Read `apps/desktop-extension/package.json` and assert:
+   - `main` is `"./dist/extension.cjs"`;
+   - `engines.vscode` is present;
+   - the manifest's `type`/`main` pair is loadable: `main.endsWith(".cjs")` OR `type !== "module"`;
+   - the four contributed command ids are exactly `COMMAND_IDS`' values (imported from `../src/shell/commands.ts`);
+@@ -575,13 +575,13 @@ git commit -m "feat(extension): add the VS Code adapter and extension entry poin
+ - [ ] `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, and `pnpm build` all exit 0.
+ 
+ ## Follow-on Plans (not part of this plan)
+ 
+ 1. **CP1.5 — Fork integration seam.** The editor-hosted smoke tests for the five shell states (empty window, normal workspace, multi-root, untrusted, offline) — a real editor, a real window, `xvfb` in CI — plus the CI artifact install of this extension into the fork build, the fork patch inventory, and the pinned editor version. The states are already unit-tested here; what remains is the editor-hosted proof.
+ 2. **CP2 — Identity, workspaces, invites, and roles.** Replaces the sign-in placeholder with a real sign-in, and gives the workspace the identity the shell shows.
+ 3. **CP3 — Sessions, plan, lanes, activity, and realtime.** Replaces the "Mission Control is not available yet" message with the real session overview.
+ 
+ ## Implementation Amendments (recorded after execution)
+ 
+-1. **The bundle is `dist/extension.cjs`, not `dist/extension.js`.** The package is `"type": "module"` and the editor decides how to load an extension entry point by its file extension: a `.cjs` entry point is loaded with `require`, anything else with `import()`. A `.js` entry point under `"type": "module"` would therefore be loaded as ESM, and the bundle's `require("vscode")` would throw `ReferenceError: require is not defined in ES module scope` on activation. The alternative remedies (a nested `dist/package.json` with `{"type":"commonjs"}`, or an ESM bundle) either depend on Node's CommonJS named-export detection — which can fail SILENTLY, leaving an extension that never activates — or contradict the CommonJS constraint. Cost if wrong: the bundle file name changes and `main` follows it.
++1. **The bundle is `dist/extension.cjs`, not `dist/extension.cjs`.** The package is `"type": "module"` and the editor decides how to load an extension entry point by its file extension: a `.cjs` entry point is loaded with `require`, anything else with `import()`. A `.js` entry point under `"type": "module"` would therefore be loaded as ESM, and the bundle's `require("vscode")` would throw `ReferenceError: require is not defined in ES module scope` on activation. The alternative remedies (a nested `dist/package.json` with `{"type":"commonjs"}`, or an ESM bundle) either depend on Node's CommonJS named-export detection — which can fail SILENTLY, leaving an extension that never activates — or contradict the CommonJS constraint. Cost if wrong: the bundle file name changes and `main` follows it.
+ 2. **The activity-bar container icon is `$(organization)`, not `organization`.** A bare string is not a codicon reference: the editor's `ThemeIcon.fromString` only matches the `$(name)` form, so a bare value is treated as a FILE PATH relative to the extension and the container renders no icon. Cost if wrong: one manifest value.
+ 3. **The bundle test asserts the INTENT of "no `node_modules`", not the literal string.** esbuild writes a path comment per bundled file and pnpm's store path contains `node_modules`, so the literal assertion can never hold. The shipped test strips the comments and asserts that no `node_modules` appears in the emitted code and that every `require()` targets a builtin or `vscode` — a stronger check than the original wording.

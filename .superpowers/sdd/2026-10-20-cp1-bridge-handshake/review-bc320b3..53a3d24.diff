@@ -1,0 +1,1025 @@
+# Review package: bc320b3..HEAD
+
+## Commits
+53a3d24 docs: give the bridge plan a session directory argument
+4fa46fb fix(bridge): own the version policy, the session directory, and shutdown safety
+843a56d docs: move the version policy into the bridge and give it its own session directory
+
+## Files changed
+ apps/local-agent-bridge/src/main.ts                |  67 +++++--
+ apps/local-agent-bridge/src/process-registry.ts    |  18 +-
+ apps/local-agent-bridge/src/server.ts              | 106 ++++++-----
+ apps/local-agent-bridge/test/server.test.ts        | 195 +++++++++++++++++++--
+ .../plans/2026-10-20-cp1-bridge-handshake.md       |  13 +-
+ packages/contracts/src/bridge.ts                   |   5 +-
+ packages/contracts/test/bridge.test.ts             |  18 +-
+ 7 files changed, 329 insertions(+), 93 deletions(-)
+
+## Diff
+diff --git a/apps/local-agent-bridge/src/main.ts b/apps/local-agent-bridge/src/main.ts
+index 4861680..0c65247 100644
+--- a/apps/local-agent-bridge/src/main.ts
++++ b/apps/local-agent-bridge/src/main.ts
+@@ -1,48 +1,57 @@
+ import { randomBytes } from "node:crypto";
+-import { mkdirSync, rmSync } from "node:fs";
++import { chmodSync, mkdirSync, rmSync } from "node:fs";
++import os from "node:os";
+ import path from "node:path";
+ import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
+ import { BRIDGE_VERSION, createBridgeServer } from "./server.ts";
+ import { removeSessionFile, writeSessionFile } from "./session-file.ts";
+ import { createWorkspaceRegistry } from "./workspace.ts";
+ 
+ interface Options {
+   socket: string | null;
++  sessionDir: string | null;
+   workspaces: string[];
+   version: boolean;
+ }
+ 
+-const USAGE = "usage: --socket <path> --workspace <root> [--workspace <root> ...]";
++const USAGE =
++  "usage: --socket <path> [--session-dir <path>] --workspace <root> [--workspace <root> ...]";
++
++/** The private per-user directory the bridge keeps its session file in. */
++const defaultSessionDir = (): string =>
++  path.join(os.tmpdir(), `codehaven-bridge-${os.userInfo().username}`);
+ 
+ /**
+  * Read the command line.
+  *
+  * The arguments are read from the array, never from a shell string, so an
+  * argument is never interpreted as a command.
+  */
+ const parseArgs = (argv: string[]): Options => {
+-  const options: Options = { socket: null, workspaces: [], version: false };
++  const options: Options = { socket: null, sessionDir: null, workspaces: [], version: false };
+   for (let index = 0; index < argv.length; index += 1) {
+     const argument = argv[index];
+     if (argument === "--version") {
+       options.version = true;
+       continue;
+     }
+-    if (argument === "--socket" || argument === "--workspace") {
++    if (argument === "--socket" || argument === "--session-dir" || argument === "--workspace") {
+       const value = argv[index + 1];
+       if (value === undefined) {
+         throw new Error(`${argument} needs a value`);
+       }
+       index += 1;
+       if (argument === "--socket") {
+         options.socket = value;
++      } else if (argument === "--session-dir") {
++        options.sessionDir = value;
+       } else {
+         options.workspaces.push(value);
+       }
+       continue;
+     }
+     throw new Error("unknown argument");
+   }
+   return options;
+ };
+ 
+@@ -51,55 +60,85 @@ const main = async (): Promise<void> => {
+   if (options.version) {
+     process.stdout.write(`${BRIDGE_VERSION}\n`);
+     return;
+   }
+   if (options.socket === null || options.workspaces.length === 0) {
+     process.stderr.write(`${USAGE}\n`);
+     process.exitCode = 2;
+     return;
+   }
+ 
++  const sessionDirectory = path.resolve(options.sessionDir ?? defaultSessionDir());
+   const socketPath = path.resolve(options.socket);
+-  const sessionDirectory = path.dirname(socketPath);
++  // The socket lives in the bridge's own private directory, next to the
++  // session file that holds the token. A shared directory is never locked
++  // down by the bridge, so the socket may not live in one.
++  const relative = path.relative(sessionDirectory, socketPath);
++  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
++    throw new Error("the socket must be inside the session directory");
++  }
+   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
++  chmodSync(sessionDirectory, 0o700);
++
+   const workspaces = createWorkspaceRegistry(options.workspaces);
+   const token = randomBytes(32).toString("hex");
+   const logger = createLogger((line) => {
+     process.stderr.write(`${line}\n`);
+   });
+   const server = createBridgeServer({ token, workspaces, logger });
+ 
+   // The socket listens before the session file appears, so a client that reads
+   // the file never finds a socket that is not there yet.
+   await server.listen(socketPath);
+   const sessionFile = writeSessionFile(sessionDirectory, {
+     socketPath,
+     token,
+     protocolVersion: BRIDGE_PROTOCOL_VERSION,
+     bridgeVersion: BRIDGE_VERSION,
+     pid: process.pid,
+     workspaces: workspaces.workspaces,
+   });
+   process.stdout.write(`${sessionFile}\n`);
+ 
++  const ignoreFailure = (error: unknown): void => {
++    logger.error("bridge.shutdown.failed", {
++      errorClass: error instanceof Error ? error.name : "unknown",
++    });
++  };
+   const shutdown = async (): Promise<void> => {
+-    await server.close();
+-    removeSessionFile(sessionFile);
+-    rmSync(socketPath, { force: true });
++    try {
++      await server.close();
++    } catch (error) {
++      ignoreFailure(error);
++    }
++    // The session file carries a live token, so it goes even when the server
++    // could not be closed cleanly.
++    try {
++      removeSessionFile(sessionFile);
++    } catch (error) {
++      ignoreFailure(error);
++    }
++    try {
++      rmSync(socketPath, { force: true });
++    } catch (error) {
++      ignoreFailure(error);
++    }
+     process.exit(0);
+   };
+-  process.on("SIGINT", () => {
+-    void shutdown();
+-  });
+-  process.on("SIGTERM", () => {
+-    void shutdown();
+-  });
++  const handleSignal = (): void => {
++    void shutdown().catch((error: unknown) => {
++      ignoreFailure(error);
++      process.exit(0);
++    });
++  };
++  process.on("SIGINT", handleSignal);
++  process.on("SIGTERM", handleSignal);
+ };
+ 
+ try {
+   await main();
+ } catch (error) {
+   process.stderr.write(
+     `the bridge could not start: ${error instanceof Error ? error.message : "unknown error"}\n`,
+   );
+   process.exit(1);
+ }
+diff --git a/apps/local-agent-bridge/src/process-registry.ts b/apps/local-agent-bridge/src/process-registry.ts
+index 328c783..b55ac90 100644
+--- a/apps/local-agent-bridge/src/process-registry.ts
++++ b/apps/local-agent-bridge/src/process-registry.ts
+@@ -72,33 +72,38 @@ export class ProcessRegistry {
+     child.stdout?.resume();
+     child.stderr?.resume();
+ 
+     const processId = randomUUID();
+     const tracked: TrackedProcess = { child, exitCode: null, signal: null, exited: false };
+     this.#processes.set(processId, tracked);
+     child.once("close", (code, signal) => {
+       tracked.exitCode = code;
+       tracked.signal = signal ?? null;
+       tracked.exited = true;
++      // The child is gone: the registry does not keep it.
++      this.#processes.delete(processId);
+     });
+     const spawned = new Promise<void>((resolve, reject) => {
+-      child.once("spawn", () => resolve());
++      child.once("spawn", () => {
++        // The outcome is known here, so the launch is logged only now.
++        input.logger.info("bridge.process.launched", { processId });
++        resolve();
++      });
+       child.once("error", (error: NodeJS.ErrnoException) => {
+         reject(new ProcessSpawnError(error.code === "ENOENT" ? "not_found" : "internal"));
+       });
+     });
+     // The failure is reported through waitForSpawn; this keeps it from
+     // becoming an unhandled rejection when nobody waits for it.
+     spawned.catch(() => {});
+     this.#spawned.set(processId, spawned);
+ 
+-    input.logger.info("bridge.process.launched", { processId });
+     return { processId, pid: child.pid ?? 0, startedAt: new Date().toISOString() };
+   }
+ 
+   /**
+    * Resolve once the child is running, and reject when the spawn itself failed.
+    *
+    * The spawn error arrives after `launch` returns, so a caller that answers a
+    * launch request needs this to refuse a process that never ran.
+    */
+   waitForSpawn(processId: string): Promise<void> {
+@@ -110,39 +115,46 @@ export class ProcessRegistry {
+   }
+ 
+   /** True when the id belongs to a process this registry started. */
+   has(processId: string): boolean {
+     return this.#processes.has(processId);
+   }
+ 
+   /**
+    * Stop a tracked process: SIGTERM first, SIGKILL after the grace period.
+    *
+-   * The result carries the exit code or the signal that ended the process.
++   * The result carries the exit code or the signal that ended the process. A
++   * child that cannot be reaped never closes, so the stop settles on the
++   * deadline with the signal it sent.
+    */
+   async stop(
+     processId: string,
+     timeoutMs: number = DEFAULT_STOP_TIMEOUT_MS,
+   ): Promise<StoppedProcess> {
+     const tracked = this.#processes.get(processId);
+     if (tracked === undefined) {
+       throw new ProcessSpawnError("not_found");
+     }
+     if (!tracked.exited) {
++      let settle: (result: { code: number | null; signal: NodeJS.Signals | null }) => void = () => {
++        // The promise executor replaces this before the promise is awaited.
++      };
+       const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+         (resolve) => {
++          settle = resolve;
+           tracked.child.once("close", (code, signal) => resolve({ code, signal }));
+         },
+       );
+       tracked.child.kill("SIGTERM");
+       const timer = setTimeout(() => {
+         tracked.child.kill("SIGKILL");
++        settle({ code: null, signal: "SIGKILL" });
+       }, timeoutMs);
+       timer.unref();
+       const { code, signal } = await closed;
+       clearTimeout(timer);
+       tracked.exitCode = code;
+       tracked.signal = signal ?? null;
+       tracked.exited = true;
+     }
+     return { processId, exitCode: tracked.exitCode, signal: tracked.signal };
+   }
+diff --git a/apps/local-agent-bridge/src/server.ts b/apps/local-agent-bridge/src/server.ts
+index c8fa6a4..80cd62a 100644
+--- a/apps/local-agent-bridge/src/server.ts
++++ b/apps/local-agent-bridge/src/server.ts
+@@ -11,21 +11,21 @@ import {
+   gitStatusResultSchema,
+   handshakeResultSchema,
+   type Logger,
+   parseContract,
+   processLaunchResultSchema,
+   processStopResultSchema,
+   workspaceListResultSchema,
+ } from "@codehaven/contracts";
+ import { tokensMatch } from "./auth.ts";
+ import { gitStatus } from "./commands/git.ts";
+-import { ProcessRegistry, ProcessSpawnError } from "./process-registry.ts";
++import { ProcessRegistry, ProcessSpawnError, type StoppedProcess } from "./process-registry.ts";
+ import type { WorkspaceRegistry } from "./workspace.ts";
+ 
+ /** The version the bridge reports in a handshake and in the session file. */
+ export const BRIDGE_VERSION = "0.1.0";
+ 
+ /** The bridge's socket server. */
+ export interface BridgeServer {
+   listen: (socketPath: string) => Promise<void>;
+   close: () => Promise<void>;
+ }
+@@ -39,45 +39,40 @@ const readId = (frame: unknown): string => {
+   if (typeof frame === "object" && frame !== null) {
+     const id = (frame as { id?: unknown }).id;
+     if (typeof id === "string" && id.length > 0 && id.length <= 64) {
+       return id;
+     }
+   }
+   return randomUUID();
+ };
+ 
+ /**
+- * The token and the protocol version of a handshake frame, however malformed
+- * the frame is.
++ * The token of a handshake frame, however malformed the frame is.
+  *
+- * The strict request schema pins the protocol version, so a version mismatch
+- * never reaches the dispatcher. Reading the two values loosely lets a handshake
+- * be answered with its own error code instead of a generic one.
++ * The strict request schema accepts any positive protocol version, so the
++ * version is compared in the strict path. A frame whose shape cannot be parsed
++ * at all is still refused on its token: a wrong token never reaches a handler.
+  */
+-const readHandshake = (frame: unknown): { token: string; protocolVersion: number } | null => {
++const readHandshakeToken = (frame: unknown): string | null => {
+   if (typeof frame !== "object" || frame === null) {
+     return null;
+   }
+   const command = (frame as { command?: unknown }).command;
+   if (command !== "handshake") {
+     return null;
+   }
+   const payload = (frame as { payload?: unknown }).payload;
+   if (typeof payload !== "object" || payload === null) {
+     return null;
+   }
+   const token = (payload as { token?: unknown }).token;
+-  const protocolVersion = (payload as { protocolVersion?: unknown }).protocolVersion;
+-  if (typeof token !== "string" || typeof protocolVersion !== "number") {
+-    return null;
+-  }
+-  return { token, protocolVersion };
++  return typeof token === "string" ? token : null;
+ };
+ 
+ /** True when `candidate` is `root` itself or lies inside it. */
+ const isInside = (root: string, candidate: string): boolean => {
+   const relative = path.relative(root, candidate);
+   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+ };
+ 
+ /**
+  * The bridge's NDJSON server.
+@@ -130,179 +125,178 @@ export const createBridgeServer = (options: {
+     try {
+       frame = JSON.parse(line);
+     } catch {
+       refuse(socket, randomUUID(), "invalid_request", "the frame is not valid JSON", false);
+       return;
+     }
+ 
+     const id = readId(frame);
+     const request = bridgeRequestSchema.safeParse(frame);
+     if (!request.success) {
+-      const handshake = readHandshake(frame);
+-      if (handshake !== null) {
+-        if (!tokensMatch(token, handshake.token)) {
+-          refuse(socket, id, "unauthorized", "the handshake token is not valid", true);
+-          return;
+-        }
+-        if (handshake.protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
+-          refuse(socket, id, "unsupported", "the protocol version is not supported", true);
+-          return;
+-        }
++      // A frame whose shape cannot be parsed at all is still refused on its
++      // token: a wrong token never reaches a handler.
++      const presented = readHandshakeToken(frame);
++      if (presented !== null && !tokensMatch(token, presented)) {
++        refuse(socket, id, "unauthorized", "the handshake token is not valid", true);
++        return;
+       }
+       refuse(socket, id, "invalid_request", "the frame is not a valid bridge request", false);
+       return;
+     }
+ 
+     const { command, payload } = request.data;
++    const requestId = request.data.id;
+     if (command !== "handshake" && !state.authenticated) {
+-      refuse(socket, request.data.id, "unauthorized", "the connection must handshake first", true);
++      refuse(socket, requestId, "unauthorized", "the connection must handshake first", true);
+       return;
+     }
+ 
+     try {
+       switch (command) {
+         case "handshake": {
+           if (!tokensMatch(token, payload.token)) {
+-            refuse(
+-              socket,
+-              request.data.id,
+-              "unauthorized",
+-              "the handshake token is not valid",
+-              true,
+-            );
++            refuse(socket, requestId, "unauthorized", "the handshake token is not valid", true);
++            return;
++          }
++          if (payload.protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
++            refuse(socket, requestId, "unsupported", "the protocol version is not supported", true);
+             return;
+           }
+           const result = parseContract(handshakeResultSchema, {
+             protocolVersion: BRIDGE_PROTOCOL_VERSION,
+             bridgeVersion: BRIDGE_VERSION,
+             workspaces: workspaces.workspaces,
+           });
+           state.authenticated = true;
+-          send(socket, { id: request.data.id, status: "ok", payload: result });
++          send(socket, { id: requestId, status: "ok", payload: result });
+           logger.info("bridge.handshake.accepted", { count: result.workspaces.length });
+           return;
+         }
+         case "workspace.list": {
+           const result = parseContract(workspaceListResultSchema, {
+             workspaces: workspaces.workspaces,
+           });
+-          send(socket, { id: request.data.id, status: "ok", payload: result });
++          send(socket, { id: requestId, status: "ok", payload: result });
+           return;
+         }
+         case "process.launch": {
+           const workspace = workspaces.workspaces.find(
+             (entry) => entry.workspaceId === payload.workspaceId,
+           );
+           if (workspace === undefined) {
+-            refuse(
+-              socket,
+-              request.data.id,
+-              "invalid_request",
+-              "the workspace is not approved",
+-              false,
+-            );
++            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+             return;
+           }
+           const resolved = workspaces.resolveCwd(payload.workspaceId, payload.cwd);
+           if (resolved === null) {
+             refuse(
+               socket,
+-              request.data.id,
++              requestId,
+               "invalid_request",
+               "the cwd is outside the approved workspace",
+               false,
+             );
+             return;
+           }
+           // Both sides are resolved through the filesystem: a workspace root
+           // reached through a symlink must not fail every containment check,
+           // and a symlink inside the root must not smuggle a cwd out of it.
+           let realRoot: string;
+           let realCwd: string;
+           try {
+             realRoot = realpathSync(workspace.root);
+             realCwd = realpathSync(resolved);
+           } catch {
+-            refuse(socket, request.data.id, "invalid_request", "the cwd does not exist", false);
++            refuse(socket, requestId, "invalid_request", "the cwd does not exist", false);
+             return;
+           }
+           if (!isInside(realRoot, realCwd)) {
+             refuse(
+               socket,
+-              request.data.id,
++              requestId,
+               "invalid_request",
+               "the cwd is outside the approved workspace",
+               false,
+             );
+             return;
+           }
+           const launched = processes.launch({
+             executable: payload.executable,
+             args: payload.args,
+             cwd: realCwd,
+             logger,
+           });
+           try {
+             await processes.waitForSpawn(launched.processId);
+           } catch (error) {
+             const code = error instanceof ProcessSpawnError ? error.code : "internal";
+-            refuse(socket, request.data.id, code, "the process could not be started", false);
++            refuse(socket, requestId, code, "the process could not be started", false);
+             return;
+           }
+           const result = parseContract(processLaunchResultSchema, launched);
+-          send(socket, { id: request.data.id, status: "ok", payload: result });
++          send(socket, { id: requestId, status: "ok", payload: result });
+           return;
+         }
+         case "process.stop": {
+           if (!processes.has(payload.processId)) {
+-            refuse(socket, request.data.id, "not_found", "the process is not known", false);
++            refuse(socket, requestId, "not_found", "the process is not known", false);
++            return;
++          }
++          let stopped: StoppedProcess;
++          try {
++            stopped = await processes.stop(payload.processId);
++          } catch (error) {
++            const code =
++              error instanceof ProcessSpawnError && error.code === "not_found"
++                ? "not_found"
++                : "internal";
++            refuse(socket, requestId, code, "the process could not be stopped", false);
+             return;
+           }
+-          const stopped = await processes.stop(payload.processId);
+           const result = parseContract(processStopResultSchema, stopped);
+-          send(socket, { id: request.data.id, status: "ok", payload: result });
++          send(socket, { id: requestId, status: "ok", payload: result });
+           logger.info("bridge.process.stopped", {
+             processId: result.processId,
+             exitCode: result.exitCode,
+           });
+           return;
+         }
+         case "git.status": {
+           const workspace = workspaces.workspaces.find(
+             (entry) => entry.workspaceId === payload.workspaceId,
+           );
+           if (workspace === undefined) {
+-            refuse(
+-              socket,
+-              request.data.id,
+-              "invalid_request",
+-              "the workspace is not approved",
+-              false,
+-            );
++            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+             return;
+           }
+           const status = await gitStatus(workspace.root);
+           const result = parseContract(gitStatusResultSchema, {
+             workspaceId: payload.workspaceId,
+             repositoryRoot: status.repositoryRoot,
+             branch: status.branch,
+             head: status.head,
+           });
+-          send(socket, { id: request.data.id, status: "ok", payload: result });
++          send(socket, { id: requestId, status: "ok", payload: result });
++          return;
++        }
++        default: {
++          // A command the contract knows but this server does not answer is
++          // refused, so the client never waits for a response that never comes.
++          refuse(socket, requestId, "invalid_request", "the command is not supported", false);
+           return;
+         }
+       }
+     } catch (error) {
+       logger.error("bridge.request.failed", {
+         errorClass: error instanceof Error ? error.name : "unknown",
+       });
+-      refuse(socket, request.data.id, "internal", "the request could not be completed", false);
++      refuse(socket, requestId, "internal", "the request could not be completed", false);
+     }
+   };
+ 
+   const handleConnection = (socket: Socket): void => {
+     sockets.add(socket);
+     const state: ConnectionState = { authenticated: false };
+     let buffered = "";
+     // The frames of one connection are answered in the order they arrive.
+     let queue: Promise<void> = Promise.resolve();
+     const enqueue = (task: () => void | Promise<void>): void => {
+diff --git a/apps/local-agent-bridge/test/server.test.ts b/apps/local-agent-bridge/test/server.test.ts
+index 9b5e772..442b91e 100644
+--- a/apps/local-agent-bridge/test/server.test.ts
++++ b/apps/local-agent-bridge/test/server.test.ts
+@@ -1,30 +1,43 @@
+ import assert from "node:assert/strict";
+-import { execFileSync } from "node:child_process";
+-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
++import { type ChildProcess, execFileSync, spawn } from "node:child_process";
++import {
++  chmodSync,
++  existsSync,
++  mkdirSync,
++  mkdtempSync,
++  readFileSync,
++  realpathSync,
++  rmSync,
++  statSync,
++  symlinkSync,
++} from "node:fs";
+ import { createConnection } from "node:net";
+ import { tmpdir } from "node:os";
+ import path from "node:path";
+ import test, { type TestContext } from "node:test";
+ import {
+   type BridgeResponse,
+   createLogger,
+   gitStatusResultSchema,
+   handshakeResultSchema,
+   processLaunchResultSchema,
+   processStopResultSchema,
+ } from "@codehaven/contracts";
++import { ProcessRegistry } from "../src/process-registry.ts";
+ import { createBridgeServer } from "../src/server.ts";
+ import { createWorkspaceRegistry } from "../src/workspace.ts";
+ 
+ const TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+ const CLIENT_VERSION = "1.0.0";
++const MAIN = path.join(import.meta.dirname, "..", "src", "main.ts");
++const ANSWER_TIMEOUT_MS = 5000;
+ 
+ const tempDir = (t: TestContext): string => {
+   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
+   t.after(() => rmSync(base, { recursive: true, force: true }));
+   return base;
+ };
+ 
+ const workspaceRoot = (t: TestContext): string => {
+   const root = path.join(tempDir(t), "workspace");
+   mkdirSync(root);
+@@ -88,31 +101,35 @@ const connectClient = (socketPath: string): Client => {
+     send: (frame) => {
+       socket.write(`${JSON.stringify(frame)}\n`);
+     },
+     sendLine: (line) => {
+       socket.write(`${line}\n`);
+     },
+     write: (data) => {
+       socket.write(data);
+     },
+     next: () =>
+-      new Promise<BridgeResponse>((resolve) => {
+-        const take = (line: string): void => {
+-          resolve(JSON.parse(line) as BridgeResponse);
+-        };
+-        const pending = lines.shift();
+-        if (pending !== undefined) {
+-          take(pending);
+-          return;
+-        }
+-        waiters.push(take);
+-      }),
++      withTimeout(
++        new Promise<BridgeResponse>((resolve) => {
++          const take = (line: string): void => {
++            resolve(JSON.parse(line) as BridgeResponse);
++          };
++          const pending = lines.shift();
++          if (pending !== undefined) {
++            take(pending);
++            return;
++          }
++          waiters.push(take);
++        }),
++        ANSWER_TIMEOUT_MS,
++        "the bridge never answered",
++      ),
+     closed: () => closed,
+   };
+ };
+ 
+ interface RunningBridge {
+   socketPath: string;
+   workspaceId: (index: number) => string;
+ }
+ 
+ const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBridge> => {
+@@ -136,20 +153,63 @@ const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBrid
+ const handshake = async (client: Client, token = TOKEN): Promise<void> => {
+   client.send({
+     id: "hs",
+     command: "handshake",
+     payload: { token, protocolVersion: 1, clientVersion: CLIENT_VERSION },
+   });
+   const response = await client.next();
+   assert.equal(response.status, "ok");
+ };
+ 
++/** The pid a helper process wrote into its file, once the file appears. */
++const readPidFile = async (file: string): Promise<number> => {
++  for (let attempt = 0; attempt < 100; attempt += 1) {
++    if (existsSync(file)) {
++      const pid = Number.parseInt(readFileSync(file, "utf8").trim(), 10);
++      if (Number.isInteger(pid) && pid > 0) {
++        return pid;
++      }
++    }
++    await new Promise((resolve) => setTimeout(resolve, 20));
++  }
++  throw new Error("the helper never wrote its pid");
++};
++
++/** The first line a child process writes to its standard output. */
++const readLine = (stream: NodeJS.ReadableStream): Promise<string> =>
++  new Promise((resolve) => {
++    let buffered = "";
++    stream.on("data", (chunk: Buffer | string) => {
++      buffered += chunk.toString();
++      const index = buffered.indexOf("\n");
++      if (index >= 0) {
++        resolve(buffered.slice(0, index));
++      }
++    });
++  });
++
++/** Everything a child process writes to a stream. */
++const readAll = (stream: NodeJS.ReadableStream): Promise<string> =>
++  new Promise((resolve) => {
++    let buffered = "";
++    stream.on("data", (chunk: Buffer | string) => {
++      buffered += chunk.toString();
++    });
++    stream.on("end", () => resolve(buffered));
++  });
++
++/** The exit code of a child process. */
++const exited = (child: ChildProcess): Promise<number | null> =>
++  new Promise((resolve) => {
++    child.once("exit", (code) => resolve(code));
++  });
++
+ test("a valid handshake is answered with the approved workspaces", async (t) => {
+   const root = workspaceRoot(t);
+   const bridge = await startBridge(t, [root]);
+   const client = connectClient(bridge.socketPath);
+ 
+   client.send({
+     id: "r1",
+     command: "handshake",
+     payload: { token: TOKEN, protocolVersion: 1, clientVersion: CLIENT_VERSION },
+   });
+@@ -408,10 +468,119 @@ test("git.status reports the repository of a workspace and nothing for a plain d
+   assert.match(payload.head ?? "", /^[0-9a-f]{40}$/);
+ 
+   client.send({ id: "r2", command: "git.status", payload: { workspaceId: bridge.workspaceId(1) } });
+   const plainResponse = await client.next();
+ 
+   assert.equal(plainResponse.status, "ok");
+   const plainPayload = gitStatusResultSchema.parse(plainResponse.payload);
+   assert.equal(plainPayload.branch, null);
+   assert.equal(plainPayload.head, null);
+ });
++
++test("stopping a child that ignores SIGTERM settles on the kill deadline", async (t) => {
++  const root = workspaceRoot(t);
++  const pidFile = path.join(root, "grandchild.pid");
++  const registry = new ProcessRegistry();
++  // The child ignores SIGTERM, and its grandchild holds the child's output
++  // pipe open, so the child never closes. A stop that waited for the close
++  // would never settle.
++  const script = [
++    'const { spawn } = require("node:child_process");',
++    'const { writeFileSync } = require("node:fs");',
++    'const grandchild = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ["ignore", "inherit", "inherit"] });',
++    "writeFileSync(process.argv[1], String(grandchild.pid));",
++    'process.on("SIGTERM", () => {});',
++    "setTimeout(() => {}, 60000);",
++  ].join("\n");
++  const launched = registry.launch({
++    executable: process.execPath,
++    args: ["-e", script, pidFile],
++    cwd: root,
++    logger: createLogger(() => {}),
++  });
++  const grandchild = await readPidFile(pidFile);
++  t.after(() => {
++    try {
++      process.kill(grandchild, "SIGKILL");
++    } catch {
++      // The grandchild is already gone.
++    }
++  });
++
++  const stopped = await withTimeout(
++    registry.stop(launched.processId, 100),
++    2000,
++    "the stop never settled",
++  );
++
++  assert.equal(stopped.exitCode, null);
++  assert.equal(stopped.signal, "SIGKILL");
++});
++
++test("the bridge keeps its session file in a private session directory", async (t) => {
++  const base = tempDir(t);
++  const sessionDirectory = path.join(base, "session");
++  const root = workspaceRoot(t);
++  const child = spawn(
++    process.execPath,
++    [
++      MAIN,
++      "--socket",
++      path.join(sessionDirectory, "bridge.sock"),
++      "--session-dir",
++      sessionDirectory,
++      "--workspace",
++      root,
++    ],
++    { stdio: ["ignore", "pipe", "pipe"] },
++  );
++  t.after(() => {
++    child.kill("SIGKILL");
++  });
++  const code = exited(child);
++
++  const sessionFile = await withTimeout(
++    readLine(child.stdout as NodeJS.ReadableStream),
++    ANSWER_TIMEOUT_MS,
++    "the bridge never printed its session file",
++  );
++
++  assert.equal(sessionFile, path.join(sessionDirectory, "session.json"));
++  assert.equal(statSync(sessionDirectory).mode & 0o777, 0o700);
++  assert.equal(statSync(sessionFile).mode & 0o777, 0o600);
++
++  child.kill("SIGTERM");
++  assert.equal(await withTimeout(code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 0);
++  assert.equal(existsSync(sessionFile), false);
++  assert.equal(existsSync(path.join(sessionDirectory, "bridge.sock")), false);
++});
++
++test("the bridge refuses a socket outside the session directory", async (t) => {
++  const base = tempDir(t);
++  const shared = path.join(base, "shared");
++  mkdirSync(shared);
++  chmodSync(shared, 0o755);
++
++  const child = spawn(
++    process.execPath,
++    [
++      MAIN,
++      "--socket",
++      path.join(shared, "bridge.sock"),
++      "--session-dir",
++      path.join(base, "session"),
++      "--workspace",
++      workspaceRoot(t),
++    ],
++    { stdio: ["ignore", "pipe", "pipe"] },
++  );
++  t.after(() => {
++    child.kill("SIGKILL");
++  });
++  const code = exited(child);
++  const stderr = readAll(child.stderr as NodeJS.ReadableStream);
++
++  assert.equal(await withTimeout(code, ANSWER_TIMEOUT_MS, "the bridge never refused to start"), 1);
++  assert.match(await stderr, /session directory/);
++  // The bridge never locks down a directory it does not own.
++  assert.equal(statSync(shared).mode & 0o777, 0o755);
++});
+diff --git a/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md b/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
+index 8bf57e3..c4a93dc 100644
+--- a/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
++++ b/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
+@@ -125,21 +125,21 @@ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/bridge.ts`.
+ 
+ - [ ] **Step 3: Implement `packages/contracts/src/bridge.ts`**
+ 
+ Exactly:
+ 
+ - `export const BRIDGE_PROTOCOL_VERSION = 1;`
+ - `export const BRIDGE_MAX_MESSAGE_BYTES = 65_536;` — the maximum length of one frame line on the wire.
+ - `export const bridgeCommandSchema = z.enum(["handshake", "workspace.list", "process.launch", "process.stop", "git.status"]);`
+ - `export const bridgeWorkspaceSchema = z.strictObject({ workspaceId: workspaceIdSchema, root: z.string().min(1).max(4096) });`
+ - `export const bridgeApprovalSchema = z.strictObject({ approvedAt: isoTimestampSchema, approvedBy: z.literal("user") });`
+-- `export const handshakePayloadSchema = z.strictObject({ token: z.string().min(16).max(256), protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION), clientVersion: z.string().min(1).max(64) });`
++- `export const handshakePayloadSchema = z.strictObject({ token: z.string().min(16).max(256), protocolVersion: z.number().int().positive(), clientVersion: z.string().min(1).max(64) });`
+ - `export const handshakeResultSchema = z.strictObject({ protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION), bridgeVersion: z.string().min(1).max(64), workspaces: z.array(bridgeWorkspaceSchema).max(64) });`
+ - `export const workspaceListResultSchema = z.strictObject({ workspaces: z.array(bridgeWorkspaceSchema).max(64) });`
+ - `export const processLaunchPayloadSchema = z.strictObject({ workspaceId: workspaceIdSchema, executable: z.string().min(1).max(4096), args: z.array(z.string().max(4096)).max(256), cwd: z.string().min(1).max(4096), approval: bridgeApprovalSchema });`
+ - `export const processLaunchResultSchema = z.strictObject({ processId: z.string().min(1).max(64), pid: z.number().int().positive(), startedAt: isoTimestampSchema });`
+ - `export const processStopPayloadSchema = z.strictObject({ processId: z.string().min(1).max(64) });`
+ - `export const processStopResultSchema = z.strictObject({ processId: z.string().min(1).max(64), exitCode: z.number().int().nullable(), signal: z.string().max(32).nullable() });`
+ - `export const gitStatusPayloadSchema = z.strictObject({ workspaceId: workspaceIdSchema });`
+ - `export const gitStatusResultSchema = z.strictObject({ workspaceId: workspaceIdSchema, repositoryRoot: z.string().min(1).max(4096), branch: z.string().min(1).max(255).nullable(), head: z.string().regex(/^[0-9a-f]{40}$/).nullable() });`
+ - `export const bridgeRequestSchema = z.discriminatedUnion("command", [ ...one member per command... ])` where each member is `z.strictObject({ id: z.string().min(1).max(64), command: z.literal("<command>"), payload: <that command's payload schema> })` and the `workspace.list` payload is `z.strictObject({})`.
+ - `export const bridgeResponseSchema = z.strictObject({ id: z.string().min(1).max(64), status: z.enum(["ok", "error"]), payload: z.record(z.string(), z.unknown()).optional(), error: errorEnvelopeSchema.optional() }).refine((response) => (response.status === "ok") !== (response.error !== undefined), "a response is either ok or an error");`
+@@ -288,21 +288,21 @@ git commit -m "feat(bridge): add session file, token auth, and workspace registr
+ **Files:**
+ - Create: `apps/local-agent-bridge/src/server.ts`, `src/process-registry.ts`, `src/commands/git.ts`, `src/main.ts`
+ - Create: `apps/local-agent-bridge/test/server.test.ts`
+ 
+ **Interfaces:**
+ - Consumes: the Task 2 modules; the bridge request/response schemas and `parseContract` from `@codehaven/contracts`.
+ - Produces:
+   - `createBridgeServer(options: { token: string; workspaces: WorkspaceRegistry; logger: Logger }): { listen(socketPath: string): Promise<void>; close(): Promise<void>; }` — the NDJSON server.
+   - `class ProcessRegistry` with `launch(input: { executable: string; args: string[]; cwd: string; logger: Logger }): { processId: string; pid: number; startedAt: string }`, `stop(processId: string, timeoutMs?: number): Promise<{ processId: string; exitCode: number | null; signal: string | null }>`, `has(processId: string): boolean`, and `terminateAll(): Promise<void>`.
+   - `gitStatus(workspaceRoot: string): Promise<{ repositoryRoot: string; branch: string | null; head: string | null }>` — runs `git rev-parse --show-toplevel`, `git rev-parse --abbrev-ref HEAD`, and `git rev-parse HEAD` with argument arrays inside `workspaceRoot`; a non-repository yields `repositoryRoot: workspaceRoot, branch: null, head: null`.
+-  - `main.ts` — the process entry point. Arguments: `--socket <path>`, `--workspace <root>` (repeatable), `--version`. It creates the workspace registry, generates a 32-byte hex token with `crypto.randomBytes(32).toString("hex")`, writes the session file next to the socket, starts the server, prints the session file path to stdout, and on `SIGINT`/`SIGTERM` closes the server, terminates launched processes, removes the session file, and exits 0.
++  - `main.ts` — the process entry point. Arguments: `--socket <path>`, `--session-dir <path>` (the bridge's own private directory; the socket must live inside it), `--workspace <root>` (repeatable), `--version`. It creates the workspace registry, generates a 32-byte hex token with `crypto.randomBytes(32).toString("hex")`, writes the session file next to the socket, starts the server, prints the session file path to stdout, and on `SIGINT`/`SIGTERM` closes the server, terminates launched processes, removes the session file, and exits 0.
+ 
+ **Server behavior (must hold):**
+ - One JSON object per line, UTF-8, newline-terminated. A line longer than `BRIDGE_MAX_MESSAGE_BYTES` (65536) is a protocol error: the connection is closed with an `invalid_request` error and the server keeps running.
+ - A frame that is not valid JSON, or that does not parse against `bridgeRequestSchema`, is answered with an error response (`code: "invalid_request"`) using the request id when one could be read, or a generated id otherwise. The connection is NOT closed for a malformed frame.
+ - A frame whose `command` is not `handshake` on a connection that has not completed a handshake is answered with `code: "unauthorized"` and the connection is closed.
+ - A `handshake` with a wrong token is answered with `code: "unauthorized"` and the connection is closed. A handshake with a `protocolVersion` other than the bridge's is answered with `code: "unsupported"` and the connection is closed.
+ - A successful handshake answers with `status: "ok"` and a payload matching `handshakeResultSchema`, and marks the connection authenticated.
+ - `process.launch` resolves the cwd through the workspace registry; an unapproved workspace id or a cwd outside the root is answered with `code: "invalid_request"`. **Before spawning, the bridge resolves symlinks: it `realpath`s BOTH the workspace root and the requested cwd, and requires the realpath'd cwd to still be inside the realpath'd root.** (Both sides must be realpath'd: a workspace root that is itself reached through a symlink would otherwise fail every containment check.) A cwd whose realpath escapes the root — for example a symlink inside the workspace pointing outside it — is answered with `code: "invalid_request"` and no process is started. The launch uses `spawn(executable, args, { cwd: <realpath'd cwd>, shell: false, stdio: ["ignore", "pipe", "pipe"] })` — never a shell string. The child's stdout and stderr are piped and discarded, never returned to the client and never logged.
+ - `process.stop` answers with the exit code and signal; stopping an unknown process id answers `code: "not_found"`.
+ - `git.status` runs inside the approved workspace root and answers with `gitStatusResultSchema`.
+@@ -470,21 +470,21 @@ git commit -m "feat(extension): add the local bridge client"
+ **Files:**
+ - Create: `tests/integration/bridge/handshake.test.ts`
+ - Modify: `tests/integration/package.json` (add the two workspace dependencies)
+ 
+ **Interfaces:**
+ - Consumes: `@codehaven/contracts`, `@codehaven/local-agent-bridge`, `@codehaven/desktop-extension`.
+ - Produces: the CP1 exit-gate evidence for the bridge — an end-to-end run of a real bridge process with a real client.
+ 
+ - [ ] **Step 1: Write the test**
+ 
+-`tests/integration/bridge/handshake.test.ts` — the suite starts the REAL bridge as a child process (`node apps/local-agent-bridge/src/main.ts --socket <path> --workspace <tempdir>`), waits for its session file, and drives it with the real client:
++`tests/integration/bridge/handshake.test.ts` — the suite starts the REAL bridge as a child process (`node apps/local-agent-bridge/src/main.ts --session-dir <tempdir> --socket <tempdir>/bridge.sock --workspace <tempdir>` — the socket must live inside the session directory), waits for its session file, and drives it with the real client:
+ 
+ - The bridge writes a session file with mode `0600` inside a directory with mode `0700`, and the file validates against `bridgeSessionFileSchema`.
+ - A valid handshake succeeds and returns the approved workspace.
+ - A wrong token is rejected with `unauthorized` and the connection is closed.
+ - A protocol version mismatch is rejected with `unsupported`.
+ - An unauthenticated command is rejected with `unauthorized`.
+ - A malformed frame is rejected with `invalid_request` and the connection survives.
+ - A launch inside the workspace succeeds; a launch outside it is rejected with `invalid_request`.
+ - The token never appears in the bridge's stdout or in any logged line: assert that the session file's token string is not present in the bridge's captured stdout/stderr.
+ - A literal shell-metacharacter argument reaches the child as one literal argument and is never interpreted: launch `process.execPath` with `["-e", "require('fs').writeFileSync(process.argv[1], process.argv[2])", "<file-inside-the-workspace>", "a; rm -rf /"]`, then assert the file exists and its contents are exactly `a; rm -rf /`. The child writes what it received to a file inside the approved workspace, so the test needs no output channel from the bridge.
+@@ -583,10 +583,17 @@ git commit -m "test(contracts): round-trip a fixture through the bridge and the
+ 
+ 1. **CP1.3 — Extension shell.** Activation, workspace and trust detection, the collaboration activity-bar entry, the status bar, the sign-in placeholder, and the empty/offline states, all built on the client this plan delivers. Needs the VS Code extension toolchain (`@types/vscode`, a bundle step) and the roadmap's extension smoke tests.
+ 2. **CP1.5 — Fork integration seam.** Pins the editor build, installs the first-party extension artifact in CI, and records the fork patch inventory.
+ 3. **CP1 exit-gate remainder.** The API consumer of `@codehaven/contracts` (the round-trip assertion names three consumers: extension, bridge, API) and the roadmap's remaining CP1 evidence.
+ 
+ ---
+ 
+ ## Implementation Amendments (recorded after execution)
+ 
+ 1. **The `*At` logging allow-list suffix was replaced with exact timestamp keys.** The Task 1 text specified an `At` suffix, but any key ending in `At` (`pathAt`, `textAt`) would then pass through unredacted, and neither the allow list nor the value-level secret patterns catch a path or free text under such a key. The shipped rule adds the exact keys `detectedAt`, `createdAt`, and `updatedAt`; `startedAt`, `endedAt`, and `occurredAt` were already exact keys. Cost if wrong: a future timestamp key must be added by name.
++
++---
++
++## Implementation Amendments (recorded after execution)
++
++1. **The handshake payload's `protocolVersion` accepts any positive integer; the server enforces the supported version.** Task 1 specified `z.literal(BRIDGE_PROTOCOL_VERSION)`, which makes a version-2 handshake unparseable and forces the server to detect a mismatch with a loose pre-parse outside the contract path. The contract now validates the SHAPE of a version (`z.number().int().positive()`) and the server owns the POLICY: after the token check it compares the version against `BRIDGE_PROTOCOL_VERSION` and answers `unsupported` on a mismatch. The two changes land together — changing only the contract would make the bridge accept version-2 handshakes. Cost if wrong: one contract field and one server comparison.
++2. **The bridge owns its session directory.** `main.ts` no longer infers the session directory from the socket path's parent: `--socket /tmp/bridge.sock` would have made the bridge chmod `/tmp` to `0700`. The bridge takes `--session-dir <path>` (default: a per-user directory under the OS temp dir) and requires the socket to live inside it. Cost if wrong: one CLI flag.
+diff --git a/packages/contracts/src/bridge.ts b/packages/contracts/src/bridge.ts
+index c57d69a..07a91ac 100644
+--- a/packages/contracts/src/bridge.ts
++++ b/packages/contracts/src/bridge.ts
+@@ -23,21 +23,24 @@ export const bridgeWorkspaceSchema = z.strictObject({
+ });
+ 
+ /** A launch is approved by a person, never by the bridge itself. */
+ export const bridgeApprovalSchema = z.strictObject({
+   approvedAt: isoTimestampSchema,
+   approvedBy: z.literal("user"),
+ });
+ 
+ export const handshakePayloadSchema = z.strictObject({
+   token: z.string().min(16).max(256),
+-  protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
++  // The shape carries any positive protocol version. Which version a bridge
++  // supports is the server's policy, so the version is compared there and not
++  // pinned by the shape.
++  protocolVersion: z.number().int().positive(),
+   clientVersion: z.string().min(1).max(64),
+ });
+ 
+ export const handshakeResultSchema = z.strictObject({
+   protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
+   bridgeVersion: z.string().min(1).max(64),
+   workspaces: z.array(bridgeWorkspaceSchema).max(64),
+ });
+ 
+ export const workspaceListResultSchema = z.strictObject({
+diff --git a/packages/contracts/test/bridge.test.ts b/packages/contracts/test/bridge.test.ts
+index 39b5fa9..9cd93f6 100644
+--- a/packages/contracts/test/bridge.test.ts
++++ b/packages/contracts/test/bridge.test.ts
+@@ -53,28 +53,40 @@ test("a handshake request parses", () => {
+ test("a handshake request needs a full token", () => {
+   const result = bridgeRequestSchema.safeParse({
+     id: "r1",
+     command: "handshake",
+     payload: { ...HANDSHAKE_PAYLOAD, token: TOKEN.slice(0, 15) },
+   });
+ 
+   assert.equal(result.success, false);
+ });
+ 
+-test("a handshake request needs the agreed protocol version", () => {
+-  const result = bridgeRequestSchema.safeParse({
++test("a handshake request carries a positive protocol version", () => {
++  // The shape accepts any positive version. Which version a bridge supports is
++  // the server's policy, so the version is compared there and not pinned here.
++  const accepted = bridgeRequestSchema.safeParse({
+     id: "r1",
+     command: "handshake",
+     payload: { ...HANDSHAKE_PAYLOAD, protocolVersion: 2 },
+   });
+ 
+-  assert.equal(result.success, false);
++  assert.equal(accepted.success, true);
++
++  for (const version of [0, -1, 1.5]) {
++    const rejected = bridgeRequestSchema.safeParse({
++      id: "r1",
++      command: "handshake",
++      payload: { ...HANDSHAKE_PAYLOAD, protocolVersion: version },
++    });
++
++    assert.equal(rejected.success, false);
++  }
+ });
+ 
+ test("a handshake request needs a client version", () => {
+   const result = bridgeRequestSchema.safeParse({
+     id: "r1",
+     command: "handshake",
+     payload: { ...HANDSHAKE_PAYLOAD, clientVersion: "" },
+   });
+ 
+   assert.equal(result.success, false);

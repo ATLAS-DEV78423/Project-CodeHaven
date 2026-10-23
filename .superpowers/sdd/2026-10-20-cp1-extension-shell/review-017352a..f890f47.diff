@@ -1,0 +1,257 @@
+# Review package: 017352a..HEAD
+
+## Commits
+f890f47 feat(extension): add the local bridge state manager
+
+## Files changed
+ apps/desktop-extension/src/shell/bridge-manager.ts |  80 +++++++++++
+ apps/desktop-extension/test/bridge-manager.test.ts | 154 +++++++++++++++++++++
+ 2 files changed, 234 insertions(+)
+
+## Diff
+diff --git a/apps/desktop-extension/src/shell/bridge-manager.ts b/apps/desktop-extension/src/shell/bridge-manager.ts
+new file mode 100644
+index 0000000..ceedf49
+--- /dev/null
++++ b/apps/desktop-extension/src/shell/bridge-manager.ts
+@@ -0,0 +1,80 @@
++import type { BridgeStatus } from "./model.ts";
++
++/**
++ * What the shell knows about the local bridge right now.
++ *
++ * The status is the set the shell model draws, so the manager's state goes
++ * straight into the model.
++ */
++export type BridgeState = { status: BridgeStatus; detail: string };
++
++/** What the manager says when the bridge is not running. */
++const IDLE_DETAIL = "The local bridge is not running.";
++
++/**
++ * The manager of the local bridge connection.
++ *
++ * The manager owns the shell's view of the bridge. It starts idle, it
++ * connects only when the caller says so, and it refuses to connect in a
++ * workspace that is not trusted.
++ *
++ * Every detail it reports is a fixed string. A failed connection can carry a
++ * token or a path, so the failure text never repeats what the error said.
++ */
++export const createBridgeManager = (options: {
++  sessionFilePath: string;
++  isTrusted: () => boolean;
++  connect: (sessionFilePath: string) => Promise<void>;
++  onChange: (state: BridgeState) => void;
++}): {
++  readonly state: BridgeState;
++  connectNow(): Promise<void>;
++  disconnect(): void;
++} => {
++  let state: BridgeState = { status: "idle", detail: IDLE_DETAIL };
++
++  /** Move to a new state and tell the caller once. */
++  const setState = (next: BridgeState): void => {
++    state = next;
++    options.onChange(next);
++  };
++
++  /**
++   * Connect to the bridge, on the caller's explicit request.
++   *
++   * An untrusted workspace never connects: the manager refuses and says why.
++   */
++  const connectNow = async (): Promise<void> => {
++    if (!options.isTrusted()) {
++      setState({
++        status: "refused",
++        detail: "This workspace is not trusted, so the local bridge stays disconnected.",
++      });
++      return;
++    }
++    setState({ status: "connecting", detail: "Connecting to the local bridge." });
++    try {
++      await options.connect(options.sessionFilePath);
++    } catch {
++      setState({
++        status: "failed",
++        detail: "The local bridge could not be reached. Run the local bridge, then try again.",
++      });
++      return;
++    }
++    setState({ status: "connected", detail: "The local bridge is connected." });
++  };
++
++  /** Drop the connection and go back to idle. */
++  const disconnect = (): void => {
++    setState({ status: "idle", detail: IDLE_DETAIL });
++  };
++
++  return {
++    get state(): BridgeState {
++      return state;
++    },
++    connectNow,
++    disconnect,
++  };
++};
+diff --git a/apps/desktop-extension/test/bridge-manager.test.ts b/apps/desktop-extension/test/bridge-manager.test.ts
+new file mode 100644
+index 0000000..ddb28ba
+--- /dev/null
++++ b/apps/desktop-extension/test/bridge-manager.test.ts
+@@ -0,0 +1,154 @@
++import assert from "node:assert/strict";
++import path from "node:path";
++import test from "node:test";
++import { BRIDGE_SESSION_FILE_NAME, bridgeSessionDirectoryName } from "@codehaven/contracts";
++import { type BridgeState, createBridgeManager } from "../src/shell/bridge-manager.ts";
++
++/**
++ * The session file the manager is configured with.
++ *
++ * The manager never reads the file — the injected connect does — so the path
++ * only has to be the one the caller configured.
++ */
++const SESSION_FILE_PATH = path.join(
++  "/tmp",
++  bridgeSessionDirectoryName("ada"),
++  BRIDGE_SESSION_FILE_NAME,
++);
++
++/** The fixed details the manager reports. */
++const DETAILS = {
++  idle: "The local bridge is not running.",
++  connecting: "Connecting to the local bridge.",
++  connected: "The local bridge is connected.",
++  failed: "The local bridge could not be reached. Run the local bridge, then try again.",
++  refused: "This workspace is not trusted, so the local bridge stays disconnected.",
++};
++
++/**
++ * A manager with a fake connect.
++ *
++ * The fake records the session file paths it was called with, and the manager
++ * records every state it reports.
++ */
++const setup = (connect: (sessionFilePath: string) => Promise<void>) => {
++  const connectCalls: string[] = [];
++  const states: BridgeState[] = [];
++  let trusted = true;
++  const manager = createBridgeManager({
++    sessionFilePath: SESSION_FILE_PATH,
++    isTrusted: () => trusted,
++    connect: async (sessionFilePath) => {
++      connectCalls.push(sessionFilePath);
++      await connect(sessionFilePath);
++    },
++    onChange: (state) => {
++      states.push(state);
++    },
++  });
++  return {
++    manager,
++    connectCalls,
++    states,
++    trust: (value: boolean) => {
++      trusted = value;
++    },
++  };
++};
++
++test("the manager starts idle and has reported nothing yet", () => {
++  const { manager, states } = setup(async () => {});
++
++  assert.deepEqual(manager.state, { status: "idle", detail: DETAILS.idle });
++  assert.deepEqual(states, []);
++});
++
++test("connectNow connects once and reports the progress", async () => {
++  const { manager, connectCalls, states } = setup(async () => {});
++
++  await manager.connectNow();
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "connected"],
++  );
++  assert.deepEqual(manager.state, { status: "connected", detail: DETAILS.connected });
++});
++
++test("a failed connection reports a fixed detail that carries no secret", async () => {
++  const token = "s3cr3t-token";
++  const { manager, states } = setup(async () => {
++    throw new Error(`the session file /home/ada/.codehaven/session.json holds ${token}`);
++  });
++
++  await manager.connectNow();
++
++  assert.deepEqual(manager.state, { status: "failed", detail: DETAILS.failed });
++  for (const state of states) {
++    assert.ok(!state.detail.includes(token), `the detail leaks the token: ${state.detail}`);
++    assert.ok(!state.detail.includes("/home/ada"), `the detail leaks a path: ${state.detail}`);
++  }
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "failed"],
++  );
++});
++
++test("an untrusted workspace refuses to connect", async () => {
++  const { manager, connectCalls, states, trust } = setup(async () => {});
++  trust(false);
++
++  await manager.connectNow();
++
++  assert.deepEqual(connectCalls, []);
++  assert.deepEqual(manager.state, { status: "refused", detail: DETAILS.refused });
++  assert.match(manager.state.detail, /not trusted/i);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["refused"],
++  );
++});
++
++test("a refusal is not sticky", async () => {
++  const { manager, connectCalls, states, trust } = setup(async () => {});
++  trust(false);
++  await manager.connectNow();
++
++  trust(true);
++  await manager.connectNow();
++
++  assert.deepEqual(connectCalls, [SESSION_FILE_PATH]);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["refused", "connecting", "connected"],
++  );
++  assert.equal(manager.state.status, "connected");
++});
++
++test("disconnect returns the state to idle", async () => {
++  const { manager, states } = setup(async () => {});
++  await manager.connectNow();
++
++  manager.disconnect();
++
++  assert.deepEqual(manager.state, { status: "idle", detail: DETAILS.idle });
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "connected", "idle"],
++  );
++});
++
++test("every change is reported exactly once", async () => {
++  const { manager, states } = setup(async () => {});
++
++  await manager.connectNow();
++  manager.disconnect();
++
++  assert.equal(states.length, 3);
++  assert.deepEqual(
++    states.map((state) => state.status),
++    ["connecting", "connected", "idle"],
++  );
++  assert.deepEqual(states.at(-1), manager.state);
++});

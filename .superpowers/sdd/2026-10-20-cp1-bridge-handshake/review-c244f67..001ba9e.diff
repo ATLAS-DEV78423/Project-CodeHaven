@@ -1,0 +1,435 @@
+# Review package: c244f67..HEAD
+
+## Commits
+001ba9e feat(bridge): add session file, token auth, and workspace registry
+3863bf6 docs: amend the bridge plan's logging allow-list rule
+
+## Files changed
+ apps/local-agent-bridge/package.json               |  9 +++
+ apps/local-agent-bridge/src/auth.ts                | 13 ++++
+ apps/local-agent-bridge/src/session-file.ts        | 23 +++++++
+ apps/local-agent-bridge/src/workspace.ts           | 54 ++++++++++++++++
+ apps/local-agent-bridge/test/session-file.test.ts  | 63 +++++++++++++++++++
+ apps/local-agent-bridge/test/workspace.test.ts     | 71 ++++++++++++++++++++++
+ apps/local-agent-bridge/tsconfig.json              |  9 +++
+ .../plans/2026-10-20-cp1-bridge-handshake.md       |  8 ++-
+ package.json                                       |  2 +-
+ pnpm-lock.yaml                                     |  6 ++
+ tsconfig.json                                      |  2 +-
+ tsconfig.test.json                                 |  2 +-
+ 12 files changed, 258 insertions(+), 4 deletions(-)
+
+## Diff
+diff --git a/apps/local-agent-bridge/package.json b/apps/local-agent-bridge/package.json
+new file mode 100644
+index 0000000..44f8d50
+--- /dev/null
++++ b/apps/local-agent-bridge/package.json
+@@ -0,0 +1,9 @@
++{
++  "name": "@codehaven/local-agent-bridge",
++  "version": "0.1.0",
++  "private": true,
++  "type": "module",
++  "dependencies": {
++    "@codehaven/contracts": "workspace:*"
++  }
++}
+diff --git a/apps/local-agent-bridge/src/auth.ts b/apps/local-agent-bridge/src/auth.ts
+new file mode 100644
+index 0000000..8fdce24
+--- /dev/null
++++ b/apps/local-agent-bridge/src/auth.ts
+@@ -0,0 +1,13 @@
++import { timingSafeEqual } from "node:crypto";
++
++/**
++ * Compare two tokens in constant time. A length mismatch never matches and never throws.
++ */
++export const tokensMatch = (expected: string, presented: string): boolean => {
++  const expectedBytes = Buffer.from(expected, "utf8");
++  const presentedBytes = Buffer.from(presented, "utf8");
++  if (expectedBytes.length !== presentedBytes.length) {
++    return false;
++  }
++  return timingSafeEqual(expectedBytes, presentedBytes);
++};
+diff --git a/apps/local-agent-bridge/src/session-file.ts b/apps/local-agent-bridge/src/session-file.ts
+new file mode 100644
+index 0000000..335bd88
+--- /dev/null
++++ b/apps/local-agent-bridge/src/session-file.ts
+@@ -0,0 +1,23 @@
++import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import path from "node:path";
++import { type BridgeSessionFile, bridgeSessionFileSchema } from "@codehaven/contracts";
++
++/**
++ * Write the session file into `directory` and return its path.
++ * The directory is 0700 and the file is 0600, so only the owner can read the token.
++ */
++export const writeSessionFile = (directory: string, session: BridgeSessionFile): string => {
++  mkdirSync(directory, { recursive: true, mode: 0o700 });
++  const file = path.join(directory, "session.json");
++  writeFileSync(file, JSON.stringify(session), { mode: 0o600 });
++  return file;
++};
++
++/** Read the session file and validate it against the contract. Throws on invalid content. */
++export const readSessionFile = (file: string): BridgeSessionFile =>
++  bridgeSessionFileSchema.parse(JSON.parse(readFileSync(file, "utf8")));
++
++/** Delete the session file; a missing file is not an error. */
++export const removeSessionFile = (file: string): void => {
++  rmSync(file, { force: true });
++};
+diff --git a/apps/local-agent-bridge/src/workspace.ts b/apps/local-agent-bridge/src/workspace.ts
+new file mode 100644
+index 0000000..eea8dac
+--- /dev/null
++++ b/apps/local-agent-bridge/src/workspace.ts
+@@ -0,0 +1,54 @@
++import { randomUUID } from "node:crypto";
++import { statSync } from "node:fs";
++import path from "node:path";
++import { type BridgeWorkspace, workspaceIdSchema } from "@codehaven/contracts";
++
++/** The approved workspaces, and the rule that keeps a cwd inside one of their roots. */
++export class WorkspaceRegistry {
++  readonly workspaces: BridgeWorkspace[];
++  readonly #roots: Map<string, string>;
++
++  constructor(roots: string[]) {
++    if (roots.length === 0) {
++      throw new Error("at least one workspace root is required");
++    }
++    const workspaces: BridgeWorkspace[] = [];
++    const rootsById = new Map<string, string>();
++    for (const root of roots) {
++      const resolved = path.resolve(root);
++      if (!statSync(resolved).isDirectory()) {
++        throw new Error(`workspace root is not a directory: ${resolved}`);
++      }
++      const workspaceId = workspaceIdSchema.parse(randomUUID());
++      workspaces.push({ workspaceId, root: resolved });
++      rootsById.set(workspaceId, resolved);
++    }
++    this.workspaces = workspaces;
++    this.#roots = rootsById;
++  }
++
++  has(workspaceId: string): boolean {
++    return this.#roots.has(workspaceId);
++  }
++
++  /**
++   * The absolute cwd when it lies inside the workspace root, otherwise null.
++   * A cwd that leaves the root by `..` or by an unrelated absolute path is rejected.
++   */
++  resolveCwd(workspaceId: string, cwd: string): string | null {
++    const root = this.#roots.get(workspaceId);
++    if (root === undefined) {
++      return null;
++    }
++    const resolved = path.resolve(cwd);
++    const relative = path.relative(root, resolved);
++    if (relative.startsWith("..") || path.isAbsolute(relative)) {
++      return null;
++    }
++    return resolved;
++  }
++}
++
++/** Build a registry over the given roots, one workspace id per root. */
++export const createWorkspaceRegistry = (roots: string[]): WorkspaceRegistry =>
++  new WorkspaceRegistry(roots);
+diff --git a/apps/local-agent-bridge/test/session-file.test.ts b/apps/local-agent-bridge/test/session-file.test.ts
+new file mode 100644
+index 0000000..42fe84d
+--- /dev/null
++++ b/apps/local-agent-bridge/test/session-file.test.ts
+@@ -0,0 +1,63 @@
++import assert from "node:assert/strict";
++import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import path from "node:path";
++import test, { type TestContext } from "node:test";
++import { bridgeSessionFileSchema } from "@codehaven/contracts";
++import { readSessionFile, removeSessionFile, writeSessionFile } from "../src/session-file.ts";
++
++const SESSION = bridgeSessionFileSchema.parse({
++  socketPath: "/tmp/bridge.sock",
++  token: "0123456789abcdef0123456789abcdef",
++  protocolVersion: 1,
++  bridgeVersion: "0.1.0",
++  pid: 4242,
++  workspaces: [{ workspaceId: "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55", root: "/tmp/ws" }],
++});
++
++const tempDir = (t: TestContext): string => {
++  const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
++  t.after(() => rmSync(base, { recursive: true, force: true }));
++  return base;
++};
++
++test("writeSessionFile creates a 0700 directory and a 0600 session file", (t) => {
++  const directory = path.join(tempDir(t), "session-dir");
++
++  const file = writeSessionFile(directory, SESSION);
++
++  assert.equal(file, path.join(directory, "session.json"));
++  assert.equal(statSync(directory).mode & 0o777, 0o700);
++  assert.equal(statSync(file).mode & 0o777, 0o600);
++});
++
++test("readSessionFile returns what was written", (t) => {
++  const directory = path.join(tempDir(t), "session-dir");
++  const file = writeSessionFile(directory, SESSION);
++
++  assert.deepEqual(readSessionFile(file), SESSION);
++});
++
++test("readSessionFile throws on invalid JSON", (t) => {
++  const file = path.join(tempDir(t), "broken.json");
++  writeFileSync(file, "not json at all");
++
++  assert.throws(() => readSessionFile(file));
++});
++
++test("readSessionFile throws when a required field is missing", (t) => {
++  const file = path.join(tempDir(t), "no-token.json");
++  const { token: _token, ...withoutToken } = SESSION;
++  writeFileSync(file, JSON.stringify(withoutToken));
++
++  assert.throws(() => readSessionFile(file));
++});
++
++test("removeSessionFile deletes the file and tolerates a missing one", (t) => {
++  const directory = path.join(tempDir(t), "session-dir");
++  const file = writeSessionFile(directory, SESSION);
++
++  removeSessionFile(file);
++  assert.equal(existsSync(file), false);
++  assert.doesNotThrow(() => removeSessionFile(file));
++});
+diff --git a/apps/local-agent-bridge/test/workspace.test.ts b/apps/local-agent-bridge/test/workspace.test.ts
+new file mode 100644
+index 0000000..790fce2
+--- /dev/null
++++ b/apps/local-agent-bridge/test/workspace.test.ts
+@@ -0,0 +1,71 @@
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import path from "node:path";
++import test, { type TestContext } from "node:test";
++import { workspaceIdSchema } from "@codehaven/contracts";
++import { tokensMatch } from "../src/auth.ts";
++import { createWorkspaceRegistry } from "../src/workspace.ts";
++
++const tempDir = (t: TestContext): string => {
++  const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
++  t.after(() => rmSync(base, { recursive: true, force: true }));
++  return base;
++};
++
++const workspaceRoot = (t: TestContext): string => {
++  const root = path.join(tempDir(t), "workspace");
++  mkdirSync(root);
++  return root;
++};
++
++test("a registry turns one existing directory into one approved workspace", (t) => {
++  const root = workspaceRoot(t);
++
++  const registry = createWorkspaceRegistry([root]);
++
++  assert.equal(registry.workspaces.length, 1);
++  assert.equal(registry.workspaces[0]?.root, path.resolve(root));
++  assert.equal(workspaceIdSchema.safeParse(registry.workspaces[0]?.workspaceId).success, true);
++});
++
++test("a registry needs at least one existing directory root", () => {
++  assert.throws(() => createWorkspaceRegistry([]));
++  assert.throws(() => createWorkspaceRegistry(["/definitely/not/here"]));
++});
++
++test("resolveCwd accepts a path inside the root", (t) => {
++  const root = workspaceRoot(t);
++  const registry = createWorkspaceRegistry([root]);
++  const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
++
++  assert.equal(
++    registry.resolveCwd(workspaceId, path.join(root, "sub")),
++    path.join(path.resolve(root), "sub"),
++  );
++});
++
++test("resolveCwd rejects a path that leaves the root", (t) => {
++  const root = workspaceRoot(t);
++  const registry = createWorkspaceRegistry([root]);
++  const workspaceId = registry.workspaces[0]?.workspaceId ?? "";
++
++  assert.equal(registry.resolveCwd(workspaceId, path.join(root, "..", "escape")), null);
++  assert.equal(registry.resolveCwd(workspaceId, "/etc"), null);
++});
++
++test("resolveCwd rejects an unknown workspace id", (t) => {
++  const root = workspaceRoot(t);
++  const registry = createWorkspaceRegistry([root]);
++
++  assert.equal(registry.resolveCwd("not-a-known-id", root), null);
++  assert.equal(registry.has("not-a-known-id"), false);
++  assert.equal(registry.has(registry.workspaces[0]?.workspaceId ?? ""), true);
++});
++
++test("tokensMatch compares equal tokens and refuses a length mismatch", () => {
++  assert.equal(tokensMatch("a".repeat(32), "a".repeat(32)), true);
++  assert.equal(tokensMatch("a".repeat(32), "b".repeat(32)), false);
++  assert.doesNotThrow(() => tokensMatch("short", "a".repeat(32)));
++  assert.equal(tokensMatch("short", "a".repeat(32)), false);
++});
+diff --git a/apps/local-agent-bridge/tsconfig.json b/apps/local-agent-bridge/tsconfig.json
+new file mode 100644
+index 0000000..40963af
+--- /dev/null
++++ b/apps/local-agent-bridge/tsconfig.json
+@@ -0,0 +1,9 @@
++{
++  "extends": "../../tsconfig.base.json",
++  "compilerOptions": {
++    "rootDir": "src",
++    "outDir": "dist",
++    "tsBuildInfoFile": "dist/.tsbuildinfo"
++  },
++  "include": ["src/**/*.ts"]
++}
+diff --git a/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md b/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
+index fed5350..f59de26 100644
+--- a/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
++++ b/docs/superpowers/plans/2026-10-20-cp1-bridge-handshake.md
+@@ -141,21 +141,21 @@ Exactly:
+ - `export const processStopResultSchema = z.strictObject({ processId: z.string().min(1).max(64), exitCode: z.number().int().nullable(), signal: z.string().max(32).nullable() });`
+ - `export const gitStatusPayloadSchema = z.strictObject({ workspaceId: workspaceIdSchema });`
+ - `export const gitStatusResultSchema = z.strictObject({ workspaceId: workspaceIdSchema, repositoryRoot: z.string().min(1).max(4096), branch: z.string().min(1).max(255).nullable(), head: z.string().regex(/^[0-9a-f]{40}$/).nullable() });`
+ - `export const bridgeRequestSchema = z.discriminatedUnion("command", [ ...one member per command... ])` where each member is `z.strictObject({ id: z.string().min(1).max(64), command: z.literal("<command>"), payload: <that command's payload schema> })` and the `workspace.list` payload is `z.strictObject({})`.
+ - `export const bridgeResponseSchema = z.strictObject({ id: z.string().min(1).max(64), status: z.enum(["ok", "error"]), payload: z.record(z.string(), z.unknown()).optional(), error: errorEnvelopeSchema.optional() }).refine((response) => (response.status === "ok") !== (response.error !== undefined), "a response is either ok or an error");`
+ - `export const bridgeSessionFileSchema = z.strictObject({ socketPath: z.string().min(1).max(4096), token: z.string().min(16).max(256), protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION), bridgeVersion: z.string().min(1).max(64), pid: z.number().int().positive(), workspaces: z.array(bridgeWorkspaceSchema).min(1).max(64) });`
+ - Export the inferred types for every schema above.
+ 
+ - [ ] **Step 4: Extend the logging allow list**
+ 
+-In `packages/contracts/src/logging.ts`, add these suffix rules to the allow list so a bridge can log result codes, durations, and timestamps: a key ending in `Code` (e.g. `exitCode`), `Ms` (e.g. `durationMs` — already exact, but `latencyMs` and friends), `At` (e.g. `startedAt`), or `Bytes` (e.g. `payloadBytes`). Keep the exact-key list unchanged. Do not add any rule that would allow a path, a command line, or free text: `executable`, `cwd`, `args`, `stdout`, and `stderr` must stay redacted.
++In `packages/contracts/src/logging.ts`, add these suffix rules to the allow list so a bridge can log result codes, durations, and timestamps: a key ending in `Code` (e.g. `exitCode`), `Ms` (e.g. `latencyMs`), or `Bytes` (e.g. `payloadBytes`). The `At` suffix was rejected in review as too broad (a key like `pathAt` would pass through unredacted) — the exact keys `detectedAt`, `createdAt`, and `updatedAt` were added instead; `startedAt`, `endedAt`, and `occurredAt` were already exact keys. Keep the exact-key list unchanged. Do not add any rule that would allow a path, a command line, or free text: `executable`, `cwd`, `args`, `stdout`, and `stderr` must stay redacted.
+ 
+ Add a test in `packages/contracts/test/logging.test.ts`: `exitCode` passes through, `latencyMs` passes through, `executable` is redacted, `cwd` is redacted, `stderr` is redacted.
+ 
+ - [ ] **Step 5: Export the bridge shapes from the barrel**
+ 
+ Add to `packages/contracts/src/index.ts` a value block re-exporting `BRIDGE_PROTOCOL_VERSION`, `BRIDGE_MAX_MESSAGE_BYTES`, `bridgeCommandSchema`, `bridgeWorkspaceSchema`, `bridgeApprovalSchema`, `bridgeRequestSchema`, `bridgeResponseSchema`, `bridgeSessionFileSchema`, `handshakePayloadSchema`, `handshakeResultSchema`, `workspaceListResultSchema`, `processLaunchPayloadSchema`, `processLaunchResultSchema`, `processStopPayloadSchema`, `processStopResultSchema`, `gitStatusPayloadSchema`, `gitStatusResultSchema` from `./bridge.ts`, and a matching `export type { ... }` block for their inferred types.
+ 
+ Update `packages/contracts/test/index.test.ts`'s expected export list to include the new names (it compares the exported key set against one list, so a missing entry here fails the test).
+ 
+ - [ ] **Step 6: Run the checks**
+@@ -576,10 +576,16 @@ git commit -m "test(contracts): round-trip a fixture through the bridge and the
+ - [ ] `git.status` runs inside an approved workspace with an argument array and returns the repository root, branch, and head.
+ - [ ] The token never appears in a log line, in a response payload, or in the bridge's stdout.
+ - [ ] A valid contract fixture round-trips through the contracts package, the live bridge, and the live client to the same canonical value.
+ - [ ] `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, and `pnpm build` all exit 0.
+ 
+ ## Follow-on Plans (not part of this plan)
+ 
+ 1. **CP1.3 — Extension shell.** Activation, workspace and trust detection, the collaboration activity-bar entry, the status bar, the sign-in placeholder, and the empty/offline states, all built on the client this plan delivers. Needs the VS Code extension toolchain (`@types/vscode`, a bundle step) and the roadmap's extension smoke tests.
+ 2. **CP1.5 — Fork integration seam.** Pins the editor build, installs the first-party extension artifact in CI, and records the fork patch inventory.
+ 3. **CP1 exit-gate remainder.** The API consumer of `@codehaven/contracts` (the round-trip assertion names three consumers: extension, bridge, API) and the roadmap's remaining CP1 evidence.
++
++---
++
++## Implementation Amendments (recorded after execution)
++
++1. **The `*At` logging allow-list suffix was replaced with exact timestamp keys.** The Task 1 text specified an `At` suffix, but any key ending in `At` (`pathAt`, `textAt`) would then pass through unredacted, and neither the allow list nor the value-level secret patterns catch a path or free text under such a key. The shipped rule adds the exact keys `detectedAt`, `createdAt`, and `updatedAt`; `startedAt`, `endedAt`, and `occurredAt` were already exact keys. Cost if wrong: a future timestamp key must be added by name.
+diff --git a/package.json b/package.json
+index 5583b00..16d8787 100644
+--- a/package.json
++++ b/package.json
+@@ -4,21 +4,21 @@
+   "type": "module",
+   "packageManager": "pnpm@12.14.0",
+   "engines": {
+     "node": ">=26.7.0"
+   },
+   "scripts": {
+     "lint": "biome check --formatter-enabled=false .",
+     "format": "biome format --write .",
+     "format:check": "biome format .",
+     "typecheck": "tsc --build && tsc -p tsconfig.test.json",
+-    "test": "node --test \"packages/*/test/**/*.test.ts\"",
++    "test": "node --test \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
+     "test:integration": "node --test \"tests/integration/**/*.test.ts\"",
+     "test:e2e": "node --test \"tests/e2e/**/*.test.ts\"",
+     "build": "tsc --build"
+   },
+   "devDependencies": {
+     "@biomejs/biome": "2.5.15",
+     "@types/node": "26.6.5",
+     "typescript": "6.0.3"
+   }
+ }
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index fc4e79c..4a42c6e 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -169,20 +169,26 @@ importers:
+       '@biomejs/biome':
+         specifier: 2.5.15
+         version: 2.5.15
+       '@types/node':
+         specifier: 26.6.5
+         version: 26.6.5
+       typescript:
+         specifier: 6.0.3
+         version: 6.0.3
+ 
++  apps/local-agent-bridge:
++    dependencies:
++      '@codehaven/contracts':
++        specifier: workspace:*
++        version: link:../../packages/contracts
++
+   packages/contracts:
+     dependencies:
+       zod:
+         specifier: 4.6.7
+         version: 4.6.7
+     devDependencies:
+       '@types/node':
+         specifier: 26.6.5
+         version: 26.6.5
+       typescript:
+diff --git a/tsconfig.json b/tsconfig.json
+index b08d7d4..53f2583 100644
+--- a/tsconfig.json
++++ b/tsconfig.json
+@@ -1,4 +1,4 @@
+ {
+   "files": [],
+-  "references": [{ "path": "packages/contracts" }]
++  "references": [{ "path": "packages/contracts" }, { "path": "apps/local-agent-bridge" }]
+ }
+diff --git a/tsconfig.test.json b/tsconfig.test.json
+index 165726d..8adb15f 100644
+--- a/tsconfig.test.json
++++ b/tsconfig.test.json
+@@ -1,11 +1,11 @@
+ {
+   "extends": "./tsconfig.base.json",
+   "compilerOptions": {
+     "noEmit": true,
+     "composite": false,
+     "declaration": false,
+     "declarationMap": false,
+     "types": ["node"]
+   },
+-  "include": ["packages/*/test/**/*.ts", "tests/**/*.ts"]
++  "include": ["packages/*/test/**/*.ts", "apps/*/test/**/*.ts", "tests/**/*.ts"]
+ }

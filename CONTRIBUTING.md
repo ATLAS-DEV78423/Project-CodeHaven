@@ -42,7 +42,7 @@ pnpm typecheck        # tsc --build + the test program
 pnpm test             # unit tests
 pnpm test:integration # integration tests (real bridge process, real socket)
 pnpm test:e2e         # e2e tests (empty until the editor-hosted suite lands in CP1.5)
-pnpm build            # type-emit + the extension bundle
+pnpm build            # type-emit (tsc --build)
 ```
 
 `pnpm --filter @codehaven/desktop-extension build` produces the extension bundle
@@ -54,8 +54,11 @@ pnpm build            # type-emit + the extension bundle
 apps/local-agent-bridge/   the local bridge: authenticated IPC, process launch, local Git
 apps/desktop-extension/    the first-party extension: activation, collaboration view, status bar
 packages/contracts/        the wire-shape authority — every cross-process payload, runtime-validated
+packages/collaboration-domain/  the pure coordination engine: claims, handoffs, checkpoints, replay
 tests/integration/         integration suites (bridge + client, real processes)
 docs/superpowers/plans/    implementation plans, one per increment
+docs/superpowers/specs/    the design spec a plan argues from
+docs/handoffs/            session handoffs: state, rulings, open decisions
 references and planning/   roadmap, blueprints, design guide (source of truth for the product)
 vscode/                    the editor working tree, vendored for reference
 ```

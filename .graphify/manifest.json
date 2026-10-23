@@ -1,0 +1,150 @@
+{
+  ".opencode/plugins/memorix.js": {
+    "mtime": 1792431500749.1958,
+    "hash": "5cb9611caa8d50878117b891294bc98d"
+  },
+  ".opencode/skills/memorix-git-memory/SKILL.md": {
+    "mtime": 1792431500776.196,
+    "hash": "e006067c871066406db9c95e18e9755c"
+  },
+  ".opencode/skills/memorix-memory/SKILL.md": {
+    "mtime": 1792431500761.1958,
+    "hash": "dc956589f1bc7251c4eb3324a3c3b382"
+  },
+  ".opencode/skills/memorix-mini-skills/SKILL.md": {
+    "mtime": 1792431500781.1963,
+    "hash": "1f35c772a3ae597f0218bfc36d5dcb92"
+  },
+  ".opencode/skills/memorix-orchestrate/SKILL.md": {
+    "mtime": 1792431500786.1963,
+    "hash": "a369cdad8909da9618e50e5e489d2e46"
+  },
+  ".opencode/skills/memorix-reasoning/SKILL.md": {
+    "mtime": 1792431500766.196,
+    "hash": "179d2721786940644111ca58f72dc2e8"
+  },
+  ".opencode/skills/memorix-sessions/SKILL.md": {
+    "mtime": 1792431500772.196,
+    "hash": "5148ae4ab90369a3f8374449dc95bf19"
+  },
+  ".opencode/skills/memorix-troubleshooting/SKILL.md": {
+    "mtime": 1792431500791.1963,
+    "hash": "098dc1bf916ce019c9dd3ab6171089b1"
+  },
+  "AGENTS.md": {
+    "mtime": 1792439537741.6274,
+    "hash": "3fea930a857f6d11cff9a7c12fea74e8"
+  },
+  "references and planning/architecture-blueprint.md": {
+    "mtime": 1792433592732.9421,
+    "hash": "f7dfd412ce34cc96a6810d7aaa677129"
+  },
+  "references and planning/backend-blueprint.md": {
+    "mtime": 1792433592734.4995,
+    "hash": "79b488e19783760f4245995cffb25432"
+  },
+  "references and planning/development-roadmap-and-checkpoints.md": {
+    "mtime": 1792433592734.4995,
+    "hash": "610528cfdaf2bac553b270408e50886a"
+  },
+  "references and planning/frontend-design-guide.md": {
+    "mtime": 1792433592734.4995,
+    "hash": "ec451e0adbe850fec310667770f3cf2d"
+  },
+  "references and planning/implementation-plan.md": {
+    "mtime": 1792433592734.4995,
+    "hash": "cb27a5914fd20570e25a6fbdf8b4c334"
+  },
+  "packages/contracts/src/capabilities.ts": {
+    "mtime": 1792437437648.1597,
+    "hash": "e7024e13ca47d082c9e212dbc618d650"
+  },
+  "packages/contracts/src/errors.ts": {
+    "mtime": 1792439562347.855,
+    "hash": "546f77d6e5b3ce96a51f2275e9efc54d"
+  },
+  "packages/contracts/src/events.ts": {
+    "mtime": 1792439562347.686,
+    "hash": "f535a51890a5f4a1823954678d10dd95"
+  },
+  "packages/contracts/src/ids.ts": {
+    "mtime": 1792435551881.4495,
+    "hash": "545c23b21ea4f1f6144748c3cf6cfcfe"
+  },
+  "packages/contracts/src/index.ts": {
+    "mtime": 1792440471808.1523,
+    "hash": "d8a417711a26c0d66e313f4a586937b7"
+  },
+  "packages/contracts/src/logging.ts": {
+    "mtime": 1792440440480.3704,
+    "hash": "43d28d3a6eb33c04bf53c40c8b949ae7"
+  },
+  "packages/contracts/src/schemas.ts": {
+    "mtime": 1792439597853.9482,
+    "hash": "5ba8afe00d5c49008abc58080cdfbb6b"
+  },
+  "packages/contracts/test/capabilities.test.ts": {
+    "mtime": 1792437445961.189,
+    "hash": "da87d4f0118690698234f92d88950752"
+  },
+  "packages/contracts/test/errors.test.ts": {
+    "mtime": 1792439517391.519,
+    "hash": "ad280e5f43d19feabcc1b54efd090e0b"
+  },
+  "packages/contracts/test/events.test.ts": {
+    "mtime": 1792439540038.6396,
+    "hash": "25625bbc75c5350c104cf985e5e9cbe5"
+  },
+  "packages/contracts/test/ids.test.ts": {
+    "mtime": 1792435551881.4495,
+    "hash": "480b3b766f4da4566a0c60c80e84ce70"
+  },
+  "packages/contracts/test/index.test.ts": {
+    "mtime": 1792440434696.495,
+    "hash": "64193df0b85662c1c57148158aa9f373"
+  },
+  "packages/contracts/test/logging.test.ts": {
+    "mtime": 1792440423181.432,
+    "hash": "7069249066708f036bdb2fb266658061"
+  },
+  "packages/contracts/test/schemas.test.ts": {
+    "mtime": 1792439514315.5027,
+    "hash": "867f9a7824868bf37bc2536cfbe7461d"
+  },
+  "packages/contracts/test/smoke.test.ts": {
+    "mtime": 1792434981479.78,
+    "hash": "250c23917c2d0fab53e5d16be7673f08"
+  },
+  "packages/contracts/test/strict.test.ts": {
+    "mtime": 1792439540038.6396,
+    "hash": "e08220b27b2c35fcd0b10edba4a82f61"
+  },
+  "tests/integration/smoke.test.ts": {
+    "mtime": 1792438413742.7039,
+    "hash": "5a54e84b101e2ac08afa56b30d83030d"
+  },
+  ".github/workflows/ci.yml": {
+    "mtime": 1792439532951.6018,
+    "hash": "2950880a848a34914e33b0a14216f875"
+  },
+  ".graphify/GRAPH_REPORT.md": {
+    "mtime": 1792440375675.1716,
+    "hash": "d1869a4731f7d18813afcba85e6a9ba9"
+  },
+  "LOOPS.md": {
+    "mtime": 1792434998064.6978,
+    "hash": "d6125032d3eb9d567344f2fc37b783da"
+  },
+  "docs/superpowers/plans/2026-10-19-cp1-foundation-toolchain-contracts.md": {
+    "mtime": 1792434911666.223,
+    "hash": "a249f212a4a143694bdd7fe503acc2af"
+  },
+  "pnpm-lock.yaml": {
+    "mtime": 1792435024663.5781,
+    "hash": "503fa593877b8d88336b3693d50cbcc1"
+  },
+  "pnpm-workspace.yaml": {
+    "mtime": 1792434994377.7156,
+    "hash": "97ee392f5a2960fabc33ac08caffc823"
+  }
+}

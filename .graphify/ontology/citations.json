@@ -1,0 +1,1968 @@
+{
+  "schema": "graphify_ontology_citations_v1",
+  "graph_signature": "e1713453fe57489c56a3a64c5b0eeb3b2c708694507a94317bd929f1f390f824",
+  "nodes": {
+    "architecture_blueprint_capability_manifest": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "references and planning/architecture-blueprint.md",
+          "source_location": "p.1 · Common contract",
+          "quote": "Define a narrow agent interface and capability manifest; do not pretend all CLIs have identical behavior.",
+          "confidence": "EXTRACTED",
+          "page": 1,
+          "section": "Common contract",
+          "paragraph_id": "p18"
+        },
+        {
+          "source_file": "references and planning/architecture-blueprint.md",
+          "source_location": "p.1 · Risks and decision gates",
+          "quote": "… checked before distribution. | | Provider API churn | CLI output/protocols vary; all agents cannot be equal | Capability manifests, versioned adapters, pinned compatibility matrix, contract tests; use official structured protocols over PTY parsing. | | Git host ref limits | Session ref pushes/permissions may not work",
+          "confidence": "EXTRACTED",
+          "page": 1,
+          "section": "Risks and decision gates",
+          "paragraph_id": "p50"
+        }
+      ]
+    },
+    "architecture_blueprint_event_envelope": {
+      "count": 1,
+      "citations": [
+        {
+          "source_file": "references and planning/architecture-blueprint.md",
+          "source_location": "p.1 · External API and event contract",
+          "quote": "**Durable event envelope:** `{eventId, workspaceId, sessionId?, sequence, type, schemaVersion, actorId, occurredAt, payload}`. Persist first, then broadcast via outbox. Clients dedupe by `eventId`, order by `sequence`, …",
+          "confidence": "EXTRACTED",
+          "page": 1,
+          "section": "External API and event contract",
+          "paragraph_id": "p37"
+        }
+      ]
+    },
+    "architecture_blueprint_modular_monolith": {
+      "count": 1,
+      "citations": [
+        {
+          "source_file": "references and planning/architecture-blueprint.md",
+          "source_location": "p.1 · Architecture at a glance",
+          "quote": "… └──────────────────────┬─────────────────────────────────────┘ ▼ ┌──────────────────────────────────────────────────────────────────────────┐ │ Backend modular monolith │ │ Auth / Workspace / Invite / Session / Plan / Memory / Activity / Git sync│ │ PostgreSQL durable state + authenticated realtime fanout …",
+          "confidence": "EXTRACTED",
+          "page": 1,
+          "section": "Architecture at a glance",
+          "paragraph_id": "p7"
+        }
+      ]
+    },
+    "backend_blueprint_desktop_connector": {
+      "count": 1,
+      "citations": [
+        {
+          "source_file": "references and planning/backend-blueprint.md",
+          "source_location": "p.1 · Decisions",
+          "quote": "… records branch/commit metadata but does not sync source files. - **Agent execution:** local only for MVP. The desktop connector starts, observes, and stops local agents; the cloud service never receives users’ model credentials and never executes agent commands. - **Shared context:** project guidance, decisions, task",
+          "confidence": "EXTRACTED",
+          "page": 1,
+          "section": "Decisions",
+          "paragraph_id": "p3"
+        }
+      ]
+    },
+    "integration_smoke_test_event": {
+      "count": 6,
+      "citations": [
+        {
+          "source_file": "tests/integration/smoke.test.ts",
+          "source_location": "document",
+          "quote": "… assert from \"node:assert/strict\"; import test from \"node:test\"; import { agentCapabilityManifestSchema, durableEventSchema, parseContract, } from \"@codehaven/contracts\";",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p0"
+        },
+        {
+          "source_file": "tests/integration/smoke.test.ts",
+          "source_location": "document",
+          "quote": "const event = { eventId: UUID, workspaceId: UUID, sessionId: UUID, sequence: 7, type: \"snapshot.published\", schemaVersion: 1, actorId: UUID, occurredAt: \"2026-10-19T10:00:00.000Z\", payload: { ref: \"refs/cosession/x\" }, …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "tests/integration/smoke.test.ts",
+          "source_location": "document",
+          "quote": "const manifest = { providerId: \"opencode\", providerVersion: \"1.2.3\", capabilities: { structuredEvents: true, approvals: true, cancellation: true, resume: false, hooks: false, modelSelection: true, transcriptExport: false, localOnly: true, }, detectedAt: \"2026-10-19T10:00:00.000Z\", };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "tests/integration/smoke.test.ts",
+          "source_location": "document",
+          "quote": "test(\"a durable event parses through the package's public entry point\", () => { const parsed = parseContract(durableEventSchema, event); assert.equal(parsed.sequence, 7); assert.equal(parsed.type, \"snapshot.published\"); assert …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "tests/integration/smoke.test.ts",
+          "source_location": "document",
+          "quote": "test(\"an invalid event throws a ContractValidationError through the public entry point\", () => { assert.throws( () => parseContract(durableEventSchema, { ...event, schemaVersion: 2 }), (error: unknown) => { assert.ok(error instanceof …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        },
+        {
+          "source_file": "tests/integration/smoke.test.ts",
+          "source_location": "document",
+          "quote": "test(\"the package exposes durableEventSchema as a zod schema\", () => { assert.equal(typeof durableEventSchema, \"object\"); assert.equal(typeof durableEventSchema.parse, \"function\"); assert.equal(typeof durableEventSchema.safeParse, \"function\"); …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p7"
+        }
+      ]
+    },
+    "integration_smoke_test_manifest": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "tests/integration/smoke.test.ts",
+          "source_location": "document",
+          "quote": "import assert from \"node:assert/strict\"; import test from \"node:test\"; import { agentCapabilityManifestSchema, durableEventSchema, parseContract, } from \"@codehaven/contracts\";",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p0"
+        },
+        {
+          "source_file": "tests/integration/smoke.test.ts",
+          "source_location": "document",
+          "quote": "const manifest = { providerId: \"opencode\", providerVersion: \"1.2.3\", capabilities: { structuredEvents: true, approvals: true, cancellation: true, resume: false, hooks: false, modelSelection: true, transcriptExport: false, …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "tests/integration/smoke.test.ts",
+          "source_location": "document",
+          "quote": "test(\"a capability manifest parses through the package's public entry point\", () => { const parsed = parseContract(agentCapabilityManifestSchema, manifest); assert.equal(parsed.providerId, \"opencode\"); assert.equal(parsed.capabilities …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        }
+      ]
+    },
+    "memorix_memorixplugin": {
+      "count": 1,
+      "citations": [
+        {
+          "source_file": ".opencode/plugins/memorix.js",
+          "source_location": "document",
+          "quote": "export const MemorixPlugin = async ({ project, client, $, directory, worktree }) => { // Generate a stable session ID for this plugin lifetime const sessionId = `opencode-${Date.now().toString(36)}-${Math.random().toString(36 …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        }
+      ]
+    },
+    "plugins_memorix_memorixplugin": {
+      "count": 1,
+      "citations": [
+        {
+          "source_file": ".opencode/plugins/memorix.js",
+          "source_location": "document",
+          "quote": "export const MemorixPlugin = async ({ project, client, $, directory, worktree }) => { // Generate a stable session ID for this plugin lifetime const sessionId = `opencode-${Date.now().toString(36)}-${Math.random().toString(36 …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        }
+      ]
+    },
+    "src_capabilities_agentcapabilities": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const agentCapabilitiesSchema = z.strictObject({ structuredEvents: z.boolean(), approvals: z.boolean(), cancellation: z.boolean(), resume: z.boolean(), hooks: z.boolean(), modelSelection: z.boolean(), transcriptExport: …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "… agentCapabilityManifestSchema = z.strictObject({ providerId: providerIdSchema, providerVersion: z.string().min(1).max(64), capabilities: agentCapabilitiesSchema, detectedAt: isoTimestampSchema, });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export type ProviderId = z.infer<typeof providerIdSchema>; export type AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>; export type AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>; export type AgentState = z.infer<typeof agentStateSchema>; export …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_capabilities_agentcapabilitiesschema": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const agentCapabilitiesSchema = z.strictObject({ structuredEvents: z.boolean(), approvals: z.boolean(), cancellation: z.boolean(), resume: z.boolean(), hooks: z.boolean(), modelSelection: z.boolean(), transcriptExport: …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "… agentCapabilityManifestSchema = z.strictObject({ providerId: providerIdSchema, providerVersion: z.string().min(1).max(64), capabilities: agentCapabilitiesSchema, detectedAt: isoTimestampSchema, });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export type ProviderId = z.infer<typeof providerIdSchema>; export type AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>; export type AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>; export type AgentState = z.infer<typeof agentStateSchema>; export type AgentEvent = z.infer<typeof agen",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_capabilities_agentcapabilitymanifest": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const agentCapabilityManifestSchema = z.strictObject({ providerId: providerIdSchema, providerVersion: z.string().min(1).max(64), capabilities: agentCapabilitiesSchema, detectedAt: isoTimestampSchema, });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "… z.infer<typeof providerIdSchema>; export type AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>; export type AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>; export type AgentState = z.infer<typeof agentStateSchema>; export type AgentEvent = z.infer<typeof agentEventSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_capabilities_agentcapabilitymanifestschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const agentCapabilityManifestSchema = z.strictObject({ providerId: providerIdSchema, providerVersion: z.string().min(1).max(64), capabilities: agentCapabilitiesSchema, detectedAt: isoTimestampSchema, });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "… AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>; export type AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>; export type AgentState = z.infer<typeof agentStateSchema>; export type AgentEvent = z.infer<typeof agentEventSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_capabilities_agentevent": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const agentEventSchema = z.strictObject({ type: z.enum([ \"session_started\", \"status_changed\", \"progress_summary\", \"approval_waiting\", \"files_changed\", \"session_finished\", \"session_error\", ]), agentState: agentStateSchema, …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "… z.infer<typeof agentCapabilityManifestSchema>; export type AgentState = z.infer<typeof agentStateSchema>; export type AgentEvent = z.infer<typeof agentEventSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_capabilities_agenteventschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const agentEventSchema = z.strictObject({ type: z.enum([ \"session_started\", \"status_changed\", \"progress_summary\", \"approval_waiting\", \"files_changed\", \"session_finished\", \"session_error\", ]), agentState: agentStateSchema, …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "… agentCapabilityManifestSchema>; export type AgentState = z.infer<typeof agentStateSchema>; export type AgentEvent = z.infer<typeof agentEventSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_capabilities_agentstate": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const agentStateSchema = z.enum([ \"queued\", \"running\", \"waiting-approval\", \"blocked\", \"completed\", \"failed\", ]);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "… \"status_changed\", \"progress_summary\", \"approval_waiting\", \"files_changed\", \"session_finished\", \"session_error\", ]), agentState: agentStateSchema, occurredAt: isoTimestampSchema, // A short status line only; a provider's native transcript text never travels here. detail: z.string().max(500).optional(), changedPaths: z",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "… agentCapabilitiesSchema>; export type AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>; export type AgentState = z.infer<typeof agentStateSchema>; export type AgentEvent = z.infer<typeof agentEventSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_capabilities_agentstateschema": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const agentStateSchema = z.enum([ \"queued\", \"running\", \"waiting-approval\", \"blocked\", \"completed\", \"failed\", ]);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "… \"progress_summary\", \"approval_waiting\", \"files_changed\", \"session_finished\", \"session_error\", ]), agentState: agentStateSchema, occurredAt: isoTimestampSchema, // A short status line only; a provider's native transcript text never travels here. detail: z.string().max(500).optional(), changedPaths: z.array(repoRelativ",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "… AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>; export type AgentState = z.infer<typeof agentStateSchema>; export type AgentEvent = z.infer<typeof agentEventSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_capabilities_providerid": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const providerIdSchema = z.enum([\"opencode\", \"codex\", \"claude-code\", \"generic\"]);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const agentCapabilityManifestSchema = z.strictObject({ providerId: providerIdSchema, providerVersion: z.string().min(1).max(64), capabilities: agentCapabilitiesSchema, detectedAt: isoTimestampSchema, });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export type ProviderId = z.infer<typeof providerIdSchema>; export type AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>; export type AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>; export …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_capabilities_provideridschema": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const providerIdSchema = z.enum([\"opencode\", \"codex\", \"claude-code\", \"generic\"]);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export const agentCapabilityManifestSchema = z.strictObject({ providerId: providerIdSchema, providerVersion: z.string().min(1).max(64), capabilities: agentCapabilitiesSchema, detectedAt: isoTimestampSchema, });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/capabilities.ts",
+          "source_location": "document",
+          "quote": "export type ProviderId = z.infer<typeof providerIdSchema>; export type AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>; export type AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>; export type AgentState = z.infer<typeof …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_errors_contractvalidationerror": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "… value, so repository source, prompts, and * secrets cannot leak through a validation failure. */ export class ContractValidationError extends Error { readonly issues: ReadonlyArray<{ path: string; message: string }>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        },
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "… (issues: ReadonlyArray<{ path: string; message: string }>) { super(\"contract validation failed\"); this.name = \"ContractValidationError\"; this.issues = issues; } }",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p7"
+        },
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "/** Validates `value` against `schema`, throwing {@link ContractValidationError} on failure. */ export function parseContract<T>(schema: z.ZodType<T>, value: unknown): T { const result = schema.safeParse(value); if (result.success) { return result.data; } throw new ContractValidationError( …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_errors_detailswithinlimits": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "… cannot be serialized fails closed: it is rejected * rather than allowed to throw out of the schema. */ const detailsWithinLimits = (details: Record<string, unknown> | undefined): boolean => { if (details === undefined) { return true; } if (Object.keys(details).length > MAX_DETAILS_KEYS) { return false; } try { return",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "… correlationId: uuidSchema.optional(), details: z.record(z.string(), z.unknown()).optional(), }) .refine((envelope) => detailsWithinLimits(envelope.details), \"details is too large\");",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        }
+      ]
+    },
+    "src_errors_errorcode": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "export const errorCodeSchema = z.enum([ \"unauthorized\", \"forbidden\", \"not_found\", \"invalid_request\", \"conflict\", \"rate_limited\", \"unsupported\", \"internal\", ]);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "export const errorEnvelopeSchema = z .strictObject({ code: errorCodeSchema, message: z.string().min(1).max(500), correlationId: uuidSchema.optional(), details: z.record(z.string(), z.unknown()).optional(), }) .refine((envelope) => detailsWithinLimits(envelope.details), …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "export type ErrorCode = z.infer<typeof errorCodeSchema>; export type ErrorEnvelope = z.infer<typeof errorEnvelopeSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p9"
+        }
+      ]
+    },
+    "src_errors_errorcodeschema": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "export const errorCodeSchema = z.enum([ \"unauthorized\", \"forbidden\", \"not_found\", \"invalid_request\", \"conflict\", \"rate_limited\", \"unsupported\", \"internal\", ]);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "export const errorEnvelopeSchema = z .strictObject({ code: errorCodeSchema, message: z.string().min(1).max(500), correlationId: uuidSchema.optional(), details: z.record(z.string(), z.unknown()).optional(), }) .refine((envelope) => detailsWithinLimits(envelope.details), …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "export type ErrorCode = z.infer<typeof errorCodeSchema>; export type ErrorEnvelope = z.infer<typeof errorEnvelopeSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p9"
+        }
+      ]
+    },
+    "src_errors_errorenvelope": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "export const errorEnvelopeSchema = z .strictObject({ code: errorCodeSchema, message: z.string().min(1).max(500), correlationId: uuidSchema.optional(), details: z.record(z.string(), z.unknown()).optional(), }) .refine((envelope …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "export type ErrorCode = z.infer<typeof errorCodeSchema>; export type ErrorEnvelope = z.infer<typeof errorEnvelopeSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p9"
+        }
+      ]
+    },
+    "src_errors_errorenvelopeschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "export const errorEnvelopeSchema = z .strictObject({ code: errorCodeSchema, message: z.string().min(1).max(500), correlationId: uuidSchema.optional(), details: z.record(z.string(), z.unknown()).optional(), }) .refine((envelope …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "export type ErrorCode = z.infer<typeof errorCodeSchema>; export type ErrorEnvelope = z.infer<typeof errorEnvelopeSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p9"
+        }
+      ]
+    },
+    "src_errors_parsecontract": {
+      "count": 1,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/errors.ts",
+          "source_location": "document",
+          "quote": "/** Validates `value` against `schema`, throwing {@link ContractValidationError} on failure. */ export function parseContract<T>(schema: z.ZodType<T>, value: unknown): T { const result = schema.safeParse(value); if (result.success) { return result.data; } throw new ContractValidationError( result.error.issues.map((issu",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_events_durableevent": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "export const durableEventSchema = z .strictObject({ eventId: eventIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema.optional(), sequence: z.number().int().nonnegative(), type: eventTypeSchema, schemaVersion: …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        },
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "export type DurableEvent = z.infer<typeof durableEventSchema>; export type EventCursor = z.infer<typeof eventCursorSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_events_durableeventschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "export const durableEventSchema = z .strictObject({ eventId: eventIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema.optional(), sequence: z.number().int().nonnegative(), type: eventTypeSchema, schemaVersion: …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        },
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "export type DurableEvent = z.infer<typeof durableEventSchema>; export type EventCursor = z.infer<typeof eventCursorSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_events_eventcursor": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "export const eventCursorSchema = z.strictObject({ workspaceId: workspaceIdSchema, lastSequence: z.number().int().nonnegative(), });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p7"
+        },
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "export type DurableEvent = z.infer<typeof durableEventSchema>; export type EventCursor = z.infer<typeof eventCursorSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_events_eventcursorschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "export const eventCursorSchema = z.strictObject({ workspaceId: workspaceIdSchema, lastSequence: z.number().int().nonnegative(), });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p7"
+        },
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "export type DurableEvent = z.infer<typeof durableEventSchema>; export type EventCursor = z.infer<typeof eventCursorSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_events_eventschemaversionschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "/** The only supported event schema version. A future version bumps this literal explicitly. */ export const eventSchemaVersionSchema = z.literal(1);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "… sessionId: sessionIdSchema.optional(), sequence: z.number().int().nonnegative(), type: eventTypeSchema, schemaVersion: eventSchemaVersionSchema, actorId: userIdSchema, occurredAt: isoTimestampSchema, payload: z.record(z.string(), z.unknown()).default({}), }) .refine( (event) => Object.keys(event.payload).length <= EV",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_events_eventtypeschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "export const eventTypeSchema = z .string() .min(1) .max(64) .regex(/^[a-z]+(?:\\.[a-z_]+)+$/, \"must be a lowercase dotted event type\");",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "… workspaceId: workspaceIdSchema, sessionId: sessionIdSchema.optional(), sequence: z.number().int().nonnegative(), type: eventTypeSchema, schemaVersion: eventSchemaVersionSchema, actorId: userIdSchema, occurredAt: isoTimestampSchema, payload: z.record(z.string(), z.unknown()).default({}), }) .refine( (event) => Object.",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_events_payloadbytes": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "… schema, so the payload is rejected * with a typed error instead of a raw `TypeError` escaping `safeParse`. */ const payloadBytes = (payload: unknown): number => { try { return Buffer.byteLength(JSON.stringify(payload), \"utf8\"); } catch { return Number.POSITIVE_INFINITY; } };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/events.ts",
+          "source_location": "document",
+          "quote": "… Object.keys(event.payload).length <= EVENT_PAYLOAD_MAX_KEYS, \"payload has too many keys\", ) .refine( (event) => payloadBytes(event.payload) <= EVENT_PAYLOAD_MAX_BYTES, \"payload is too large\", );",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_ids_deviceid": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "export const userIdSchema = uuidSchema.brand<\"UserId\">(); export const deviceIdSchema = uuidSchema.brand<\"DeviceId\">(); export const workspaceIdSchema = uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema.brand<\"SessionId\">(); export const laneIdSchema = uuidSchema …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "export type UserId = z.infer<typeof userIdSchema>; export type DeviceId = z.infer<typeof deviceIdSchema>; export type WorkspaceId = z.infer<typeof workspaceIdSchema>; export type SessionId = z.infer<typeof sessionIdSchema>; export type LaneId = z.infer<typeof laneIdSchema>; …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_deviceidschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "export const userIdSchema = uuidSchema.brand<\"UserId\">(); export const deviceIdSchema = uuidSchema.brand<\"DeviceId\">(); export const workspaceIdSchema = uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema.brand<\"SessionId\">(); export const laneIdSchema = uuidSchema …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "export type UserId = z.infer<typeof userIdSchema>; export type DeviceId = z.infer<typeof deviceIdSchema>; export type WorkspaceId = z.infer<typeof workspaceIdSchema>; export type SessionId = z.infer<typeof sessionIdSchema>; export type LaneId = z.infer<typeof laneIdSchema>; export type PlanStepId = …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_eventid": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… uuidSchema.brand<\"LaneId\">(); export const planStepIdSchema = uuidSchema.brand<\"PlanStepId\">(); export const eventIdSchema = uuidSchema.brand<\"EventId\">(); export const snapshotIdSchema = uuidSchema.brand<\"SnapshotId\">();",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… LaneId = z.infer<typeof laneIdSchema>; export type PlanStepId = z.infer<typeof planStepIdSchema>; export type EventId = z.infer<typeof eventIdSchema>; export type SnapshotId = z.infer<typeof snapshotIdSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_eventidschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… uuidSchema.brand<\"LaneId\">(); export const planStepIdSchema = uuidSchema.brand<\"PlanStepId\">(); export const eventIdSchema = uuidSchema.brand<\"EventId\">(); export const snapshotIdSchema = uuidSchema.brand<\"SnapshotId\">();",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… laneIdSchema>; export type PlanStepId = z.infer<typeof planStepIdSchema>; export type EventId = z.infer<typeof eventIdSchema>; export type SnapshotId = z.infer<typeof snapshotIdSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_hascontrolcharacter": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "quote": "const hasControlCharacter = (value: string): boolean => [...value].some((character) => (character.codePointAt(0) ?? 0) < 0x20);",
+          "confidence": "EXTRACTED",
+          "section": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "quote": "export const repoRelativePathSchema = z .string() .min(1) .max(1024) .refine( (value) => !hasControlCharacter(value) && !value.includes(\"\\\\\") && !value.startsWith(\"/\") && !DRIVE_LETTER_PATTERN.test(value) && value.split(\"/\").every((segment) => segment !== \"\" && segment !== \".\" && segment !== \"..\"), …",
+          "confidence": "EXTRACTED",
+          "section": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_ids_laneid": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema.brand<\"SessionId\">(); export const laneIdSchema = uuidSchema.brand<\"LaneId\">(); export const planStepIdSchema = uuidSchema.brand<\"PlanStepId\">(); export const eventIdSchema = uuidSchema.brand<\"EventId\">(); export const snapshotIdSchema = uui",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… WorkspaceId = z.infer<typeof workspaceIdSchema>; export type SessionId = z.infer<typeof sessionIdSchema>; export type LaneId = z.infer<typeof laneIdSchema>; export type PlanStepId = z.infer<typeof planStepIdSchema>; export type EventId = z.infer<typeof eventIdSchema>; export type SnapshotId = z.infer<typeof snapshotI",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_laneidschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema.brand<\"SessionId\">(); export const laneIdSchema = uuidSchema.brand<\"LaneId\">(); export const planStepIdSchema = uuidSchema.brand<\"PlanStepId\">(); export const eventIdSchema = uuidSchema.brand<\"EventId\">(); export const snapshotIdSchema = uui",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… workspaceIdSchema>; export type SessionId = z.infer<typeof sessionIdSchema>; export type LaneId = z.infer<typeof laneIdSchema>; export type PlanStepId = z.infer<typeof planStepIdSchema>; export type EventId = z.infer<typeof eventIdSchema>; export type SnapshotId = z.infer<typeof snapshotIdSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_planstepid": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… sessionIdSchema = uuidSchema.brand<\"SessionId\">(); export const laneIdSchema = uuidSchema.brand<\"LaneId\">(); export const planStepIdSchema = uuidSchema.brand<\"PlanStepId\">(); export const eventIdSchema = uuidSchema.brand<\"EventId\">(); export const snapshotIdSchema = uuidSchema.brand<\"SnapshotId\">();",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… type SessionId = z.infer<typeof sessionIdSchema>; export type LaneId = z.infer<typeof laneIdSchema>; export type PlanStepId = z.infer<typeof planStepIdSchema>; export type EventId = z.infer<typeof eventIdSchema>; export type SnapshotId = z.infer<typeof snapshotIdSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_planstepidschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… sessionIdSchema = uuidSchema.brand<\"SessionId\">(); export const laneIdSchema = uuidSchema.brand<\"LaneId\">(); export const planStepIdSchema = uuidSchema.brand<\"PlanStepId\">(); export const eventIdSchema = uuidSchema.brand<\"EventId\">(); export const snapshotIdSchema = uuidSchema.brand<\"SnapshotId\">();",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… sessionIdSchema>; export type LaneId = z.infer<typeof laneIdSchema>; export type PlanStepId = z.infer<typeof planStepIdSchema>; export type EventId = z.infer<typeof eventIdSchema>; export type SnapshotId = z.infer<typeof snapshotIdSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_reporelativepathschema": {
+      "count": 1,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "quote": "export const repoRelativePathSchema = z .string() .min(1) .max(1024) .refine( (value) => !hasControlCharacter(value) && !value.includes(\"\\\\\") && !value.startsWith(\"/\") && !DRIVE_LETTER_PATTERN.test(value) && value.split(\"/\" …",
+          "confidence": "EXTRACTED",
+          "section": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_ids_sessionid": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… uuidSchema.brand<\"DeviceId\">(); export const workspaceIdSchema = uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema.brand<\"SessionId\">(); export const laneIdSchema = uuidSchema.brand<\"LaneId\">(); export const planStepIdSchema = uuidSchema.brand<\"PlanStepId\">(); export const eventIdSchema = u",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… DeviceId = z.infer<typeof deviceIdSchema>; export type WorkspaceId = z.infer<typeof workspaceIdSchema>; export type SessionId = z.infer<typeof sessionIdSchema>; export type LaneId = z.infer<typeof laneIdSchema>; export type PlanStepId = z.infer<typeof planStepIdSchema>; export type EventId = z.infer<typeof eventIdSch",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_sessionidschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… uuidSchema.brand<\"DeviceId\">(); export const workspaceIdSchema = uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema.brand<\"SessionId\">(); export const laneIdSchema = uuidSchema.brand<\"LaneId\">(); export const planStepIdSchema = uuidSchema.brand<\"PlanStepId\">(); export const eventIdSchema = u",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… deviceIdSchema>; export type WorkspaceId = z.infer<typeof workspaceIdSchema>; export type SessionId = z.infer<typeof sessionIdSchema>; export type LaneId = z.infer<typeof laneIdSchema>; export type PlanStepId = z.infer<typeof planStepIdSchema>; export type EventId = z.infer<typeof eventIdSchema>; export type Snapshot",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_snapshotid": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… = uuidSchema.brand<\"PlanStepId\">(); export const eventIdSchema = uuidSchema.brand<\"EventId\">(); export const snapshotIdSchema = uuidSchema.brand<\"SnapshotId\">();",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… PlanStepId = z.infer<typeof planStepIdSchema>; export type EventId = z.infer<typeof eventIdSchema>; export type SnapshotId = z.infer<typeof snapshotIdSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_snapshotidschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… = uuidSchema.brand<\"PlanStepId\">(); export const eventIdSchema = uuidSchema.brand<\"EventId\">(); export const snapshotIdSchema = uuidSchema.brand<\"SnapshotId\">();",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… planStepIdSchema>; export type EventId = z.infer<typeof eventIdSchema>; export type SnapshotId = z.infer<typeof snapshotIdSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_userid": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "export const userIdSchema = uuidSchema.brand<\"UserId\">(); export const deviceIdSchema = uuidSchema.brand<\"DeviceId\">(); export const workspaceIdSchema = uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "export type UserId = z.infer<typeof userIdSchema>; export type DeviceId = z.infer<typeof deviceIdSchema>; export type WorkspaceId = z.infer<typeof workspaceIdSchema>; export type SessionId = z.infer<typeof sessionIdSchema>; …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_useridschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "export const userIdSchema = uuidSchema.brand<\"UserId\">(); export const deviceIdSchema = uuidSchema.brand<\"DeviceId\">(); export const workspaceIdSchema = uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "export type UserId = z.infer<typeof userIdSchema>; export type DeviceId = z.infer<typeof deviceIdSchema>; export type WorkspaceId = z.infer<typeof workspaceIdSchema>; export type SessionId = z.infer<typeof sessionIdSchema>; export type LaneId = z …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_ids_uuidschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "export const uuidSchema = z.string().regex(UUID_PATTERN, \"must be a lowercase canonical UUID\");",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "export const userIdSchema = uuidSchema.brand<\"UserId\">(); export const deviceIdSchema = uuidSchema.brand<\"DeviceId\">(); export const workspaceIdSchema = uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema.brand<\"SessionId …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        }
+      ]
+    },
+    "src_ids_workspaceid": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… userIdSchema = uuidSchema.brand<\"UserId\">(); export const deviceIdSchema = uuidSchema.brand<\"DeviceId\">(); export const workspaceIdSchema = uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema.brand<\"SessionId\">(); export const laneIdSchema = uuidSchema.brand<\"LaneId\">(); export const planStep",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… type UserId = z.infer<typeof userIdSchema>; export type DeviceId = z.infer<typeof deviceIdSchema>; export type WorkspaceId = z.infer<typeof workspaceIdSchema>; export type SessionId = z.infer<typeof sessionIdSchema>; export type LaneId = z.infer<typeof laneIdSchema>; export type PlanStepId = z.infer<typeof planStepId",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "quote": "export const workspaceIdentitySchema = z.strictObject({ workspaceId: workspaceIdSchema, repositoryRoot: z .string() .min(1) .max(4096) .refine( (value) => value.startsWith(\"/\") || /^[A-Za-z]:[\\\\/]/.test(value), \"must be an absolute …",
+          "confidence": "EXTRACTED",
+          "section": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "paragraph_id": "p7"
+        }
+      ]
+    },
+    "src_ids_workspaceidentityschema": {
+      "count": 1,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "quote": "export const workspaceIdentitySchema = z.strictObject({ workspaceId: workspaceIdSchema, repositoryRoot: z .string() .min(1) .max(4096) .refine( (value) => value.startsWith(\"/\") || /^[A-Za-z]:[\\\\/]/.test(value), \"must be an absolute …",
+          "confidence": "EXTRACTED",
+          "section": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "paragraph_id": "p7"
+        }
+      ]
+    },
+    "src_ids_workspaceidschema": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… userIdSchema = uuidSchema.brand<\"UserId\">(); export const deviceIdSchema = uuidSchema.brand<\"DeviceId\">(); export const workspaceIdSchema = uuidSchema.brand<\"WorkspaceId\">(); export const sessionIdSchema = uuidSchema.brand<\"SessionId\">(); export const laneIdSchema = uuidSchema.brand<\"LaneId\">(); export const planStep",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "document",
+          "quote": "… userIdSchema>; export type DeviceId = z.infer<typeof deviceIdSchema>; export type WorkspaceId = z.infer<typeof workspaceIdSchema>; export type SessionId = z.infer<typeof sessionIdSchema>; export type LaneId = z.infer<typeof laneIdSchema>; export type PlanStepId = z.infer<typeof planStepIdSchema>; export type EventId",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/src/ids.ts",
+          "source_location": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "quote": "export const workspaceIdentitySchema = z.strictObject({ workspaceId: workspaceIdSchema, repositoryRoot: z .string() .min(1) .max(4096) .refine( (value) => value.startsWith(\"/\") || /^[A-Za-z]:[\\\\/]/.test(value), \"must be an absolute path\", ), });",
+          "confidence": "EXTRACTED",
+          "section": "const DRIVE_LETTER_PATTERN = /^[A-Za-z]:/;",
+          "paragraph_id": "p7"
+        }
+      ]
+    },
+    "src_logging_allowed_key_suffixes": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… by suffix. */ function isAllowedKey(key: string): boolean { if (ALLOWED_KEYS.has(key)) { return true; } return ALLOWED_KEY_SUFFIXES.some((suffix) => key.endsWith(suffix)); }",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p10"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "/** A key ending with one of these suffixes may reach a log line. */ const ALLOWED_KEY_SUFFIXES = [\"Id\", \"Count\", \"Version\"];",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p7"
+        }
+      ]
+    },
+    "src_logging_allowed_keys": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… when the key is on the allow list, exactly or by suffix. */ function isAllowedKey(key: string): boolean { if (ALLOWED_KEYS.has(key)) { return true; } return ALLOWED_KEY_SUFFIXES.some((suffix) => key.endsWith(suffix)); }",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p10"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "/** Keys whose value may reach a log line. */ const ALLOWED_KEYS = new Set([ \"id\", \"count\", \"code\", \"result\", \"status\", \"state\", \"type\", \"phase\", \"category\", \"reason\", \"sequence\", \"size\", \"bytes\", \"attempt\", \"version\", \"ok\", \"enabled\", \"durationMs\", \"duration\", …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "src_logging_createlogger": {
+      "count": 1,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… logger's own `ts`, `level`, and `event` are written last, so a * field cannot overwrite them. */ export function createLogger(sink: (line: string) => void): Logger { const emit = (level: LogLevel, event: string, fields?: Record<string, unknown>): void => { const redacted = redactValue(fields ?? {}) as Record<string,",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p15"
+        }
+      ]
+    },
+    "src_logging_global_secret_value_patterns": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… the second. */ export function redactText(text: string): string { let redacted = text; for (const pattern of GLOBAL_SECRET_VALUE_PATTERNS) { redacted = redacted.replace(pattern, REDACTED); } // A home directory is masked only when the segment after it looks like a // user name: it holds no dot, and it is not preceded",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p11"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… once. `String.replace` resets `lastIndex` on a global // pattern, so these are safe to share across calls. const GLOBAL_SECRET_VALUE_PATTERNS: RegExp[] = SECRET_VALUE_PATTERNS.map( (pattern) => new RegExp(pattern.source, `${pattern.flags}g`), );",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        }
+      ]
+    },
+    "src_logging_isallowedkey": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "/** True when the key is on the allow list, exactly or by suffix. */ function isAllowedKey(key: string): boolean { if (ALLOWED_KEYS.has(key)) { return true; } return ALLOWED_KEY_SUFFIXES.some((suffix) => key.endsWith(suffix)); }",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p10"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… key names, so the allow list applies to // them exactly as it applies to an object property. entries[name] = isAllowedKey(name) ? redactValueInternal(entry, seen) : REDACTED; } return entries; } if (value instanceof Set) { return [...value].map((entry) => redactValueInternal(entry, seen)); } const entries: Record<str",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p13"
+        }
+      ]
+    },
+    "src_logging_logger": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "/** * Redaction rules and the structured logger. * * Policy: logs carry identifiers, timings, counts, state transitions, and result * codes only. A field is emitted only when its key is on the allow list; every * other key's value is replaced wholesale, …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p0"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "/** A structured logger that emits one JSON line per call. */ export interface Logger { debug(event: string, fields?: Record<string, unknown>): void; info(event: string, fields?: Record<string, unknown>): void; warn(event: string, …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p14"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "/** * Creates a logger that writes one redacted JSON line per call to `sink`. * * The line carries a timestamp, a level, a dotted event name, and the redacted * fields. The logger's own `ts`, `level`, and `event` are written last, …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p15"
+        }
+      ]
+    },
+    "src_logging_loglevel": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… overwrite them. */ export function createLogger(sink: (line: string) => void): Logger { const emit = (level: LogLevel, event: string, fields?: Record<string, unknown>): void => { const redacted = redactValue(fields ?? {}) as Record<string, unknown>; sink( JSON.stringify({ ...redacted, ts: new Date().toISOString(), le",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p15"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "type LogLevel = \"debug\" | \"info\" | \"warn\" | \"error\";",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p9"
+        }
+      ]
+    },
+    "src_logging_redacttext": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… is replaced, not just the first one: a line * carrying two keys must not leak the second. */ export function redactText(text: string): string { let redacted = text; for (const pattern of GLOBAL_SECRET_VALUE_PATTERNS) { redacted = redacted.replace(pattern, REDACTED); } // A home directory is masked only when the segme",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p11"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… redactValueInternal(value: unknown, seen: WeakSet<object>): unknown { if (typeof value === \"string\") { return redactText(value); } if (typeof value === \"bigint\") { // JSON.stringify throws on a BigInt, so it never reaches the sink. return value.toString(); } if (value === null || typeof value !== \"object\") { return v",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p13"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… {}) as Record<string, unknown>; sink( JSON.stringify({ ...redacted, ts: new Date().toISOString(), level, event: redactText(event).slice(0, MAX_EVENT_LENGTH), }), ); };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p15"
+        }
+      ]
+    },
+    "src_logging_redactvalue": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… value, redacted by shape; every other key * loses its whole value. The input is never mutated. */ export function redactValue(value: unknown): unknown { return redactValueInternal(value, new WeakSet<object>()); }",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p12"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown { if (typeof value === \"string\") { return redactText(value); } if (typeof value === \"bigint\") { // JSON.stringify throws on a BigInt, so it never …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p13"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… { const emit = (level: LogLevel, event: string, fields?: Record<string, unknown>): void => { const redacted = redactValue(fields ?? {}) as Record<string, unknown>; sink( JSON.stringify({ ...redacted, ts: new Date().toISOString(), level, event: redactText(event).slice(0, MAX_EVENT_LENGTH), }), ); };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p15"
+        }
+      ]
+    },
+    "src_logging_redactvalueinternal": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… its whole value. The input is never mutated. */ export function redactValue(value: unknown): unknown { return redactValueInternal(value, new WeakSet<object>()); }",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p12"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown { if (typeof value === \"string\") { return redactText(value); } if (typeof value === \"bigint\") { // JSON.stringify throws on a BigInt, so it never …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p13"
+        }
+      ]
+    },
+    "src_logging_secret_value_patterns": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… second. */ export function redactText(text: string): string { let redacted = text; for (const pattern of GLOBAL_SECRET_VALUE_PATTERNS) { redacted = redacted.replace(pattern, REDACTED); } // A home directory is masked only when the segment after it looks like a // user name: it holds no dot, and it is not preceded by",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p11"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… primary defense. AWS secret access // keys have no distinctive shape and are covered only by the allow list. const SECRET_VALUE_PATTERNS: RegExp[] = [ /\\bsk-[A-Za-z0-9_-]{16,}\\b/, /\\bgh[pousr]_[A-Za-z0-9]{16,}\\b/, /\\bgithub_pat_[A-Za-z0-9_]{20,}\\b/, /\\bAKIA[0-9A-Z]{16}\\b/, /\\bxox[abprs]-[A-Za-z0-9-]{10,}/, // A whole",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/src/logging.ts",
+          "source_location": "document",
+          "quote": "… `String.replace` resets `lastIndex` on a global // pattern, so these are safe to share across calls. const GLOBAL_SECRET_VALUE_PATTERNS: RegExp[] = SECRET_VALUE_PATTERNS.map( (pattern) => new RegExp(pattern.source, `${pattern.flags}g`), );",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        }
+      ]
+    },
+    "src_schemas_contextmanifest": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const contextManifestSchema = z.strictObject({ entries: z .array( z.strictObject({ path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/ …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "… = z.infer<typeof sessionLifecycleSchema>; export type IndexHit = z.infer<typeof indexHitSchema>; export type ContextManifest = z.infer<typeof contextManifestSchema>; export type SnapshotMetadata = z.infer<typeof snapshotMetadataSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_schemas_contextmanifestschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const contextManifestSchema = z.strictObject({ entries: z .array( z.strictObject({ path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/ …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "… sessionLifecycleSchema>; export type IndexHit = z.infer<typeof indexHitSchema>; export type ContextManifest = z.infer<typeof contextManifestSchema>; export type SnapshotMetadata = z.infer<typeof snapshotMetadataSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_schemas_indexhit": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const indexHitSchema = z.strictObject({ id: z.string().min(1).max(128), path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/ …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "… z.infer<typeof workspaceRoleSchema>; export type SessionLifecycle = z.infer<typeof sessionLifecycleSchema>; export type IndexHit = z.infer<typeof indexHitSchema>; export type ContextManifest = z.infer<typeof contextManifestSchema>; export type SnapshotMetadata = z.infer<typeof snapshotMetadataSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_schemas_indexhitschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const indexHitSchema = z.strictObject({ id: z.string().min(1).max(128), path: repoRelativePathSchema, startLine: z.number().int().positive(), endLine: z.number().int().positive(), contentHash: z.string().regex(/^[0-9a-f]{64}$/ …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "… export type SessionLifecycle = z.infer<typeof sessionLifecycleSchema>; export type IndexHit = z.infer<typeof indexHitSchema>; export type ContextManifest = z.infer<typeof contextManifestSchema>; export type SnapshotMetadata = z.infer<typeof snapshotMetadataSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_schemas_isotimestampschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const isoTimestampSchema = z .string() .regex(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$/) .refine(isRealInstant, \"must be a real instant\");",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "… (255), authorId: userIdSchema, deviceId: deviceIdSchema, idempotencyKey: z.string().min(1).max(128), createdAt: isoTimestampSchema, state: z.enum([\"local\", \"published\", \"reviewed\", \"applied\", \"merged\", \"conflicted\"]), });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p7"
+        }
+      ]
+    },
+    "src_schemas_isrealinstant": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "… is caught by comparing the date part of the * value with the date part of the instant it parses to. */ const isRealInstant = (value: string): boolean => { const parsed = Date.parse(value); if (Number.isNaN(parsed)) { return false; } // `parsed` is the instant `new Date(value)` carries, so the date part of the // valu",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const isoTimestampSchema = z .string() .regex(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$/) .refine(isRealInstant, \"must be a real instant\");",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "src_schemas_sessionlifecycle": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const sessionLifecycleSchema = z.enum([ \"draft\", \"active\", \"review\", \"completed\", \"archived\", ]);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>; export type SessionLifecycle = z.infer<typeof sessionLifecycleSchema>; export type IndexHit = z.infer<typeof indexHitSchema>; export type ContextManifest = z.infer<typeof contextManifestSchema>; export type SnapshotMetadata …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_schemas_sessionlifecycleschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const sessionLifecycleSchema = z.enum([ \"draft\", \"active\", \"review\", \"completed\", \"archived\", ]);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>; export type SessionLifecycle = z.infer<typeof sessionLifecycleSchema>; export type IndexHit = z.infer<typeof indexHitSchema>; export type ContextManifest = z.infer<typeof contextManifestSchema>; export type SnapshotMetadata = z.infer<typeof snapshotMetada",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_schemas_snapshotmetadata": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const snapshotMetadataSchema = z.strictObject({ snapshotId: snapshotIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema, laneId: laneIdSchema, baseCommit: z.string().regex(/^[0-9a-f]{40}$/), commit: z …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p7"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "… z.infer<typeof indexHitSchema>; export type ContextManifest = z.infer<typeof contextManifestSchema>; export type SnapshotMetadata = z.infer<typeof snapshotMetadataSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_schemas_snapshotmetadataschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const snapshotMetadataSchema = z.strictObject({ snapshotId: snapshotIdSchema, workspaceId: workspaceIdSchema, sessionId: sessionIdSchema, laneId: laneIdSchema, baseCommit: z.string().regex(/^[0-9a-f]{40}$/), commit: z …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p7"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "… export type ContextManifest = z.infer<typeof contextManifestSchema>; export type SnapshotMetadata = z.infer<typeof snapshotMetadataSchema>;",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_schemas_workspacerole": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const workspaceRoleSchema = z.enum([\"owner\", \"editor\", \"commenter\", \"viewer\"]);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>; export type SessionLifecycle = z.infer<typeof sessionLifecycleSchema>; export type IndexHit = z.infer<typeof indexHitSchema>; export type ContextManifest = z …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "src_schemas_workspaceroleschema": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export const workspaceRoleSchema = z.enum([\"owner\", \"editor\", \"commenter\", \"viewer\"]);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/src/schemas.ts",
+          "source_location": "document",
+          "quote": "export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>; export type SessionLifecycle = z.infer<typeof sessionLifecycleSchema>; export type IndexHit = z.infer<typeof indexHitSchema>; export type ContextManifest = z.infer<typeof contextManifestSchema>; …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "test_capabilities_test_capabilities": {
+      "count": 5,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/capabilities.test.ts",
+          "source_location": "document",
+          "quote": "import assert from \"node:assert/strict\"; import test from \"node:test\"; import { agentCapabilitiesSchema, agentCapabilityManifestSchema, agentEventSchema, agentStateSchema, providerIdSchema, } from \"../src/capabilities.ts\";",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p0"
+        },
+        {
+          "source_file": "packages/contracts/test/capabilities.test.ts",
+          "source_location": "document",
+          "quote": "const capabilities = { structuredEvents: true, approvals: true, cancellation: true, resume: false, hooks: false, modelSelection: false, transcriptExport: false, localOnly: true as const, };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/test/capabilities.test.ts",
+          "source_location": "document",
+          "quote": "const manifest = { providerId: \"opencode\" as const, providerVersion: \"1.2.3\", capabilities, detectedAt: \"2026-10-19T10:00:00.000Z\", };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/test/capabilities.test.ts",
+          "source_location": "document",
+          "quote": "test(\"agentCapabilitiesSchema accepts a capability set\", () => { assert.deepEqual(agentCapabilitiesSchema.parse(capabilities), capabilities); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/test/capabilities.test.ts",
+          "source_location": "document",
+          "quote": "test(\"agentCapabilitiesSchema rejects a non-local agent\", () => { assert.equal( agentCapabilitiesSchema.safeParse({ ...capabilities, localOnly: false }).success, false, ); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "test_capabilities_test_manifest": {
+      "count": 4,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/capabilities.test.ts",
+          "source_location": "document",
+          "quote": "… assert from \"node:assert/strict\"; import test from \"node:test\"; import { agentCapabilitiesSchema, agentCapabilityManifestSchema, agentEventSchema, agentStateSchema, providerIdSchema, } from \"../src/capabilities.ts\";",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p0"
+        },
+        {
+          "source_file": "packages/contracts/test/capabilities.test.ts",
+          "source_location": "document",
+          "quote": "const manifest = { providerId: \"opencode\" as const, providerVersion: \"1.2.3\", capabilities, detectedAt: \"2026-10-19T10:00:00.000Z\", };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/test/capabilities.test.ts",
+          "source_location": "document",
+          "quote": "test(\"agentCapabilityManifestSchema accepts a capability manifest\", () => { assert.equal(agentCapabilityManifestSchema.parse(manifest).providerVersion, \"1.2.3\"); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p7"
+        },
+        {
+          "source_file": "packages/contracts/test/capabilities.test.ts",
+          "source_location": "document",
+          "quote": "test(\"agentCapabilityManifestSchema rejects an empty provider version\", () => { assert.equal( agentCapabilityManifestSchema.safeParse({ ...manifest, providerVersion: \"\" }).success, false, ); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p8"
+        }
+      ]
+    },
+    "test_events_test_envelope": {
+      "count": 6,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/events.test.ts",
+          "source_location": "document",
+          "quote": "const envelope = { eventId: UUID, workspaceId: UUID, sessionId: UUID, sequence: 42, type: \"snapshot.published\", schemaVersion: 1, actorId: UUID, occurredAt: \"2026-10-19T10:00:00.000Z\", payload: { ref: \"refs/cosession/x …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/test/events.test.ts",
+          "source_location": "document",
+          "quote": "test(\"durableEventSchema accepts a durable event envelope\", () => { const event = durableEventSchema.parse(envelope); assert.equal(event.sequence, 42); assert.equal(event.type, \"snapshot.published\"); assert.equal(event.payload.ref, \"refs/cosession/x\"); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/test/events.test.ts",
+          "source_location": "document",
+          "quote": "… \"durableEventSchema accepts an event without a session scope\", () => { const { sessionId: _sessionId, ...workspaceScoped } = envelope; assert.equal(durableEventSchema.safeParse(workspaceScoped).success, true); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/test/events.test.ts",
+          "source_location": "document",
+          "quote": "… \"durableEventSchema defaults an absent payload to an empty object\", () => { const { payload: _payload, ...withoutPayload } = envelope; assert.deepEqual(durableEventSchema.parse(withoutPayload).payload, {}); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        },
+        {
+          "source_file": "packages/contracts/test/events.test.ts",
+          "source_location": "document",
+          "quote": "… (\"durableEventSchema rejects unknown schema versions\", () => { assert.equal(durableEventSchema.safeParse({ ...envelope, schemaVersion: 2 }).success, false); assert.equal(durableEventSchema.safeParse({ ...envelope, schemaVersion: \"1\" }).success, false); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        },
+        {
+          "source_file": "packages/contracts/test/events.test.ts",
+          "source_location": "document",
+          "quote": "… \"durableEventSchema rejects event types that are not lowercase dotted\", () => { assert.equal( durableEventSchema.safeParse({ ...envelope, type: \"Snapshot.Published\" }).success, false, ); assert.equal(durableEventSchema.safeParse({ ...envelope, type: \"notdotted\" }).success, false); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p7"
+        }
+      ]
+    },
+    "test_index_test_public_names": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/index.test.ts",
+          "source_location": "document",
+          "quote": "/** Every public value name the barrel must export, and nothing else. */ const PUBLIC_NAMES = [ \"ContractValidationError\", \"EVENT_PAYLOAD_MAX_BYTES\", \"EVENT_PAYLOAD_MAX_KEYS\", \"REDACTED\", \"agentCapabilitiesSchema\", \"agentCapabilityManifestSchema\", \"agentEventSchema\", \"agentStateSchema\", \"contextManifestSchema …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/test/index.test.ts",
+          "source_location": "document",
+          "quote": "test(\"the barrel exports exactly the public names\", () => { assert.deepEqual(Object.keys(contracts).sort(), [...PUBLIC_NAMES].sort()); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        }
+      ]
+    },
+    "test_index_test_publictype": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/index.test.ts",
+          "source_location": "document",
+          "quote": "… The alias names each one, so a missing or renamed type export fails the * typecheck rather than a test. */ type PublicTypes = [ AgentCapabilities, AgentCapabilityManifest, AgentEvent, AgentState, ContextManifest, DeviceId, DurableEvent, ErrorCode, ErrorEnvelope, EventCursor, EventId, IndexHit, LaneId, Logger, PlanSte",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/test/index.test.ts",
+          "source_location": "document",
+          "quote": "/** One of the public types the barrel must export. */ type PublicType = PublicTypes[number];",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/test/index.test.ts",
+          "source_location": "document",
+          "quote": "test(\"the barrel exports the public types\", () => { // The compile-time half of this check is the PublicTypes alias: it names // every type-only export, so a missing or renamed export fails the // typecheck. The runtime half asserts that the barrel still hands back a // usable value of one of those types. const …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "test_index_test_publictypes": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/index.test.ts",
+          "source_location": "document",
+          "quote": "… The alias names each one, so a missing or renamed type export fails the * typecheck rather than a test. */ type PublicTypes = [ AgentCapabilities, AgentCapabilityManifest, AgentEvent, AgentState, ContextManifest, DeviceId, DurableEvent, ErrorCode, ErrorEnvelope, EventCursor, EventId, IndexHit, LaneId, Logger, PlanSte",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/test/index.test.ts",
+          "source_location": "document",
+          "quote": "/** One of the public types the barrel must export. */ type PublicType = PublicTypes[number];",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/test/index.test.ts",
+          "source_location": "document",
+          "quote": "test(\"the barrel exports the public types\", () => { // The compile-time half of this check is the PublicTypes alias: it names // every type-only export, so a missing or renamed export fails the // typecheck. The runtime half asserts that the barrel still hands back a // usable value of one of those types. const …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p6"
+        }
+      ]
+    },
+    "test_schemas_test_commit": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "const UUID = \"3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55\"; const CONTENT_HASH = \"a\".repeat(64); const COMMIT = \"b\".repeat(40);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "test(\"snapshotMetadataSchema rejects unknown states and short commits\", () => { assert.equal( snapshotMetadataSchema.safeParse({ ...snapshotMetadata, state: \"synced\" }).success, false, ); assert.equal( snapshotMetadataSchema.safeParse({ ...snapshotMetadata, baseCommit: \"deadbeef …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p14"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "const snapshotMetadata = { snapshotId: UUID, workspaceId: UUID, sessionId: UUID, laneId: UUID, baseCommit: COMMIT, commit: COMMIT, tree: COMMIT, ref: \"refs/cosession/session-1/lane-1\", authorId: UUID, deviceId: UUID, idempotencyKey: \"idem-1\", createdAt: \"2026-10-19T10:00:00.000Z\", state: \"published\", };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "test_schemas_test_content_hash": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "const UUID = \"3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55\"; const CONTENT_HASH = \"a\".repeat(64); const COMMIT = \"b\".repeat(40);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "const indexHit = { id: \"h1\", path: \"src/index.ts\", startLine: 1, endLine: 12, contentHash: CONTENT_HASH, reason: \"fts\", excerpt: \"export const x = 1;\", };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "const contextEntry = { path: \"AGENTS.md\", startLine: 1, endLine: 4, contentHash: CONTENT_HASH, category: \"instruction\", reason: \"repository instruction file\", memoryIds: [], };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        }
+      ]
+    },
+    "test_schemas_test_contextentry": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "… \"contextManifestSchema accepts a context manifest\", () => { assert.equal( contextManifestSchema.parse({ entries: [contextEntry], approxBytes: 128 }).entries.length, 1, ); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p11"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "… unknown categories and absolute paths\", () => { assert.equal( contextManifestSchema.safeParse({ entries: [{ ...contextEntry, category: \"source\" }], approxBytes: 1, }).success, false, ); assert.equal( contextManifestSchema.safeParse({ entries: [{ ...contextEntry, path: \"/abs\" }], approxBytes: 1, }).success, false, );",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p12"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "const contextEntry = { path: \"AGENTS.md\", startLine: 1, endLine: 4, contentHash: CONTENT_HASH, category: \"instruction\", reason: \"repository instruction file\", memoryIds: [], };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        }
+      ]
+    },
+    "test_schemas_test_indexhit": {
+      "count": 4,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "import assert from \"node:assert/strict\"; import test from \"node:test\"; import { contextManifestSchema, indexHitSchema, isoTimestampSchema, sessionLifecycleSchema, snapshotMetadataSchema, workspaceRoleSchema, } from \"../src/schemas.ts\";",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p0"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "test(\"indexHitSchema rejects escaping paths, bad hashes, and oversized excerpts\", () => { assert.equal(indexHitSchema.safeParse({ ...indexHit, path: \"../outside.ts\" }).success, false); assert.equal(indexHitSchema.safeParse({ …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p10"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "const indexHit = { id: \"h1\", path: \"src/index.ts\", startLine: 1, endLine: 12, contentHash: CONTENT_HASH, reason: \"fts\", excerpt: \"export const x = 1;\", };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "test(\"indexHitSchema accepts an index hit\", () => { assert.equal(indexHitSchema.parse(indexHit).id, \"h1\"); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p9"
+        }
+      ]
+    },
+    "test_schemas_test_snapshotmetadata": {
+      "count": 4,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "… from \"node:test\"; import { contextManifestSchema, indexHitSchema, isoTimestampSchema, sessionLifecycleSchema, snapshotMetadataSchema, workspaceRoleSchema, } from \"../src/schemas.ts\";",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p0"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "test(\"snapshotMetadataSchema accepts snapshot metadata\", () => { assert.equal(snapshotMetadataSchema.parse(snapshotMetadata).state, \"published\"); });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p13"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "test(\"snapshotMetadataSchema rejects unknown states and short commits\", () => { assert.equal( snapshotMetadataSchema.safeParse({ ...snapshotMetadata, state: \"synced\" }).success, false, ); assert.equal( snapshotMetadataSchema …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p14"
+        },
+        {
+          "source_file": "packages/contracts/test/schemas.test.ts",
+          "source_location": "document",
+          "quote": "const snapshotMetadata = { snapshotId: UUID, workspaceId: UUID, sessionId: UUID, laneId: UUID, baseCommit: COMMIT, commit: COMMIT, tree: COMMIT, ref: \"refs/cosession/session-1/lane-1\", authorId: UUID, deviceId: UUID, …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "test_strict_test_capabilities": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "import assert from \"node:assert/strict\"; import test from \"node:test\"; import type { z } from \"zod\"; import { agentCapabilitiesSchema, agentCapabilityManifestSchema, agentEventSchema, } from \"../src/capabilities.ts\"; import { errorEnvelopeSchema } from \"../src/errors.ts\"; import { durableEventSchema, eventCursorSchema",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p0"
+        },
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "const capabilities = { structuredEvents: true, approvals: true, cancellation: true, resume: false, hooks: false, modelSelection: true, transcriptExport: false, localOnly: true, };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p2"
+        },
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "… \" }, invalid: { code: \"forbidden\", message: \"not a member of this workspace\", extra: true }, }, { name: \"agentCapabilitiesSchema\", schema: agentCapabilitiesSchema, valid: capabilities, invalid: { ...capabilities, extra: true }, }, { name: \"agentCapabilityManifestSchema\", schema: agentCapabilityManifestSchema, valid:",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "test_strict_test_cases": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "const cases: { name: string; schema: z.ZodType; valid: unknown; invalid: unknown }[] = [ { name: \"workspaceIdentitySchema\", schema: workspaceIdentitySchema, valid: { workspaceId: UUID, repositoryRoot: \"/home/dev/repo …",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        },
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "… \"every strict object schema rejects an undeclared key\", () => { for (const { name, schema, valid, invalid } of cases) { assert.equal(schema.safeParse(valid).success, true, `${name} rejects its own valid shape`); assert.equal(schema.safeParse(invalid).success, false, `${name} accepts an undeclared key`); } });",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p5"
+        }
+      ]
+    },
+    "test_strict_test_commit": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "const UUID = \"3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55\"; const CONTENT_HASH = \"a\".repeat(64); const COMMIT = \"b\".repeat(40);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "… schema: snapshotMetadataSchema, valid: { snapshotId: UUID, workspaceId: UUID, sessionId: UUID, laneId: UUID, baseCommit: COMMIT, commit: COMMIT, tree: COMMIT, ref: \"refs/cosession/session-1/lane-1\", authorId: UUID, deviceId: UUID, idempotencyKey: \"idem-1\", createdAt: \"2026-10-19T10:00:00.000Z\", state: \"published\", },",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "test_strict_test_content_hash": {
+      "count": 3,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "const UUID = \"3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55\"; const CONTENT_HASH = \"a\".repeat(64); const COMMIT = \"b\".repeat(40);",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p1"
+        },
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "const contextEntry = { path: \"AGENTS.md\", startLine: 1, endLine: 4, contentHash: CONTENT_HASH, category: \"instruction\", reason: \"repository instruction file\", memoryIds: [], };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "… \"indexHitSchema\", schema: indexHitSchema, valid: { id: \"h1\", path: \"src/index.ts\", startLine: 1, endLine: 12, contentHash: CONTENT_HASH, reason: \"fts\", excerpt: \"export const x = 1;\", }, invalid: { id: \"h1\", path: \"src/index.ts\", startLine: 1, endLine: 12, contentHash: CONTENT_HASH, reason: \"fts\", excerpt: \"export co",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    },
+    "test_strict_test_contextentry": {
+      "count": 2,
+      "citations": [
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "const contextEntry = { path: \"AGENTS.md\", startLine: 1, endLine: 4, contentHash: CONTENT_HASH, category: \"instruction\", reason: \"repository instruction file\", memoryIds: [], };",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p3"
+        },
+        {
+          "source_file": "packages/contracts/test/strict.test.ts",
+          "source_location": "document",
+          "quote": "… = 1;\", extra: true, }, }, { name: \"contextManifestSchema\", schema: contextManifestSchema, valid: { entries: [contextEntry], approxBytes: 128 }, invalid: { entries: [contextEntry], approxBytes: 128, extra: true }, }, { name: \"contextManifestSchema.entries[]\", schema: contextManifestSchema, valid: { entries: [contextEn",
+          "confidence": "EXTRACTED",
+          "paragraph_id": "p4"
+        }
+      ]
+    }
+  }
+}

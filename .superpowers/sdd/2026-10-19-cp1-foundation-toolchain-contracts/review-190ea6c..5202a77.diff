@@ -1,0 +1,195 @@
+# Review package: 190ea6c..HEAD
+
+## Commits
+5202a77 feat(contracts): add agent capability manifest and normalized events
+
+## Files changed
+ packages/contracts/src/capabilities.ts       |  55 +++++++++++++
+ packages/contracts/test/capabilities.test.ts | 117 +++++++++++++++++++++++++++
+ 2 files changed, 172 insertions(+)
+
+## Diff
+diff --git a/packages/contracts/src/capabilities.ts b/packages/contracts/src/capabilities.ts
+new file mode 100644
+index 0000000..c14a38b
+--- /dev/null
++++ b/packages/contracts/src/capabilities.ts
+@@ -0,0 +1,55 @@
++import { z } from "zod";
++import { repoRelativePathSchema } from "./ids.ts";
++import { isoTimestampSchema } from "./schemas.ts";
++
++export const providerIdSchema = z.enum(["opencode", "codex", "claude-code", "generic"]);
++
++export const agentCapabilitiesSchema = z.strictObject({
++  structuredEvents: z.boolean(),
++  approvals: z.boolean(),
++  cancellation: z.boolean(),
++  resume: z.boolean(),
++  hooks: z.boolean(),
++  modelSelection: z.boolean(),
++  transcriptExport: z.boolean(),
++  localOnly: z.literal(true),
++});
++
++export const agentCapabilityManifestSchema = z.strictObject({
++  providerId: providerIdSchema,
++  providerVersion: z.string().min(1).max(64),
++  capabilities: agentCapabilitiesSchema,
++  detectedAt: isoTimestampSchema,
++});
++
++export const agentStateSchema = z.enum([
++  "queued",
++  "running",
++  "waiting-approval",
++  "blocked",
++  "completed",
++  "failed",
++]);
++
++export const agentEventSchema = z.strictObject({
++  type: z.enum([
++    "session_started",
++    "status_changed",
++    "progress_summary",
++    "approval_waiting",
++    "files_changed",
++    "session_finished",
++    "session_error",
++  ]),
++  agentState: agentStateSchema,
++  occurredAt: isoTimestampSchema,
++  // A short status line only; a provider's native transcript text never travels here.
++  detail: z.string().max(500).optional(),
++  changedPaths: z.array(repoRelativePathSchema).max(200).optional(),
++});
++
++export type ProviderId = z.infer<typeof providerIdSchema>;
++export type AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>;
++export type AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>;
++export type AgentState = z.infer<typeof agentStateSchema>;
++export type AgentEvent = z.infer<typeof agentEventSchema>;
+diff --git a/packages/contracts/test/capabilities.test.ts b/packages/contracts/test/capabilities.test.ts
+new file mode 100644
+index 0000000..f68dc1d
+--- /dev/null
++++ b/packages/contracts/test/capabilities.test.ts
+@@ -0,0 +1,117 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import {
++  agentCapabilitiesSchema,
++  agentCapabilityManifestSchema,
++  agentEventSchema,
++  agentStateSchema,
++  providerIdSchema,
++} from "../src/capabilities.ts";
++
++const capabilities = {
++  structuredEvents: true,
++  approvals: true,
++  cancellation: true,
++  resume: false,
++  hooks: false,
++  modelSelection: false,
++  transcriptExport: false,
++  localOnly: true as const,
++};
++
++const manifest = {
++  providerId: "opencode" as const,
++  providerVersion: "1.2.3",
++  capabilities,
++  detectedAt: "2026-10-19T10:00:00.000Z",
++};
++
++test("providerIdSchema accepts the supported providers", () => {
++  for (const providerId of ["opencode", "codex", "claude-code", "generic"]) {
++    assert.equal(providerIdSchema.parse(providerId), providerId);
++  }
++});
++
++test("providerIdSchema rejects unknown providers", () => {
++  assert.equal(providerIdSchema.safeParse("chatgpt").success, false);
++});
++
++test("agentCapabilitiesSchema accepts a capability set", () => {
++  assert.deepEqual(agentCapabilitiesSchema.parse(capabilities), capabilities);
++});
++
++test("agentCapabilitiesSchema rejects a non-local agent", () => {
++  assert.equal(
++    agentCapabilitiesSchema.safeParse({ ...capabilities, localOnly: false }).success,
++    false,
++  );
++});
++
++test("agentCapabilityManifestSchema accepts a capability manifest", () => {
++  assert.equal(agentCapabilityManifestSchema.parse(manifest).providerVersion, "1.2.3");
++});
++
++test("agentCapabilityManifestSchema rejects an empty provider version", () => {
++  assert.equal(
++    agentCapabilityManifestSchema.safeParse({ ...manifest, providerVersion: "" }).success,
++    false,
++  );
++});
++
++test("agentStateSchema accepts the normalized agent states", () => {
++  for (const state of ["queued", "running", "waiting-approval", "blocked", "completed", "failed"]) {
++    assert.equal(agentStateSchema.parse(state), state);
++  }
++});
++
++test("agentStateSchema rejects non-hyphenated spellings", () => {
++  assert.equal(agentStateSchema.safeParse("waiting_approval").success, false);
++  assert.equal(agentStateSchema.safeParse("waiting approval").success, false);
++});
++
++test("agentEventSchema accepts an approval event", () => {
++  assert.equal(
++    agentEventSchema.parse({
++      type: "approval_waiting",
++      agentState: "waiting-approval",
++      occurredAt: "2026-10-19T10:00:00.000Z",
++      detail: "tool approval requested",
++    }).detail,
++    "tool approval requested",
++  );
++});
++
++test("agentEventSchema accepts a files-changed event with repository-relative paths", () => {
++  assert.deepEqual(
++    agentEventSchema.parse({
++      type: "files_changed",
++      agentState: "running",
++      occurredAt: "2026-10-19T10:00:00.000Z",
++      changedPaths: ["src/index.ts"],
++    }).changedPaths,
++    ["src/index.ts"],
++  );
++});
++
++test("agentEventSchema rejects escaping changed paths", () => {
++  assert.equal(
++    agentEventSchema.safeParse({
++      type: "files_changed",
++      agentState: "running",
++      occurredAt: "2026-10-19T10:00:00.000Z",
++      changedPaths: ["../escape.ts"],
++    }).success,
++    false,
++  );
++});
++
++test("agentEventSchema rejects unknown event types", () => {
++  assert.equal(
++    agentEventSchema.safeParse({
++      type: "totally_made_up",
++      agentState: "running",
++      occurredAt: "2026-10-19T10:00:00.000Z",
++    }).success,
++    false,
++  );
++});

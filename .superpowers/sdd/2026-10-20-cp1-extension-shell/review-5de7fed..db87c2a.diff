@@ -1,0 +1,357 @@
+# Review package: 5de7fed..HEAD
+
+## Commits
+db87c2a fix(extension): load the bundle as CommonJS and fix the activity bar icon
+09974b7 docs: fix the extension bundle name and activity bar icon in the CP1.3 plan
+
+## Files changed
+ apps/desktop-extension/esbuild.config.mjs          |  3 ++-
+ apps/desktop-extension/package.json                |  4 ++--
+ apps/desktop-extension/test/bundle.test.ts         | 24 ++++++++++++++++++----
+ apps/local-agent-bridge/src/session-file.ts        | 15 +++++++++++---
+ .../plans/2026-10-20-cp1-extension-shell.md        | 23 ++++++++++++---------
+ 5 files changed, 49 insertions(+), 20 deletions(-)
+
+## Diff
+diff --git a/apps/desktop-extension/esbuild.config.mjs b/apps/desktop-extension/esbuild.config.mjs
+index 6972ce8..06e6020 100644
+--- a/apps/desktop-extension/esbuild.config.mjs
++++ b/apps/desktop-extension/esbuild.config.mjs
+@@ -1,16 +1,17 @@
+ import { pathToFileURL } from "node:url";
+ import { build, context } from "esbuild";
+ 
++/** @type {import("esbuild").BuildOptions} */
+ export const options = {
+   entryPoints: ["src/extension.ts"],
+-  outfile: "dist/extension.js",
++  outfile: "dist/extension.cjs",
+   bundle: true,
+   platform: "node",
+   target: "node20",
+   format: "cjs",
+   external: ["vscode"],
+   sourcemap: true,
+   minify: process.env.NODE_ENV === "production",
+   logLevel: "info",
+ };
+ 
+diff --git a/apps/desktop-extension/package.json b/apps/desktop-extension/package.json
+index f4fdf0f..020e450 100644
+--- a/apps/desktop-extension/package.json
++++ b/apps/desktop-extension/package.json
+@@ -6,33 +6,33 @@
+   "publisher": "codehaven",
+   "license": "UNLICENSED",
+   "private": true,
+   "type": "module",
+   "engines": {
+     "vscode": "^1.140.0"
+   },
+   "categories": [
+     "Other"
+   ],
+-  "main": "./dist/extension.js",
++  "main": "./dist/extension.cjs",
+   "activationEvents": [],
+   "exports": {
+     ".": "./src/bridge-client/client.ts",
+     "./errors": "./src/bridge-client/errors.ts"
+   },
+   "contributes": {
+     "viewsContainers": {
+       "activitybar": [
+         {
+           "id": "codehaven",
+           "title": "Codehaven",
+-          "icon": "organization"
++          "icon": "$(organization)"
+         }
+       ]
+     },
+     "views": {
+       "codehaven": [
+         {
+           "id": "codehaven.collaboration",
+           "name": "Collaboration"
+         }
+       ]
+diff --git a/apps/desktop-extension/test/bundle.test.ts b/apps/desktop-extension/test/bundle.test.ts
+index fd5d35c..2edcbfd 100644
+--- a/apps/desktop-extension/test/bundle.test.ts
++++ b/apps/desktop-extension/test/bundle.test.ts
+@@ -1,37 +1,53 @@
+ import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import path from "node:path";
+ import test from "node:test";
+-import { type BuildOptions, build } from "esbuild";
++import { build } from "esbuild";
+ import { options } from "../esbuild.config.mjs";
+ 
+ /** The package directory the shipped bundle is built from. */
+ const packageDirectory = path.resolve(import.meta.dirname, "..");
+ 
++/** The extension manifest, read the way the editor reads it. */
++const manifest = JSON.parse(readFileSync(path.join(packageDirectory, "package.json"), "utf8")) as {
++  main: string;
++  type?: string;
++};
++
+ /** Bundle the extension with the shipped options and hand back the JavaScript. */
+ const bundle = async (): Promise<string> => {
+   const result = await build({
+     ...options,
+     // The build script runs in the package directory, the test runs in the
+     // repository root: the entry point must resolve the same way in both.
+     absWorkingDir: packageDirectory,
+-    outfile: path.join(tmpdir(), "codehaven-extension-bundle.js"),
++    outfile: path.join(tmpdir(), "codehaven-extension-bundle.cjs"),
+     write: false,
+     logLevel: "silent",
+-  } as BuildOptions);
++  });
+ 
+-  const output = result.outputFiles?.find((file) => file.path.endsWith(".js"));
++  const output = result.outputFiles?.find((file) => file.path.endsWith(".cjs"));
+   assert.ok(output !== undefined, "the bundle produced no JavaScript");
+   return output.text;
+ };
+ 
++test("the manifest's entry point loads as CommonJS", () => {
++  // The editor loads a ".js" entry point of a "type": "module" package with
++  // import(), and the bundle's require("vscode") has no require in scope.
++  assert.ok(
++    manifest.main.endsWith(".cjs") || manifest.type !== "module",
++    "the entry point must load as CommonJS",
++  );
++});
++
+ test("the bundle keeps vscode external", async () => {
+   const output = await bundle();
+ 
+   assert.ok(output.length > 0);
+   assert.match(output, /require\("vscode"\)/);
+ });
+ 
+ test("the bundle carries the workspace package instead of resolving it", async () => {
+   const output = await bundle();
+ 
+diff --git a/apps/local-agent-bridge/src/session-file.ts b/apps/local-agent-bridge/src/session-file.ts
+index 35b3591..3d31593 100644
+--- a/apps/local-agent-bridge/src/session-file.ts
++++ b/apps/local-agent-bridge/src/session-file.ts
+@@ -1,16 +1,25 @@
+ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import path from "node:path";
+-import { type BridgeSessionFile, bridgeSessionFileSchema } from "@codehaven/contracts";
++import {
++  type BridgeSessionFile,
++  bridgeSessionFileSchema,
++  BRIDGE_SESSION_FILE_NAME as SESSION_FILE_NAME,
++} from "@codehaven/contracts";
+ 
+-/** The name of the session file inside the session directory. */
+-export const SESSION_FILE_NAME = "session.json";
++/**
++ * The name of the session file inside the session directory.
++ *
++ * The convention lives in the contracts, so the bridge and the extension
++ * cannot drift apart.
++ */
++export { SESSION_FILE_NAME };
+ 
+ /**
+  * Write the session file into `directory` and return its path.
+  * The directory is 0700 and the file is 0600, so only the owner can read the token.
+  * The modes are enforced, not merely requested: a directory or file that already
+  * exists keeps its own mode otherwise. An existing `session.json` is removed first,
+  * so a planted symlink is replaced instead of written through.
+  */
+ export const writeSessionFile = (directory: string, session: BridgeSessionFile): string => {
+   mkdirSync(directory, { recursive: true, mode: 0o700 });
+diff --git a/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md b/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
+index 22e5795..2e1c803 100644
+--- a/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
++++ b/docs/superpowers/plans/2026-10-20-cp1-extension-shell.md
+@@ -20,21 +20,21 @@
+ ## Global Constraints
+ 
+ - Node `>= 26.7.0`; pnpm `12.14.0`; TypeScript `6.0.3`; esbuild `0.28.2`; `@types/vscode` `1.140.0`; zod `4.6.7`. Exact pins, no `^`/`~`.
+ - Source is ESM with `module`/`moduleResolution` = `nodenext`; every relative import carries an explicit `.ts` extension.
+ - `verbatimModuleSyntax` and `erasableSyntaxOnly` are on: no `enum`, no `namespace`, no parameter properties, no decorators.
+ - Tests use the Node built-in runner (`node --test`). No test framework, assertion library, or TS loader dependency.
+ - Biome is the only linter and formatter. The root `lint` script is `biome check --formatter-enabled=false .`.
+ - **Only `src/extension.ts` and the VS Code adapter may import `vscode`.** Every other module in the extension package is testable without an editor.
+ - **Activation must not start a process, run a Git command, connect to the bridge, or touch the network.** The bridge is connected only by an explicit user command, and never in an untrusted workspace.
+ - Semantic UI states map to VS Code theme tokens and Codicons. No hard-coded colors, no inline hex.
+-- The extension package is bundled with esbuild into a CommonJS `dist/extension.js` with `vscode` marked external.
++- The extension package is bundled with esbuild into a CommonJS `dist/extension.cjs` with `vscode` marked external. The `.cjs` extension is REQUIRED: the package is `"type": "module"`, and the editor decides how to load an extension entry point by its extension (`.cjs` means CommonJS, anything else means ESM) — a `.js` entry point under `"type": "module"` would be loaded as ESM and the bundle's `require("vscode")` would throw.
+ - One logical conventional commit per task. No grouped commits.
+ - The VS Code fork in `vscode/` stays outside this workspace, outside Biome's scan, and outside every build.
+ 
+ ## Review Focus
+ 
+ The five failure classes most likely to hurt a user even when the happy path works. Each line is pinned by a test in the task that owns the code.
+ 
+ 1. **The editor becomes unusable in a degraded state.** No folder open, a multi-root folder, an untrusted folder, and a bridge that is not running must each leave a coherent, readable shell — never a blank panel, a spinner, or an exception.
+ 2. **Local execution without an explicit user action.** Opening a workspace, granting trust, or activating the window must not start the bridge, spawn a process, run Git, or make a network request. A user who never asks for collaboration gets a static editor.
+ 3. **The untrusted-workspace boundary.** In an untrusted workspace the extension must refuse to connect the bridge, must say why, and must not be recoverable into a connected state without trust being granted.
+@@ -75,31 +75,31 @@ apps/desktop-extension/
+ - Modify: `apps/desktop-extension/tsconfig.json`
+ - Create: `apps/desktop-extension/esbuild.config.mjs`
+ - Create: `apps/desktop-extension/test/bundle.test.ts`
+ - Modify: `packages/contracts/src/bridge.ts` (+ its test), `packages/contracts/src/index.ts`
+ 
+ **Interfaces:**
+ - Consumes: the existing `apps/desktop-extension/src/bridge-client/` client.
+ - Produces:
+   - `BRIDGE_SESSION_FILE_NAME = "session.json"` and `bridgeSessionDirectoryName(username: string): string` (returns `codehaven-bridge-<username>`) in `packages/contracts/src/bridge.ts`, re-exported from the barrel.
+   - The extension manifest: `main` → `./dist/extension.js`, `engines.vscode` → `^1.140.0`, `contributes` (activity bar container, a tree view, four commands, one configuration property), and the scripts `build` (esbuild) and `watch` (esbuild --watch).
+-  - `apps/desktop-extension/esbuild.config.mjs` exporting the esbuild options object.
+-  - `dist/extension.js` — a CommonJS bundle with `vscode` external.
++  - `apps/desktop-extension/esbuild.config.mjs` exporting the esbuild options object (typed with a `/** @type {import("esbuild").BuildOptions} */` annotation).
++  - `dist/extension.cjs` — a CommonJS bundle with `vscode` external.
+ 
+ - [ ] **Step 1: Write the failing bundle test**
+ 
+ `apps/desktop-extension/test/bundle.test.ts`:
+ 
+ - Import `build` from `esbuild` and run the bundle programmatically into a temp outfile using the exported options from `esbuild.config.mjs` (override `outfile` and `write: false`).
+ - Assert the output is non-empty and contains `require("vscode")` — the editor provides that module, so it must stay external.
+ - Assert the output does NOT contain the string `@codehaven/contracts` — the workspace package must be BUNDLED, not resolved at runtime.
+-- Assert the output does not contain the string `node_modules` — no dependency is left to be resolved at runtime.
++- Assert the output does not contain the string `node_modules` — no dependency is left to be resolved at runtime. (esbuild writes a path comment per bundled file, and pnpm's store path contains `node_modules`; assert the intent instead — no `node_modules` in the emitted CODE, and every `require()` targets a builtin or `vscode`.)
+ 
+ - [ ] **Step 2: Run the test to verify it fails**
+ 
+ Run: `node --test apps/desktop-extension/test/bundle.test.ts`
+ 
+ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../esbuild.config.mjs`.
+ 
+ - [ ] **Step 3: Add the shared session-file convention to the contracts**
+ 
+ In `packages/contracts/src/bridge.ts`:
+@@ -122,33 +122,33 @@ Rewrite `apps/desktop-extension/package.json` as BOTH the VS Code extension mani
+   "name": "@codehaven/desktop-extension",
+   "displayName": "Codehaven",
+   "description": "Collaborate with local coding agents in shared, Git-backed sessions.",
+   "version": "0.1.0",
+   "publisher": "codehaven",
+   "license": "UNLICENSED",
+   "private": true,
+   "type": "module",
+   "engines": { "vscode": "^1.140.0" },
+   "categories": ["Other"],
+-  "main": "./dist/extension.js",
++  "main": "./dist/extension.cjs",
+   "activationEvents": [],
+   "exports": {
+     ".": "./src/bridge-client/client.ts",
+     "./errors": "./src/bridge-client/errors.ts"
+   },
+   "contributes": {
+     "viewsContainers": {
+       "activitybar": [
+         {
+           "id": "codehaven",
+           "title": "Codehaven",
+-          "icon": "organization"
++          "icon": "$(organization)"
+         }
+       ]
+     },
+     "views": {
+       "codehaven": [{ "id": "codehaven.collaboration", "name": "Collaboration" }]
+     },
+     "commands": [
+       { "command": "codehaven.connectBridge", "title": "Connect Local Bridge", "icon": "$(vm-connect)" },
+       { "command": "codehaven.disconnectBridge", "title": "Disconnect Local Bridge", "icon": "$(vm-outline)" },
+       { "command": "codehaven.signIn", "title": "Sign In", "icon": "$(sign-in)" },
+@@ -211,21 +211,21 @@ Keep the `exports` map exactly as it is — the integration suite imports the cl
+ `"types": ["node", "vscode"]` is REQUIRED: TypeScript 6 no longer auto-includes `@types` packages, so without it the `vscode` module has no types.
+ 
+ `apps/desktop-extension/esbuild.config.mjs`:
+ 
+ ```js
+ import { build, context } from "esbuild";
+ import { pathToFileURL } from "node:url";
+ 
+ export const options = {
+   entryPoints: ["src/extension.ts"],
+-  outfile: "dist/extension.js",
++  outfile: "dist/extension.cjs",
+   bundle: true,
+   platform: "node",
+   target: "node20",
+   format: "cjs",
+   external: ["vscode"],
+   sourcemap: true,
+   minify: process.env.NODE_ENV === "production",
+   logLevel: "info",
+ };
+ 
+@@ -481,22 +481,23 @@ git commit -m "feat(extension): add the shell activation and commands"
+ 
+ **Interfaces:**
+ - Consumes: `ShellHost`, `activateShell`, `COMMAND_IDS`, the model, and the bridge client (`connectBridge` from `./bridge-client/client.ts`).
+ - Produces: `dist/extension.js` — the packaged extension.
+ 
+ - [ ] **Step 1: Write the failing test**
+ 
+ `apps/desktop-extension/test/manifest.test.ts`:
+ 
+ - Read `apps/desktop-extension/package.json` and assert:
+-  - `main` is `"./dist/extension.js"`;
++  - `main` is `"./dist/extension.cjs"`;
+   - `engines.vscode` is present;
++  - the manifest's `type`/`main` pair is loadable: `main.endsWith(".cjs")` OR `type !== "module"`;
+   - the four contributed command ids are exactly `COMMAND_IDS`' values (imported from `../src/shell/commands.ts`);
+   - the contributed view id is `codehaven.collaboration` and the view container id is `codehaven`;
+   - the configuration property `codehaven.bridge.sessionFilePath` exists with type `string`;
+   - every `$(codicon)` used in the manifest is a plain identifier with no path separators (a codicon reference must be `$(name)`, not `$(path/to/name)`).
+ 
+ - [ ] **Step 2: Run the test to verify it fails**
+ 
+ Run: `node --test apps/desktop-extension/test/manifest.test.ts`
+ 
+ Expected: FAIL — the manifest or the command ids do not match yet.
+@@ -539,21 +540,21 @@ Expected: FAIL — the manifest or the command ids do not match yet.
+ - [ ] **Step 4: Run the test to verify it passes**
+ 
+ Run: `node --test apps/desktop-extension/test/manifest.test.ts`
+ 
+ Expected: PASS.
+ 
+ - [ ] **Step 5: Bundle and verify**
+ 
+ Run: `pnpm --filter @codehaven/desktop-extension build && node --test apps/desktop-extension/test/bundle.test.ts`
+ 
+-Expected: the bundle is written and the test passes. Confirm `apps/desktop-extension/dist/extension.js` contains `require("vscode")` and does not contain `@codehaven/contracts`.
++Expected: the bundle is written and the test passes. Confirm `apps/desktop-extension/dist/extension.cjs` contains `require("vscode")` and does not contain `@codehaven/contracts`.
+ 
+ - [ ] **Step 6: Run the full check set**
+ 
+ Run: `pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm test:integration && pnpm test:e2e && pnpm build`
+ 
+ Expected: everything exits 0.
+ 
+ - [ ] **Step 7: Commit**
+ 
+ ```bash
+@@ -574,11 +575,13 @@ git commit -m "feat(extension): add the VS Code adapter and extension entry poin
+ - [ ] `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, and `pnpm build` all exit 0.
+ 
+ ## Follow-on Plans (not part of this plan)
+ 
+ 1. **CP1.5 — Fork integration seam.** The editor-hosted smoke tests for the five shell states (empty window, normal workspace, multi-root, untrusted, offline) — a real editor, a real window, `xvfb` in CI — plus the CI artifact install of this extension into the fork build, the fork patch inventory, and the pinned editor version. The states are already unit-tested here; what remains is the editor-hosted proof.
+ 2. **CP2 — Identity, workspaces, invites, and roles.** Replaces the sign-in placeholder with a real sign-in, and gives the workspace the identity the shell shows.
+ 3. **CP3 — Sessions, plan, lanes, activity, and realtime.** Replaces the "Mission Control is not available yet" message with the real session overview.
+ 
+ ## Implementation Amendments (recorded after execution)
+ 
+-_(filled in as the plan is executed)_
++1. **The bundle is `dist/extension.cjs`, not `dist/extension.js`.** The package is `"type": "module"` and the editor decides how to load an extension entry point by its file extension: a `.cjs` entry point is loaded with `require`, anything else with `import()`. A `.js` entry point under `"type": "module"` would therefore be loaded as ESM, and the bundle's `require("vscode")` would throw `ReferenceError: require is not defined in ES module scope` on activation. The alternative remedies (a nested `dist/package.json` with `{"type":"commonjs"}`, or an ESM bundle) either depend on Node's CommonJS named-export detection — which can fail SILENTLY, leaving an extension that never activates — or contradict the CommonJS constraint. Cost if wrong: the bundle file name changes and `main` follows it.
++2. **The activity-bar container icon is `$(organization)`, not `organization`.** A bare string is not a codicon reference: the editor's `ThemeIcon.fromString` only matches the `$(name)` form, so a bare value is treated as a FILE PATH relative to the extension and the container renders no icon. Cost if wrong: one manifest value.
++3. **The bundle test asserts the INTENT of "no `node_modules`", not the literal string.** esbuild writes a path comment per bundled file and pnpm's store path contains `node_modules`, so the literal assertion can never hold. The shipped test strips the comments and asserts that no `node_modules` appears in the emitted code and that every `require()` targets a builtin or `vscode` — a stronger check than the original wording.

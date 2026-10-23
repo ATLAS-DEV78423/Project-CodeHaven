@@ -1,0 +1,301 @@
+# Review package: 67a8a62..HEAD
+
+## Commits
+f6aae4a feat(contracts): expose the public contract surface and round-trip fixture
+
+## Files changed
+ packages/contracts/src/errors.ts      |   1 +
+ packages/contracts/src/index.ts       |  71 ++++++++++++++++++++++-
+ packages/contracts/test/index.test.ts | 105 ++++++++++++++++++++++++++++++++++
+ tests/integration/smoke.test.ts       |  66 ++++++++++++++++++++-
+ 4 files changed, 239 insertions(+), 4 deletions(-)
+
+## Diff
+diff --git a/packages/contracts/src/errors.ts b/packages/contracts/src/errors.ts
+index 69da634..fade7bd 100644
+--- a/packages/contracts/src/errors.ts
++++ b/packages/contracts/src/errors.ts
+@@ -24,20 +24,21 @@ export const errorEnvelopeSchema = z.strictObject({
+  *
+  * The message and the issue list carry only the failing path and the schema's own
+  * static message, never the rejected value, so repository source, prompts, and
+  * secrets cannot leak through a validation failure.
+  */
+ export class ContractValidationError extends Error {
+   readonly issues: ReadonlyArray<{ path: string; message: string }>;
+ 
+   constructor(issues: ReadonlyArray<{ path: string; message: string }>) {
+     super("contract validation failed");
++    this.name = "ContractValidationError";
+     this.issues = issues;
+   }
+ }
+ 
+ /** Validates `value` against `schema`, throwing {@link ContractValidationError} on failure. */
+ export function parseContract<T>(schema: z.ZodType<T>, value: unknown): T {
+   const result = schema.safeParse(value);
+   if (result.success) {
+     return result.data;
+   }
+diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
+index cb0ff5c..5e4a0c0 100644
+--- a/packages/contracts/src/index.ts
++++ b/packages/contracts/src/index.ts
+@@ -1 +1,70 @@
+-export {};
++export {
++  deviceIdSchema,
++  eventIdSchema,
++  laneIdSchema,
++  planStepIdSchema,
++  repoRelativePathSchema,
++  sessionIdSchema,
++  snapshotIdSchema,
++  userIdSchema,
++  uuidSchema,
++  workspaceIdSchema,
++  workspaceIdentitySchema,
++} from "./ids.ts";
++export {
++  contextManifestSchema,
++  indexHitSchema,
++  isoTimestampSchema,
++  sessionLifecycleSchema,
++  snapshotMetadataSchema,
++  workspaceRoleSchema,
++} from "./schemas.ts";
++export {
++  EVENT_PAYLOAD_MAX_BYTES,
++  EVENT_PAYLOAD_MAX_KEYS,
++  durableEventSchema,
++  eventCursorSchema,
++  eventSchemaVersionSchema,
++  eventTypeSchema,
++} from "./events.ts";
++export {
++  ContractValidationError,
++  errorCodeSchema,
++  errorEnvelopeSchema,
++  parseContract,
++} from "./errors.ts";
++export {
++  agentCapabilitiesSchema,
++  agentCapabilityManifestSchema,
++  agentEventSchema,
++  agentStateSchema,
++  providerIdSchema,
++} from "./capabilities.ts";
++export { REDACTED, createLogger, redactText, redactValue } from "./logging.ts";
++
++export type {
++  DeviceId,
++  EventId,
++  LaneId,
++  PlanStepId,
++  SessionId,
++  SnapshotId,
++  UserId,
++  WorkspaceId,
++} from "./ids.ts";
++export type {
++  ContextManifest,
++  IndexHit,
++  SessionLifecycle,
++  SnapshotMetadata,
++  WorkspaceRole,
++} from "./schemas.ts";
++export type { DurableEvent, EventCursor } from "./events.ts";
++export type { ErrorCode, ErrorEnvelope } from "./errors.ts";
++export type {
++  AgentCapabilities,
++  AgentCapabilityManifest,
++  AgentEvent,
++  AgentState,
++  ProviderId,
++} from "./capabilities.ts";
+diff --git a/packages/contracts/test/index.test.ts b/packages/contracts/test/index.test.ts
+new file mode 100644
+index 0000000..bf9600d
+--- /dev/null
++++ b/packages/contracts/test/index.test.ts
+@@ -0,0 +1,105 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import {
++  ContractValidationError,
++  EVENT_PAYLOAD_MAX_BYTES,
++  EVENT_PAYLOAD_MAX_KEYS,
++  REDACTED,
++  agentCapabilitiesSchema,
++  agentCapabilityManifestSchema,
++  agentEventSchema,
++  agentStateSchema,
++  contextManifestSchema,
++  createLogger,
++  deviceIdSchema,
++  durableEventSchema,
++  errorCodeSchema,
++  errorEnvelopeSchema,
++  eventCursorSchema,
++  eventIdSchema,
++  eventSchemaVersionSchema,
++  eventTypeSchema,
++  indexHitSchema,
++  isoTimestampSchema,
++  laneIdSchema,
++  parseContract,
++  planStepIdSchema,
++  providerIdSchema,
++  redactText,
++  redactValue,
++  repoRelativePathSchema,
++  sessionIdSchema,
++  sessionLifecycleSchema,
++  snapshotIdSchema,
++  snapshotMetadataSchema,
++  userIdSchema,
++  uuidSchema,
++  workspaceIdSchema,
++  workspaceIdentitySchema,
++  workspaceRoleSchema,
++} from "../src/index.ts";
++
++const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
++
++const publicSurface = {
++  ContractValidationError,
++  EVENT_PAYLOAD_MAX_BYTES,
++  EVENT_PAYLOAD_MAX_KEYS,
++  REDACTED,
++  agentCapabilitiesSchema,
++  agentCapabilityManifestSchema,
++  agentEventSchema,
++  agentStateSchema,
++  contextManifestSchema,
++  createLogger,
++  deviceIdSchema,
++  durableEventSchema,
++  errorCodeSchema,
++  errorEnvelopeSchema,
++  eventCursorSchema,
++  eventIdSchema,
++  eventSchemaVersionSchema,
++  eventTypeSchema,
++  indexHitSchema,
++  isoTimestampSchema,
++  laneIdSchema,
++  parseContract,
++  planStepIdSchema,
++  providerIdSchema,
++  redactText,
++  redactValue,
++  repoRelativePathSchema,
++  sessionIdSchema,
++  sessionLifecycleSchema,
++  snapshotIdSchema,
++  snapshotMetadataSchema,
++  userIdSchema,
++  uuidSchema,
++  workspaceIdSchema,
++  workspaceIdentitySchema,
++  workspaceRoleSchema,
++};
++
++test("the barrel exports every public name", () => {
++  for (const [name, value] of Object.entries(publicSurface)) {
++    assert.notEqual(value, undefined, `${name} is not exported`);
++  }
++});
++
++test("a durable event round-trips through JSON unchanged", () => {
++  const event = durableEventSchema.parse({
++    eventId: UUID,
++    workspaceId: UUID,
++    sessionId: UUID,
++    sequence: 42,
++    type: "snapshot.published",
++    schemaVersion: 1,
++    actorId: UUID,
++    occurredAt: "2026-10-19T10:00:00.000Z",
++    payload: { ref: "refs/cosession/x" },
++  });
++
++  const roundTripped = durableEventSchema.parse(JSON.parse(JSON.stringify(event)));
++
++  assert.deepEqual(roundTripped, event);
++});
+diff --git a/tests/integration/smoke.test.ts b/tests/integration/smoke.test.ts
+index 4852bf6..a87bb3a 100644
+--- a/tests/integration/smoke.test.ts
++++ b/tests/integration/smoke.test.ts
+@@ -1,7 +1,67 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
+-import * as contracts from "@codehaven/contracts";
++import {
++  agentCapabilityManifestSchema,
++  durableEventSchema,
++  parseContract,
++} from "@codehaven/contracts";
+ 
+-test("the contracts package resolves across the workspace boundary", () => {
+-  assert.ok(contracts);
++const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
++
++const event = {
++  eventId: UUID,
++  workspaceId: UUID,
++  sessionId: UUID,
++  sequence: 7,
++  type: "snapshot.published",
++  schemaVersion: 1,
++  actorId: UUID,
++  occurredAt: "2026-10-19T10:00:00.000Z",
++  payload: { ref: "refs/cosession/x" },
++};
++
++const manifest = {
++  providerId: "opencode",
++  providerVersion: "1.2.3",
++  capabilities: {
++    structuredEvents: true,
++    approvals: true,
++    cancellation: true,
++    resume: false,
++    hooks: false,
++    modelSelection: true,
++    transcriptExport: false,
++    localOnly: true,
++  },
++  detectedAt: "2026-10-19T10:00:00.000Z",
++};
++
++test("a durable event parses through the package's public entry point", () => {
++  const parsed = parseContract(durableEventSchema, event);
++  assert.equal(parsed.sequence, 7);
++  assert.equal(parsed.type, "snapshot.published");
++  assert.equal(parsed.payload.ref, "refs/cosession/x");
++});
++
++test("a capability manifest parses through the package's public entry point", () => {
++  const parsed = parseContract(agentCapabilityManifestSchema, manifest);
++  assert.equal(parsed.providerId, "opencode");
++  assert.equal(parsed.capabilities.localOnly, true);
++});
++
++test("an invalid event throws a ContractValidationError through the public entry point", () => {
++  assert.throws(
++    () => parseContract(durableEventSchema, { ...event, schemaVersion: 2 }),
++    (error: unknown) => {
++      assert.ok(error instanceof Error);
++      assert.equal(error.name, "ContractValidationError");
++      return true;
++    },
++  );
++});
++
++test("the package exposes durableEventSchema as a zod schema", () => {
++  assert.equal(typeof durableEventSchema, "object");
++  assert.equal(typeof durableEventSchema.parse, "function");
++  assert.equal(typeof durableEventSchema.safeParse, "function");
+ });
