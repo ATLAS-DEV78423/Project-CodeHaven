@@ -7,6 +7,7 @@
     "@codehaven/collaboration-domain": "workspace:*",
     "@codehaven/context-core": "workspace:*",
     "@codehaven/contracts": "workspace:*",
+    "@codehaven/index-core": "workspace:*",
     "desktop-extension": "workspace:*",
     "@codehaven/local-agent-bridge": "workspace:*",
     "@codehaven/memory-core": "workspace:*"

@@ -300,6 +300,9 @@ importers:
       '@codehaven/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@codehaven/index-core':
+        specifier: workspace:*
+        version: link:../../packages/index-core
       '@codehaven/local-agent-bridge':
         specifier: workspace:*
         version: link:../../apps/local-agent-bridge
