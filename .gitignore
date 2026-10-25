@@ -19,6 +19,15 @@ dist/
 .pnpm-store/
 .superpowers/
 
-# pnpm regenerates these on every install (machine-specific paths)
-node_modules/.modules.yaml
-node_modules/.pnpm-workspace-state-v1.json
+# Agent workspace state (memory, task scratch). `progress.md` is the record that
+# travels with the repository; this is the tooling's own working directory.
+.workbuddy-ai/
+
+# Installed dependencies. Never commit these: the tree carries machine-specific
+# symlinks and a partial content-addressable store, so a clone that receives
+# them looks installed while resolving nothing. `pnpm install` recreates them.
+# The one tracked exception is a vendored vscode link-resolution fixture
+# (vscode/extensions/css-language-features/server/test/linksTestFixtures/
+# node_modules/foo/package.json); it is already in the index, so this rule does
+# not affect it.
+node_modules/
