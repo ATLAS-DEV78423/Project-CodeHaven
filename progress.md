@@ -1959,12 +1959,18 @@ caught it — the type and the fixture were consistent, and both were wrong abou
 
 ## 8. Known gaps, defects and risks
 
-### 8.1 Repository hygiene (uncommitted, and a real hazard)
+### 8.1 Repository hygiene — **fixed 2026-10-25**
 
 - `node_modules/` was tracked (2,168 files including committed symlinks and a partial `.pnpm-store`).
-  A fresh clone therefore arrives looking installed while resolving nothing. `git rm -r --cached` plus
-  a `.gitignore` rule is in the working tree but **not committed** — 6,049 deletions are staged.
-- `dist/` is gitignored *and* tracked, so rebuilding dirties the tree.
+  A fresh clone therefore arrived looking installed while resolving nothing. **Committed 2026-10-25**
+  (`chore: stop tracking installed dependencies`): 6,047 files removed from the index, `node_modules/`
+  ignored, and the agent workspace directory added to the ignore list.
+- **The whole body of work was uncommitted** — `apps/api`, `packages/db`, `packages/index-core`, the
+  ADRs, the evidence bundles and every plan existed only in a working tree. **Committed and pushed**
+  2026-10-25 (`feat: the editor holds a credential, reads a session, and previews its context`), 259
+  files. The working tree is clean and `origin/main` matches `HEAD`.
+- `dist/` is still gitignored *and* tracked, so rebuilding dirties the tree — the remaining hygiene
+  item, not yet fixed.
 - Windows checkouts need `core.symlinks true` plus manually recreated junctions, and `pnpm run <script>`
   prunes those junctions — invoke `node` directly.
 
