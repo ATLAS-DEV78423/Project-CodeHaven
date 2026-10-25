@@ -218,6 +218,9 @@ importers:
       '@codehaven/index-core':
         specifier: workspace:*
         version: link:../../packages/index-core
+      '@codehaven/memory-core':
+        specifier: workspace:*
+        version: link:../../packages/memory-core
     devDependencies:
       '@types/node':
         specifier: 26.6.5

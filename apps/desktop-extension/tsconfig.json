@@ -11,6 +11,7 @@
     { "path": "../../packages/collaboration-domain" },
     { "path": "../../packages/context-core" },
     { "path": "../../packages/contracts" },
-    { "path": "../../packages/index-core" }
+    { "path": "../../packages/index-core" },
+    { "path": "../../packages/memory-core" }
   ]
 }

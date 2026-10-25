@@ -18,6 +18,7 @@ import {
   type RankedMemoryEntry,
   selectMemoryForContext,
 } from "./memory-context.ts";
+import type { AgentStartMemoryPackage } from "./session-start.ts";
 
 export type ContextPreviewEntry = {
   memoryId: string;
@@ -136,4 +137,59 @@ export const applyPreviewRemovals = (
     approxBytes: entries.reduce((total, entry) => total + (entry.removed ? 0 : entry.approxBytes), 0),
     indexApproxBytes: indexHits.reduce((total, hit) => total + (hit.removed ? 0 : hit.approxBytes), 0),
   };
+};
+
+/**
+ * The preview of a package the backend built, with this machine's hits attached.
+ *
+ * WHY THIS IS NOT `buildContextPreview`
+ *
+ * `buildContextPreview` *selects*: it takes raw memory items and a policy and
+ * decides which of them belong in the context. A client has neither — the server
+ * owns the policy, the projection and the approved items, and it has already
+ * decided. Re-selecting on the client would mean showing a preview that can
+ * disagree with the package the agent is actually given, which is the one thing a
+ * preview must never do.
+ *
+ * So the memory half is read from the package: `approvedMemory` is already a
+ * manifest entry per memory (scope, kind, status, confidence, statement, reason,
+ * anchors, byte estimate), the exclusions are the server's own, and the index half
+ * is what this checkout found. The two budgets stay separate, exactly as they do
+ * in `buildContextPreview`.
+ */
+export const previewFromPackage = (options: {
+  readonly memoryPackage: AgentStartMemoryPackage;
+  readonly localIndexHits: readonly IndexHit[];
+  readonly removedMemoryIds?: readonly string[];
+  readonly removedHitIds?: readonly string[];
+}): ContextPreview => {
+  const entries: ContextPreviewEntry[] = options.memoryPackage.approvedMemory.map((entry) => ({
+    memoryId: entry.memoryId,
+    scope: entry.scope,
+    kind: entry.kind,
+    status: entry.status,
+    confidence: entry.confidence,
+    statement: entry.statement,
+    reason: entry.reason,
+    // The package's anchors are already `ManifestAnchor` — the same type this
+    // module's entries carry — so nothing is re-shaped and nothing is added.
+    anchors: entry.anchors,
+    sourceKind: entry.sourceKind,
+    approxBytes: entry.approxBytes,
+    removed: false,
+  }));
+  const indexHits = options.localIndexHits.map(toPreviewHit);
+
+  return applyPreviewRemovals(
+    {
+      promptVersion: options.memoryPackage.promptVersion,
+      entries,
+      indexHits,
+      excluded: options.memoryPackage.excluded,
+      approxBytes: entries.reduce((total, entry) => total + entry.approxBytes, 0),
+      indexApproxBytes: indexHits.reduce((total, hit) => total + hit.approxBytes, 0),
+    },
+    options.removedMemoryIds ?? [],
+    options.removedHitIds ?? [],
+  );
 };

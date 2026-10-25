@@ -211,7 +211,7 @@ export const openLocalIndex = async (options: LocalIndexOptions): Promise<OpenLo
 
 ---
 
-### Task 3: `session/agent-start.ts` — the flow (needs 1 and 2)
+### Task 3: `session/agent-start.ts` — the flow (needs 1 and 2) — **DONE 2026-10-25**
 
 **Files:**
 - Create: `apps/desktop-extension/src/session/agent-start.ts`

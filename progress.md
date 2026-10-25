@@ -1875,6 +1875,22 @@ flow does not build a package; the stub says so). Biome's import ordering in the
 files was fixed mechanically. Extension 210 tests (199 pass, 11 known `EACCES`), unit 1493
 (1392/37/64), integration 60 (46/14), bundle 879.2 kb, tsc and Biome clean.
 
+**P3c — the flow.** `session/agent-start.ts` is the merge the increment exists for: read the memory
+list for the session, resolve each anchor's freshness against this checkout, ask the server for the
+package, search the local index with the person's prompt, attach the hits to the manifest, and derive
+the preview from the **package** — never by re-selecting memory with a client policy. That correction
+mattered: `buildContextPreview` decides which memory belongs in context, and a client has no policy
+to decide with, so a re-selection could show a preview that disagrees with what the agent is told.
+`previewFromPackage` in `context-core` reads the package's approved memory and the server's own
+exclusions, so the two artifacts cannot drift. Every failure is a kind (`refused` / `unavailable` /
+`malformed`) and the client's fixed sentence; nothing throws. The memory list is parsed into domain
+items by the contract's own schema, with only the two fields a server omits (`id`, `schemaVersion`)
+supplied by the client. The extension gained `@codehaven/memory-core` for the freshness resolver.
+
+**What is not wired yet:** the command. `runAgentStart` is built and tested (7 flow tests, 4
+`previewFromPackage` tests) and nothing calls it — P4 is the prompt, the index, the paint and the
+persistent exclusions.
+
 ## 7. Verification
 
 ### 7.1 What has been run
@@ -1883,21 +1899,21 @@ files was fixed mechanically. Extension 210 tests (199 pass, 11 known `EACCES`),
 |---|---|
 | `tsc --build` | clean |
 | `tsc -p tsconfig.test.json` | clean |
-| `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` — no `DATABASE_URL` | 1486 tests — **1385 pass, 37 fail, 64 skip** |
-| the same command **with** `DATABASE_URL` | 1479 tests — **1437 pass, 41 fail, 1 skip** |
+| `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` — no `DATABASE_URL` | 1504 tests — **1403 pass, 37 fail, 64 skip** |
+| the same command **with** `DATABASE_URL` | 1504 tests — **1462 pass, 41 fail, 1 skip** |
 | `node --test "tests/integration/**/*.test.ts"` | 60 tests — **46 pass, 14 fail** |
-| `node --test "apps/desktop-extension/test/**/*.test.ts"` | 203 tests — **192 pass, 11 fail** (the same Unix-socket limitation) |
+| `node --test "apps/desktop-extension/test/**/*.test.ts"` | 217 tests — **206 pass, 11 fail** (the same Unix-socket limitation) |
 | `DATABASE_URL=… node --test "apps/api/test/adapters/*.test.ts"` | **119 pass, 0 fail** — against PostgreSQL 16.14 as `codehaven` (`nosuperuser nobypassrls`) |
 | `DATABASE_URL=… node --test apps/api/test/cp3-exit-gate-live.test.ts` | **5 pass, 0 fail**, stable across repeated runs |
 | `DATABASE_URL=… node --test apps/api/test/cp3-mission-control-live.test.ts` | **2 pass, 0 fail** — the surface's own adapter and model over the real routes |
 | `DATABASE_URL=… node --test apps/api/test/identity-editor-read-live.test.ts` | **3 pass, 0 fail** — `activateShell` + the real client + the real reader against the real API: the session another client created is the one this editor's surface names; a removed session participant paints `revoked`; a credential the server no longer honours signs the editor out and clears the keychain |
 | `DATABASE_URL=… node --test apps/api/test/adapters/postgres-memory-fabric-live.test.ts` | **5 pass, 0 fail** — the memory log, its materialised projection, and the equality between them |
 | `node --test "packages/index-core/test/*.test.ts"` | **83 pass, 0 fail** — the scan, the boundary, the ignore policy, the SQLite cache, the reconcile diff, the git port against a real repository, and retrieval: the chunker, the symbol scan, the credential screen, FTS5 search, the ranking, and the byte budget |
-| `node --test "packages/context-core/test/*.test.ts"` | **40 pass, 0 fail** — memory selection and rendering, plus the index hits in the manifest, the preview and the local merge |
+| `node --test "packages/context-core/test/*.test.ts"` | **44 pass, 0 fail** — memory selection and rendering, plus the index hits in the manifest, the preview and the local merge |
 | `node --test tests/integration/context/no-source-egress.test.ts` | **2 pass, 0 fail** — a real client, a real server, and every request body recorded and checked |
 | `node --test apps/api/test/memory-routes.test.ts` | **11 pass, 0 fail** — the five memory routes, the role split, the private-scope refusal, and the package's stale and not-approved exclusions |
 | `DATABASE_URL=… node --test apps/api/test/memory-agent-start-live.test.ts` | **1 pass, 0 fail** — two servers over one database: a memory approved on one reaches the other's agent-start package |
-| `biome check --formatter-enabled=false .` | clean, 270 files |
+| `biome check --formatter-enabled=false .` | clean, 275 files |
 
 Per adapter file with a database: `postgres-collaboration` 32 · `postgres-ports-live` 34 ·
 `postgres-two-clients-live` 3 · `postgres` 6 · `postgres-ports` 33 · `postgres-workspace-context` 3 ·

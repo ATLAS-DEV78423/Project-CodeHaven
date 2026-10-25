@@ -120,7 +120,8 @@
     "@codehaven/collaboration-domain": "workspace:*",
     "@codehaven/context-core": "workspace:*",
     "@codehaven/contracts": "workspace:*",
-    "@codehaven/index-core": "workspace:*"
+    "@codehaven/index-core": "workspace:*",
+    "@codehaven/memory-core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "26.6.5",

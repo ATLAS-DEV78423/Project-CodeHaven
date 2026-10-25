@@ -4,6 +4,7 @@ export {
   type ContextPreview,
   type ContextPreviewEntry,
   type ContextPreviewHit,
+  previewFromPackage,
 } from "./context-preview.ts";
 export { buildContextManifest, buildMemoryManifest } from "./manifest.ts";
 export {
