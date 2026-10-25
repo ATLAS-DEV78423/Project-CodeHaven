@@ -37,8 +37,8 @@ never run. Everything below distinguishes **proven** (a command ran) from **writ
 | **CP1** — platform skeleton, local extension shell | **in progress** | CP1.1–CP1.4 done. CP1.5 written but never executed. |
 | **CP1.5** — editor seam, CI artifact, smoke tests | **written, never executed** | Four editor states are hosted tests; untrusted is a recorded limitation. No display on this machine, so CI is their first run. |
 | **CP2** — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command (`docs/evidence/2026-10-24-cp2-exit-gate.md`). **The port surface runs against a real PostgreSQL 16** (13 live tests) as a non-superuser role. Realtime clause split by ADR-0003. Carried forward: the CI job has never executed, and the direct RLS script needs `psql`, which this machine lacks. |
-| **CP3** — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 criteria met 2026-10-24** | Nine tables with policies (0010–0012); session/lane, plan, activity, comment and presence services authorizing every operation against the caller's live membership; twenty-two routes; **D1–D6 done 2026-10-24** — Postgres adapters write every table, and two servers over one database serve HTTP and SSE from it. **CP3.4a** (comments, anchored with a derived state), **CP3.4b** (presence as an expiring lease, never in the durable log) and **CP3.5** (Mission Control: a presentation model with one next action, a wire adapter that cannot carry a transcript, and a tree view behind the host seam) landed the same day. Met: create/join/participants/lanes/comments, plan conflict detection, replay after a disconnect, role enforcement, revocation closing a live socket, presence ephemeral and distinct from durable activity, and a Mission Control surface that explains the next action without exposing private content (`docs/evidence/2026-10-24-cp3-exit-gate.md`). **Caveat, not a gate item: CP3.5's own check — two desktop clients seeing shared state — now waits on one thing: the extension holds a credential (§6.32) but loads no session, so Mission Control has three states and no data.** The outbox still has no consumer, by decision. |
-| **CP4** — local index, context assembly | **in progress — F1–F5 done 2026-10-24** | `packages/index-core` scans a checkout safely (bounded walk, closed ignore list, path boundary, sha256) into a disposable SQLite cache, re-indexes incrementally against Git HEAD (§6.27–6.28), and now **retrieves**: FTS5 lexical and symbol search with four explainable reasons, bounded excerpts, and a deliberate decision about what text may be stored (§6.29). Real hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire (§6.30–6.31, `docs/evidence/2026-10-24-wave-f-cp4-index.md`). **The gate is not closed:** the preview has no screen, nothing in production calls the index, and the agent still does not receive excerpts. |
+| **CP3** — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 criteria met 2026-10-24** | Nine tables with policies (0010–0012); session/lane, plan, activity, comment and presence services authorizing every operation against the caller's live membership; twenty-two routes; **D1–D6 done 2026-10-24** — Postgres adapters write every table, and two servers over one database serve HTTP and SSE from it. **CP3.4a** (comments, anchored with a derived state), **CP3.4b** (presence as an expiring lease, never in the durable log) and **CP3.5** (Mission Control: a presentation model with one next action, a wire adapter that cannot carry a transcript, and a tree view behind the host seam) landed the same day. Met: create/join/participants/lanes/comments, plan conflict detection, replay after a disconnect, role enforcement, revocation closing a live socket, presence ephemeral and distinct from durable activity, and a Mission Control surface that explains the next action without exposing private content (`docs/evidence/2026-10-24-cp3-exit-gate.md`). **Caveat, not a gate item: CP3.5's own check — two desktop clients seeing shared state — is reachable from the editor since E4 (§6.32) and runs live against the API (`identity-editor-read-live.test.ts`, 3 pass); what remains of it is the second *desktop* client, which needs a display.** The outbox still has no consumer, by decision. |
+| **CP4** — local index, context assembly | **in progress — F1–F5 done 2026-10-24, P1–P4 done 2026-10-25** | `packages/index-core` scans a checkout safely (bounded walk, closed ignore list, path boundary, sha256) into a disposable SQLite cache, re-indexes incrementally against Git HEAD (§6.27–6.28), and now **retrieves**: FTS5 lexical and symbol search with four explainable reasons, bounded excerpts, and a deliberate decision about what text may be stored (§6.29). Real hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire (§6.30–6.31, `docs/evidence/2026-10-24-wave-f-cp4-index.md`). **The preview increment is code-complete and its gate is closed by `docs/evidence/2026-10-25-cp4-preview.md`**: the editor prompts, observes the checkout, searches the index with the person's prompt, merges the server's package with the local hits, paints the preview, and lets a person take a row out — the excerpt shown on that surface and nowhere else. What remains is not code: the painting needs a display, the live two-client proof needs `DATABASE_URL` in CI, and CP5 is what would actually tell an agent anything. |
 | **CP5** — agent adapters | **not started** | — |
 | **CP6** — worktrees, snapshots, apply, conflicts | **not started** | — |
 | **CP7** — shared memory, overlap, notifications | **fabric complete (T7), CP7 surface not started** | **Wave E is complete (§6.24–6.26, `docs/evidence/2026-10-24-wave-e-memory-persistence.md`)**: three tables, a log-first store whose cache is a proven replay, five routes behind `createRoleMemoryPolicy`, and a two-server test showing an approved memory reaching another client's agent-start package. Drift (freshness from a real checkout) still waits on CP4's index. |
@@ -1891,6 +1891,56 @@ supplied by the client. The extension gained `@codehaven/memory-core` for the fr
 `previewFromPackage` tests) and nothing calls it — P4 is the prompt, the index, the paint and the
 persistent exclusions.
 
+**P4 — the shell wiring, and the architectural call it forced.**
+`codehaven.openContextPreview` now runs the flow: it asks what the person is about to ask, takes the
+session the control-plane read already named, observes this checkout, opens the index under the
+host's storage path, runs `runAgentStart` and paints. Every refusal is its own sentence and comes
+before the prompt (no server, not signed in, no workspace, no open session, no lane, no folder), and
+every failure is the client's fixed sentence plus the empty paint — a manifest that no longer reflects
+the last attempt is a lie with good manners. Taking a row out re-runs the flow with the exclusion
+applied rather than repainting a cache, so what is on screen is what the agent would now be told.
+
+**The checkout observer is a package, not an app — ADR-0007.** The freshness resolver needs a
+`LocalWorkspaceState`, and the only producer lived in `apps/local-agent-bridge`. Three ways to give
+the extension that state were on the table: borrow it across the app boundary (a relative import
+between two deployables, with no precedent in this repository), ask the bridge for it over IPC (the
+state carries one sha256 per tracked file and the bridge frame is 64 KiB — a real repository overflows
+it before serialization), or write a second producer (two implementations of one fact drift, and the
+drift is silent). The producer moved to `packages/memory-core`, beside the type and its only consumer;
+an app that needs the state imports it from there, and a second producer is a defect rather than a
+variant. Its ten tests against real throwaway repositories moved with it, and the bridge's now-unused
+`@codehaven/memory-core` dependency went with the module.
+
+**The exclusions belong to the checkout.** `shell/exclusions.ts` is a queue-serialized store over the
+editor's per-workspace state: two rapid toggles cannot both compute from the same list, a blob this
+build cannot parse reads as no exclusions, and an id the surface never produced is never persisted.
+The memory and index rows carry the toggle command with the row's id as its argument; the excluded
+section does not, because the server's decision is a fact about the package, not an offer. The
+presentation echoes `removedIds`, so the paint and the store can be compared without reading either.
+
+**One test was tightened, and it is recorded rather than quietly changed.** `bundle.test.ts` asserted
+the bundle contains no `node_modules` substring — which could only pass while nothing reachable from
+the entry point imported `index-core`. P4's wiring is the first thing that does, and the index's
+ignore list names the directory it refuses to descend into. The assertion now matches a path; the
+property itself — no `require` of anything but Node builtins and `vscode` — is unchanged.
+
+**Verified:** tsc both clean · Biome 277 files clean · unit **1525 — 1424/37/64** · integration **60 —
+46/14** · adapters **119 — 119/0** against live PostgreSQL · extension **238 — 227/11**. Every failure
+is the documented Windows socket one. The gate bundle is
+`docs/evidence/2026-10-25-cp4-preview.md`.
+
+**A pre-existing flake was found and fixed on the way.** The with-database unit run gave two different
+failure counts (41 and 42), and the extra failure was `identity-editor-read-live.test.ts` — a live
+test this slice did not otherwise change. Stashing this slice's whole change set and running the same
+glob at `HEAD` failed the same test in 2 of 4 standalone runs: pre-existing, not a regression. A
+throwaway instrumented probe showed why — the test waited a fixed window for the open command's load,
+which is seven sequential reads against a real database, and the load landed 10–44 ms *after* that
+window. The fix waits for the condition each assertion checks instead of the clock; the assertions
+are unchanged. Six consecutive runs after the fix: 3 pass / 0 fail each.
+
+**What is still not proven:** the painting needs a display; the live two-client path needs
+`DATABASE_URL` in CI; and CP5's adapter is what would actually tell an agent anything.
+
 ## 7. Verification
 
 ### 7.1 What has been run
@@ -1899,10 +1949,10 @@ persistent exclusions.
 |---|---|
 | `tsc --build` | clean |
 | `tsc -p tsconfig.test.json` | clean |
-| `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` — no `DATABASE_URL` | 1504 tests — **1403 pass, 37 fail, 64 skip** |
-| the same command **with** `DATABASE_URL` | 1504 tests — **1462 pass, 41 fail, 1 skip** |
+| `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` — no `DATABASE_URL` | 1525 tests — **1424 pass, 37 fail, 64 skip** |
+| the same command **with** `DATABASE_URL` | 1525 tests — **1483 pass, 41 fail, 1 skip** |
 | `node --test "tests/integration/**/*.test.ts"` | 60 tests — **46 pass, 14 fail** |
-| `node --test "apps/desktop-extension/test/**/*.test.ts"` | 217 tests — **206 pass, 11 fail** (the same Unix-socket limitation) |
+| `node --test "apps/desktop-extension/test/**/*.test.ts"` | 238 tests — **227 pass, 11 fail** (the same Unix-socket limitation) |
 | `DATABASE_URL=… node --test "apps/api/test/adapters/*.test.ts"` | **119 pass, 0 fail** — against PostgreSQL 16.14 as `codehaven` (`nosuperuser nobypassrls`) |
 | `DATABASE_URL=… node --test apps/api/test/cp3-exit-gate-live.test.ts` | **5 pass, 0 fail**, stable across repeated runs |
 | `DATABASE_URL=… node --test apps/api/test/cp3-mission-control-live.test.ts` | **2 pass, 0 fail** — the surface's own adapter and model over the real routes |
@@ -1913,7 +1963,7 @@ persistent exclusions.
 | `node --test tests/integration/context/no-source-egress.test.ts` | **2 pass, 0 fail** — a real client, a real server, and every request body recorded and checked |
 | `node --test apps/api/test/memory-routes.test.ts` | **11 pass, 0 fail** — the five memory routes, the role split, the private-scope refusal, and the package's stale and not-approved exclusions |
 | `DATABASE_URL=… node --test apps/api/test/memory-agent-start-live.test.ts` | **1 pass, 0 fail** — two servers over one database: a memory approved on one reaches the other's agent-start package |
-| `biome check --formatter-enabled=false .` | clean, 275 files |
+| `biome check --formatter-enabled=false .` | clean, 277 files |
 
 Per adapter file with a database: `postgres-collaboration` 32 · `postgres-ports-live` 34 ·
 `postgres-two-clients-live` 3 · `postgres` 6 · `postgres-ports` 33 · `postgres-workspace-context` 3 ·
@@ -2072,12 +2122,14 @@ and, when a person opens Mission Control, reads the session another client creat
 routes. E4 (`session/control-plane.ts`) is the last thing that stood between the credential and
 CP3.5's two-client check, and it is done: the check's client half is now reachable from the editor.
 
-**Then CP4's preview — started 2026-10-25 (§6.33).** The index has retrieval, a preview model and a
-merge function with tests, and no screen. That screen is the first thing in this repository that would
-show a person what their agent is about to be given, and it was blocked only on E4. P1 (the
-presentation model) is done; P2 (the screen), P3 (the flow that fills it) and P4 (persistent
-exclusions) are the rest of the increment, planned in
-`docs/superpowers/plans/2026-10-25-cp4-context-preview.md`.
+**Then CP4's preview — started 2026-10-25, and finished on the same day (§6.33).** The index has
+retrieval, a preview model and a merge function with tests, and no screen. That screen is the first
+thing in this repository that would show a person what their agent is about to be given, and it was
+blocked only on E4. P1 (the presentation model), P2 (the screen), P3 (the flow that fills it) and P4
+(the shell wiring and the persistent exclusions) all landed on 2026-10-25; the increment's gate is
+closed by `docs/evidence/2026-10-25-cp4-preview.md`. The command prompts, reads, observes, searches,
+merges and paints, and a person can take a row out before it is offered. What remains of CP4 is not
+code: the painting needs a display, and the live two-client proof needs `DATABASE_URL` in CI.
 
 The alternative reading — go straight to CP5, the agent adapters — is worse, and for a specific reason:
 an adapter that delivers context would be the first production caller of a package whose preview no
@@ -2143,6 +2195,8 @@ consumer that does not exist.
 | 31 | A failed refresh is a sign-out, not a retry: one refresh within a minute of expiry, then the credential goes | §6.32 + `account.ts` |
 | 32 | The context preview is its own view, not rows inside Collaboration or Mission Control — the same argument `host.ts` already makes for Mission Control: a plan must not scroll the shell's state away, and an excerpt is longer than any shell row | §6.33 + the CP4 preview plan |
 | 33 | The index is searched with the **person's prompt**, entered by them — never the session goal, which is a summary. `localContextHits` is documented to search with the prompt, and a screen that searched with a summary would offer context for a question nobody asked | §6.33 + the CP4 preview plan |
+| 34 | The checkout observer is a **package**, not an app: `collectLocalWorkspaceState` lives in `packages/memory-core` beside `LocalWorkspaceState` and `createAnchorResolver`, and a second producer is a defect rather than a variant. An app-to-app import (no precedent) and a bridge RPC (64 KiB frame, one sha256 per tracked file) were both rejected | ADR-0007 |
+| 35 | The exclusions belong to the checkout: the store is the editor's per-workspace state, serialized so two rapid toggles cannot compute from the same list, and an unreadable blob reads as no exclusions rather than as a key nobody chose | §6.33 + `shell/exclusions.ts` |
 
 ### Open — need a human
 

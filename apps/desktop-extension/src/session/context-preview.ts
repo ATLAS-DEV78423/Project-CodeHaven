@@ -48,6 +48,16 @@ export interface ContextPreviewRow {
   readonly iconId: string;
   /** True when the person took this out. The row stays; the mark says so. */
   readonly removed: boolean;
+  /**
+   * The command a click on this row runs, when it runs one.
+   *
+   * Only the two sections the person may trim carry it: their own memory rows
+   * and the local index hits. The excluded section is the server's decision —
+   * "left out by the server" is a fact about the package, not an offer, and a
+   * toggle there would claim an authority the client does not have. The row's
+   * `id` is the command's argument, so one command serves every row.
+   */
+  readonly commandId?: string;
 }
 
 /** One section of the preview. */
@@ -70,6 +80,14 @@ export interface ContextPreviewPresentation {
   readonly empty: boolean;
   /** The sentence that explains an empty preview. Never absent when empty. */
   readonly notice?: string;
+  /**
+   * The ids the person took out, in the store's vocabulary.
+   *
+   * An echo of the marked rows, so the surface and the exclusion store can be
+   * compared without either being read to prove they agree: what is marked
+   * here is what the next run will leave out.
+   */
+  readonly removedIds: readonly string[];
 }
 
 /** How much of a memory statement a row's label carries. */
@@ -77,6 +95,11 @@ const STATEMENT_LABEL_LENGTH = 80;
 
 /** How much of a path a row's label carries. */
 const PATH_LABEL_LENGTH = 60;
+
+/** The command a row the person may trim runs. Its argument is the row's id. */
+const COMMAND = {
+  toggleContextExclusion: "codehaven.toggleContextExclusion",
+} as const;
 
 /** A bounded, code-point-safe prefix. */
 const bounded = (value: string, length: number): string => {
@@ -125,6 +148,7 @@ const memoryRows = (entries: readonly ContextPreviewEntry[]): ContextPreviewRow[
     severity: entry.removed ? "attention" : "info",
     iconId: entry.removed ? "circle-slash" : "lightbulb",
     removed: entry.removed,
+    commandId: COMMAND.toggleContextExclusion,
   }));
 
 /** The index rows: the hits, with the excerpt that is shown here and nowhere else. */
@@ -147,9 +171,16 @@ const indexRows = (hits: readonly ContextPreviewHit[]): ContextPreviewRow[] =>
     severity: hit.removed ? "attention" : "info",
     iconId: hit.removed ? "circle-slash" : "file-code",
     removed: hit.removed,
+    commandId: COMMAND.toggleContextExclusion,
   }));
 
-/** The excluded rows: what the server left out, and why. */
+/**
+ * The excluded rows: what the server left out, and why.
+ *
+ * No `commandId`: these rows are the server's decision, not an offer, so there
+ * is nothing here for the person to toggle. Their own removals live in the two
+ * sections above, marked.
+ */
 const excludedRows = (excluded: readonly ExcludedContextEntry[]): ContextPreviewRow[] =>
   excluded.map((entry) => ({
     id: `excluded:${entry.memoryId}`,
@@ -219,6 +250,14 @@ export const deriveContextPreview = (preview: ContextPreview): ContextPreviewPre
     ...(removedHits === 0 ? [] : [`${removedHits} hits taken out`]),
   ];
 
+  // The echo: the ids the marks carry, which are the ids the store holds. A
+  // surface that painted a mark the store did not have would be showing a
+  // removal the next run would not perform.
+  const removedIds = [
+    ...preview.entries.filter((entry) => entry.removed).map((entry) => `memory:${entry.memoryId}`),
+    ...preview.indexHits.filter((hit) => hit.removed).map((hit) => `hit:${hit.id}`),
+  ];
+
   return {
     title: "Context preview",
     subtitle: [
@@ -235,6 +274,7 @@ export const deriveContextPreview = (preview: ContextPreview): ContextPreviewPre
       ...section("excluded", "Left out by the server", excludedRows(preview.excluded)),
     ],
     empty,
+    removedIds,
     ...(empty ? { notice: EMPTY_NOTICE } : {}),
   };
 };

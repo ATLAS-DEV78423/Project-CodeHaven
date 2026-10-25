@@ -1,8 +1,34 @@
+/// <reference types="node" />
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, realpathSync } from "node:fs";
 import path from "node:path";
-import type { LocalWorkspaceState } from "@codehaven/memory-core";
-import { runGit } from "./commands/git.ts";
+import type { LocalWorkspaceState } from "./freshness.ts";
+
+/**
+ * The observed state of a checkout, produced by the package that consumes it.
+ *
+ * WHY THIS LIVES HERE AND NOT IN AN APP
+ *
+ * This module was written in `apps/local-agent-bridge`, where the memory
+ * fabric's adapter wave expected it to be used. The context preview then needed
+ * the same observation from `apps/desktop-extension`, which forced the call the
+ * producer had deferred: borrow it across the app boundary (a relative import
+ * between two deployables, with no precedent in this repository), ask the
+ * bridge for it over IPC (the state carries one sha256 per tracked file, which
+ * does not fit the 64 KiB bridge frame), or write a second producer (two
+ * implementations of one fact drift).
+ *
+ * The answer is the one that keeps exactly one producer: the observation moves
+ * to the package that owns both the type (`LocalWorkspaceState`) and its only
+ * consumer (`createAnchorResolver`). An app that needs the state imports it
+ * from here. A second producer is a defect, not a variant — recorded as
+ * ADR-0007.
+ *
+ * The git runner below is private for the same reason `index-core`'s is: the
+ * questions this module asks git are its own, and a shared runner would be a
+ * package built for fifteen lines.
+ */
 
 /**
  * Why the workspace state could not be observed.
@@ -24,6 +50,25 @@ export type WorkspaceStateFailureReason = "git_unavailable" | "not_a_repository"
 export type WorkspaceStateOutcome =
   | { ok: true; state: LocalWorkspaceState }
   | { ok: false; reason: WorkspaceStateFailureReason };
+
+/** One git command's exit code and stdout. A missing binary is code `null`. */
+interface GitResult {
+  code: number | null;
+  stdout: string;
+}
+
+/** Run one git command with an argument array; the shell is never used. */
+const runGit = (args: readonly string[], cwd: string): Promise<GitResult> =>
+  new Promise((resolve) => {
+    const child = spawn("git", [...args], { cwd, shell: false, stdio: ["ignore", "pipe", "ignore"] });
+    let stdout = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.once("error", () => resolve({ code: null, stdout: "" }));
+    child.once("close", (code) => resolve({ code, stdout }));
+  });
 
 /** True when `candidate` is `root` itself or lies inside it. */
 const isInside = (root: string, candidate: string): boolean => {
@@ -92,6 +137,11 @@ const hashFile = async (absolutePath: string): Promise<string | null> => {
  * `baseCommit` is present only when the current branch has a configured
  * upstream, and is then the merge-base with it. No upstream means no value is
  * invented.
+ *
+ * `symbolHashes` is deliberately absent: symbol anchors resolve against a
+ * symbol index this producer does not have, and an empty map would answer
+ * "every symbol is missing" as if it were an observation. Absent is honest;
+ * the resolver reports `symbol_missing` and doubts the memory.
  */
 export const collectLocalWorkspaceState = async (
   workspaceRoot: string,

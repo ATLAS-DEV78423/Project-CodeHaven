@@ -68,5 +68,9 @@ test("the bundle leaves no dependency to resolve at runtime", async () => {
     required.filter((id) => !id.startsWith("node:") && id !== "vscode"),
     [],
   );
-  assert.equal(code.includes("node_modules"), false);
+  // A path, not the word. The local index's ignore list names the directory it
+  // refuses to descend into, and that literal is the bundle's own data — the
+  // preview wiring is what first put the index in the bundle at all. What must
+  // never reach the bundle is where a package was resolved FROM.
+  assert.equal(/[\\/]node_modules[\\/]/.test(code), false);
 });

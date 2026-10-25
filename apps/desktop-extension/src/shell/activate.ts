@@ -1,9 +1,18 @@
+import type { ContextPreview } from "@codehaven/context-core";
+import type { IndexHit } from "@codehaven/contracts";
+import {
+  collectLocalWorkspaceState,
+  type WorkspaceStateFailureReason,
+  type WorkspaceStateOutcome,
+} from "@codehaven/memory-core";
+import { runAgentStart } from "../session/agent-start.ts";
 import type { ApiClient } from "../session/api-client.ts";
 import {
   type ContextPreviewPresentation,
   deriveContextPreview,
   emptyContextPreview,
 } from "../session/context-preview.ts";
+import { openLocalIndex } from "../session/local-index.ts";
 import {
   deriveMissionControl,
   emptySnapshot,
@@ -13,6 +22,7 @@ import {
 import { type Account, type AccountState, createAccount } from "./account.ts";
 import { type BridgeState, createBridgeManager } from "./bridge-manager.ts";
 import { COMMAND_IDS } from "./commands.ts";
+import { createExclusions, splitExclusions } from "./exclusions.ts";
 import type { ShellHost } from "./host.ts";
 import { deriveShellState, shellViewItems, statusBarPresentation } from "./model.ts";
 
@@ -25,6 +35,17 @@ import { deriveShellState, shellViewItems, statusBarPresentation } from "./model
 export interface ShellClient {
   close(): void | Promise<void>;
 }
+
+/** What an opened index hands the wiring: a handle to ask, and to close. */
+type OpenedLocalIndex = {
+  readonly index: {
+    readonly hitsFor: (prompt: string) => {
+      readonly hits: readonly IndexHit[];
+      readonly dropped: number;
+    };
+    readonly close: () => void;
+  };
+};
 
 /** What the shell needs to reach the local bridge. */
 export interface ActivateShellOptions {
@@ -53,6 +74,28 @@ export interface ActivateShellOptions {
    * rather than a URL so a test can drive the whole flow without a socket.
    */
   account?: { readonly client: ApiClient };
+  /**
+   * How this machine's checkout is observed for the context preview.
+   *
+   * The default is the canonical producer (`collectLocalWorkspaceState`, which
+   * runs git and hashes every tracked file — ADR-0007). A test injects a state
+   * instead, so the orchestration is tested without a repository; the producer
+   * itself is tested against real ones in `packages/memory-core`.
+   */
+  observeWorkspace?: (root: string) => Promise<WorkspaceStateOutcome>;
+  /**
+   * How the local index cache is opened for the context preview.
+   *
+   * The default opens a real SQLite index and brings it up to date. A test
+   * injects one, so a preview run costs no scan; `session/local-index.ts` and
+   * `index-core` are tested against real checkouts. The type is what this
+   * wiring consumes — a handle to ask and to close — not everything an opening
+   * reports.
+   */
+  openIndex?: (options: {
+    readonly root: string;
+    readonly indexPath: string;
+  }) => Promise<OpenedLocalIndex>;
 }
 
 /** What the shell says when the workspace is not trusted. */
@@ -65,6 +108,44 @@ const SIGN_IN_MESSAGE =
 
 /** What the sign-out command says when there is nothing to sign out of. */
 const SIGN_OUT_MESSAGE = "You are not signed in.";
+
+/** What the preview command says when there is no credential to run it with. */
+const PREVIEW_SIGN_IN_MESSAGE = "Sign in to preview the context an agent would be offered.";
+
+/** What the preview command says when the account belongs to no workspace. */
+const PREVIEW_NO_WORKSPACE_MESSAGE =
+  "This account is in no workspace yet. Ask for an invite, then open the preview again.";
+
+/** What the preview command says when the control plane names no open session. */
+const PREVIEW_NO_SESSION_MESSAGE = "There is no open session to offer context to.";
+
+/** What the preview command says when the session has no lane to offer it to. */
+const PREVIEW_NO_LANE_MESSAGE =
+  "This session has no lane yet, so there is no agent to offer context to.";
+
+/** What the preview command says when no folder is open. */
+const PREVIEW_NO_FOLDER_MESSAGE = "Open a workspace folder first.";
+
+/** What the preview command says when the prompt was left empty. */
+const PREVIEW_EMPTY_PROMPT_MESSAGE = "Type what you are about to ask the agent.";
+
+/** What the preview command says when the index cache cannot be opened. */
+const PREVIEW_INDEX_MESSAGE = "The local index could not be opened on this machine.";
+
+/**
+ * What the preview command says when the checkout cannot be observed.
+ *
+ * One sentence per reason, and the reason is a code: "unobservable" and "clean"
+ * are different facts, and a person who is told the wrong one looks for a
+ * problem that is not there.
+ */
+const PREVIEW_UNOBSERVABLE_MESSAGE: Readonly<Record<WorkspaceStateFailureReason, string>> = {
+  git_unavailable: "Git could not be run on this machine, so the checkout could not be observed.",
+  not_a_repository:
+    "This folder is not a Git repository, so memory anchors cannot be checked against it.",
+  no_commits:
+    "This repository has no commits yet, so there is nothing to check memory anchors against.",
+};
 
 /**
  * Activate the shell.
@@ -255,19 +336,128 @@ export const activateShell = (
   };
 
   /**
-   * The preview surface before anything has been offered.
+   * Paint the preview surface from a preview.
    *
    * The view is contributed, so it can be opened from the activity bar without
-   * the flow having run. Painting this at activation means opening it never
-   * shows an unpainted tree that reads as "not loaded" when the truth is
-   * "nothing to load yet".
+   * the flow having run. Painting the empty preview at activation means opening
+   * it never shows an unpainted tree that reads as "not loaded" when the truth
+   * is "nothing to load yet" — and a run that failed paints the same empty
+   * preview rather than leaving the last successful one standing, because a
+   * manifest that no longer reflects the last attempt is a lie with good
+   * manners.
    */
-  const paintContextPreview = (): void => {
+  const paintContextPreview = (preview: ContextPreview): void => {
     if (disposed) {
       return;
     }
-    const presentation: ContextPreviewPresentation = deriveContextPreview(emptyContextPreview());
+    const presentation: ContextPreviewPresentation = deriveContextPreview(preview);
     host.setContextPreview(presentation);
+  };
+
+  /**
+   * The context preview: the machine-facing collaborators, and the run.
+   *
+   * WHY THE COLLABORATORS ARE INJECTED
+   *
+   * Observing a checkout runs git and hashes every tracked file; opening the
+   * index scans one. Both are real work against the real machine, both are
+   * tested against real repositories in their own suites, and neither is what
+   * this wiring is about — so the wiring takes them as options with the real
+   * ones as the default, and a test drives the orchestration without a
+   * repository, a scan or a server round trip it did not script.
+   *
+   * WHY THE LAST RUN IS REMEMBERED
+   *
+   * Taking a row out re-runs the flow rather than repainting a cached surface:
+   * the manifest is rebuilt with the exclusion applied, so what is on screen is
+   * what the agent would now be told. The inputs are the ones the person gave,
+   * remembered, not re-asked.
+   */
+  const observeWorkspace = options.observeWorkspace ?? collectLocalWorkspaceState;
+  const openIndex =
+    options.openIndex ?? ((open: { root: string; indexPath: string }) => openLocalIndex(open));
+  const exclusions = createExclusions(host.exclusions);
+
+  /** Everything one preview run needs, so a toggle can run it again verbatim. */
+  type PreviewRun = {
+    readonly client: ApiClient;
+    readonly accessToken: string;
+    readonly workspaceId: string;
+    readonly sessionId: string;
+    readonly laneId: string;
+    readonly sessionGoal?: string;
+    readonly root: string;
+    readonly userPrompt: string;
+  };
+
+  /** The inputs of the last run that painted, until a newer one replaces them. */
+  let lastRun: PreviewRun | undefined;
+  // Counts preview runs. A run that finishes after a newer one started is
+  // dropped, for the same reason a stale connect is: the surface must not paint
+  // the result of an attempt the person has already moved past.
+  let previewSeq = 0;
+
+  const runPreview = async (run: PreviewRun): Promise<void> => {
+    if (disposed) {
+      return;
+    }
+    const seq = ++previewSeq;
+
+    const observed = await observeWorkspace(run.root);
+    if (disposed || seq !== previewSeq) {
+      return;
+    }
+    if (!observed.ok) {
+      host.showWarning(PREVIEW_UNOBSERVABLE_MESSAGE[observed.reason]);
+      paintContextPreview(emptyContextPreview());
+      return;
+    }
+
+    let opened: OpenedLocalIndex;
+    try {
+      opened = await openIndex({ root: run.root, indexPath: host.storagePath("index.sqlite") });
+    } catch {
+      // A cache that cannot be opened is a machine fact, not a data failure:
+      // the index is a function of the checkout and losing it costs a rescan.
+      if (disposed || seq !== previewSeq) {
+        return;
+      }
+      host.showWarning(PREVIEW_INDEX_MESSAGE);
+      paintContextPreview(emptyContextPreview());
+      return;
+    }
+
+    try {
+      const excluded = splitExclusions(await exclusions.read());
+      const result = await runAgentStart({
+        client: run.client,
+        accessToken: run.accessToken,
+        workspaceId: run.workspaceId,
+        sessionId: run.sessionId,
+        laneId: run.laneId,
+        userPrompt: run.userPrompt,
+        ...(run.sessionGoal === undefined ? {} : { sessionGoal: run.sessionGoal }),
+        workspace: observed.state,
+        index: opened.index,
+        removedMemoryIds: excluded.memoryIds,
+        removedHitIds: excluded.hitIds,
+      });
+      if (disposed || seq !== previewSeq) {
+        return;
+      }
+      if (!result.ok) {
+        // The flow's failure is a kind and the client's fixed sentence; the
+        // surface shows the sentence and the empty preview, never a half-read
+        // package.
+        host.showWarning(result.message);
+        paintContextPreview(emptyContextPreview());
+        return;
+      }
+      lastRun = run;
+      paintContextPreview(result.preview);
+    } finally {
+      opened.index.close();
+    }
   };
 
   const manager = createBridgeManager({
@@ -324,7 +514,7 @@ export const activateShell = (
   // without running the command. Painting once at activation means opening it
   // never shows an empty tree that means "not loaded" rather than "nothing".
   paintMissionControl();
-  paintContextPreview();
+  paintContextPreview(emptyContextPreview());
 
   host.registerCommand(COMMAND_IDS.connectBridge, async () => {
     if (disposed) {
@@ -407,16 +597,124 @@ export const activateShell = (
     paintMissionControl();
   });
 
-  host.registerCommand(COMMAND_IDS.openContextPreview, () => {
+  host.registerCommand(COMMAND_IDS.openContextPreview, async () => {
     if (disposed) {
       return;
     }
-    // Re-painted rather than only revealed: the surface is derived, and a view
-    // opened long after activation must not show a stale state. The read that
-    // fills it is the next slice; until then the honest paint is the empty one,
-    // which explains itself rather than showing nothing.
-    paintContextPreview();
+    // Revealed first: the flow asks for a prompt and reads the server, and the
+    // view a person asked for should not wait on either to appear.
     host.revealContextPreview();
+
+    // Captured rather than read from `options` at the point of use: the check
+    // below is what proves there is a client, and TypeScript should see it.
+    const accountOption = options.account;
+    if (accountOption === undefined) {
+      host.showInformation(SIGN_IN_MESSAGE);
+      return;
+    }
+    if (account === undefined) {
+      // Unreachable while `accountOption` exists — the account is built from
+      // it — and stated so the two cannot drift apart.
+      host.showInformation(SIGN_IN_MESSAGE);
+      return;
+    }
+    if (accountState?.status !== "signed-in") {
+      host.showInformation(PREVIEW_SIGN_IN_MESSAGE);
+      return;
+    }
+    const session = await account.currentSession();
+    if (disposed) {
+      return;
+    }
+    if (session === undefined) {
+      // The credential died between the last paint and this command. The
+      // account's own discipline says a dead credential is a sign-out, and the
+      // surface agrees rather than offering a preview that cannot run.
+      applyAccount({ status: "signed-out", notice: "Your session has expired. Sign in again." });
+      return;
+    }
+    if (session.workspaceId === null) {
+      host.showInformation(PREVIEW_NO_WORKSPACE_MESSAGE);
+      return;
+    }
+
+    // The preview is only as honest as the session it names, and a session can
+    // close: the read is the command's own load — the same rule Mission Control
+    // follows, which also makes this command the retry for a read that did not
+    // answer.
+    await loadMissionControl();
+    if (disposed) {
+      return;
+    }
+    const snapshot = loaded;
+    const sessionId = snapshot?.session?.sessionId;
+    if (sessionId === undefined) {
+      host.showInformation(PREVIEW_NO_SESSION_MESSAGE);
+      return;
+    }
+    // This build starts no lanes of its own — that is the agent adapter's seat
+    // (CP5). Until it has one, the package is offered against the session's
+    // first lane, which is a seat and not a choice: what the agent is told
+    // comes from the session, the prompt and this checkout's freshness, not
+    // from which lane asked.
+    const laneId = snapshot?.lanes[0]?.laneId;
+    if (laneId === undefined) {
+      host.showInformation(PREVIEW_NO_LANE_MESSAGE);
+      return;
+    }
+
+    const root = host.workspaceFolders()[0];
+    if (root === undefined) {
+      host.showInformation(PREVIEW_NO_FOLDER_MESSAGE);
+      return;
+    }
+
+    const prompt = await host.input({
+      prompt: "What are you about to ask the agent?",
+      placeHolder: "The local index is searched with this, never with the session goal.",
+    });
+    if (disposed) {
+      return;
+    }
+    if (prompt === undefined) {
+      // Cancelling a prompt is not an error and not a failure to report.
+      return;
+    }
+    if (prompt.trim() === "") {
+      host.showInformation(PREVIEW_EMPTY_PROMPT_MESSAGE);
+      return;
+    }
+
+    await runPreview({
+      client: accountOption.client,
+      accessToken: session.accessToken,
+      workspaceId: session.workspaceId,
+      sessionId,
+      laneId,
+      ...(snapshot?.session?.goal === undefined ? {} : { sessionGoal: snapshot.session.goal }),
+      root,
+      userPrompt: prompt,
+    });
+  });
+
+  host.registerCommand(COMMAND_IDS.toggleContextExclusion, async (argument) => {
+    if (disposed) {
+      return;
+    }
+    // The row's id is the argument; the palette passes none, and a toggle with
+    // no row to name would take out something nobody pointed at.
+    const id = typeof argument === "string" ? argument : undefined;
+    if (id === undefined) {
+      return;
+    }
+    await exclusions.toggle(id);
+    const run = lastRun;
+    if (run === undefined) {
+      // A toggle before any run painted: the store holds it, and the next run
+      // will apply it. There is no surface to re-derive yet.
+      return;
+    }
+    await runPreview(run);
   });
 
   const removeTrustListener = host.onWorkspaceTrustGranted(() => {

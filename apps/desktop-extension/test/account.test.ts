@@ -140,6 +140,11 @@ const createFakeHost = (
     showInformation: () => {},
     showWarning: () => {},
     secrets: store,
+    storagePath: (name) => `/storage/${name}`,
+    exclusions: {
+      read: async () => [],
+      write: async () => {},
+    },
     input: async (inputOptions) => {
       prompts.push(inputOptions);
       return answers.shift();
@@ -365,6 +370,48 @@ test("a refresh that fails is a sign-out, not a retry loop", async () => {
   assert.equal(secrets.has(CREDENTIAL_KEY), false);
   // One refresh, and no second attempt.
   assert.deepEqual(calls, ["refresh"]);
+});
+
+test("currentSession hands back the stored session, refreshed when it is close to expiry", async () => {
+  const refreshed = session({
+    accessToken: "second-access-token",
+    accessExpiresAt: "2026-10-24T17:00:00.000Z",
+  });
+  const { account, secrets, calls } = accountOf(
+    { stored: session({ accessExpiresAt: "2026-10-24T15:00:30.000Z" }) },
+    { refresh: ok(refreshed) },
+  );
+
+  const current = await account.currentSession();
+
+  assert.equal(current?.accessToken, "second-access-token");
+  // No `me` call: this answers "is there a usable session", not "what does the
+  // server say about it" — that verification is restore()'s job, and a caller
+  // that only needs the token should not pay for a second opinion.
+  assert.deepEqual(calls, ["refresh"]);
+  const stored = JSON.parse(secrets.get(CREDENTIAL_KEY) ?? "{}") as ApiSession;
+  assert.equal(stored.accessToken, "second-access-token");
+});
+
+test("currentSession clears a dead credential and answers undefined", async () => {
+  const { account, secrets } = accountOf(
+    { stored: session({ accessExpiresAt: "2026-10-24T15:00:30.000Z" }) },
+    { refresh: refused("unauthorized") },
+  );
+
+  const current = await account.currentSession();
+
+  // The caller paints signed-out from this, which is the account's discipline:
+  // a credential whose refresh was refused is gone, not retryable.
+  assert.equal(current, undefined);
+  assert.equal(secrets.has(CREDENTIAL_KEY), false);
+});
+
+test("currentSession with nothing stored answers undefined and asks no one", async () => {
+  const { account, calls } = accountOf({});
+
+  assert.equal(await account.currentSession(), undefined);
+  assert.deepEqual(calls, []);
 });
 
 test("a session the server no longer accepts is discarded at activation", async () => {

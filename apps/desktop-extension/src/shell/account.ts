@@ -76,6 +76,17 @@ export type Account = {
    * is bad" and a different one again from "sign in".
    */
   readonly load: () => Promise<AccountLoad>;
+  /**
+   * The stored session, refreshed when it is close to expiring.
+   *
+   * For a caller that needs the token itself — the agent-start flow posts with
+   * it — rather than a surface. The refresh discipline is the account's: a
+   * credential that has expired, or whose refresh was refused, is cleared here
+   * and the answer is `undefined`, which the caller paints as signed-out. There
+   * is deliberately no `me` verification: this answers "is there a usable
+   * session", not "what does the server say about it".
+   */
+  readonly currentSession: () => Promise<ApiSession | undefined>;
 };
 
 /**
@@ -311,6 +322,16 @@ export const createAccount = (options: AccountOptions): Account => {
       // connection is not live; the notice names which half failed, in the
       // client's fixed sentence.
       return { status: "unreachable", notice: read.failure.message };
+    },
+
+    currentSession: async () => {
+      const stored = await store.read();
+      if (stored === undefined) {
+        return undefined;
+      }
+      // `fresh` clears the store when the credential is dead, so `undefined`
+      // here is already the signed-out state the caller should paint.
+      return fresh(stored);
     },
   };
 };

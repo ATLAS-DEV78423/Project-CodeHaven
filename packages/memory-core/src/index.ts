@@ -56,3 +56,8 @@ export {
   type ProjectionRejectionCode,
   type ProjectionResult,
 } from "./replay.ts";
+export {
+  collectLocalWorkspaceState,
+  type WorkspaceStateFailureReason,
+  type WorkspaceStateOutcome,
+} from "./workspace-state.ts";

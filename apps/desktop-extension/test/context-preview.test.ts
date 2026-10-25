@@ -61,8 +61,7 @@ const item = (overrides: Partial<MemoryItem> = {}): MemoryItem => ({
 });
 
 // The freshness shape is inferred from the options it is passed into, so this
-// test does not need `@codehaven/memory-core` — a dependency the extension does
-// not otherwise carry.
+// test does not need to import `@codehaven/memory-core` for it.
 const fresh = (memoryId: MemoryId) =>
   ({
     memoryId,
@@ -197,6 +196,7 @@ test("an empty preview explains itself rather than painting nothing", () => {
   assert.equal(presentation.empty, true);
   assert.match(presentation.notice ?? "", /Nothing to preview yet/);
   assert.deepEqual(presentation.sections, []);
+  assert.deepEqual(presentation.removedIds, []);
   assert.match(presentation.subtitle, /0 memory · 0 index hits/);
 });
 
@@ -210,6 +210,37 @@ test("the two byte totals are reported apart, because they are two budgets", () 
   // Both totals are on the subtitle: a screen that summed them would hide
   // which half is full.
   assert.match(presentation.subtitle, new RegExp(`${presentation.memoryBytes} B \\+ ${presentation.indexBytes} B`));
+});
+
+test("the two sections a person may trim carry the toggle command, and the server's exclusions do not", () => {
+  const presentation = deriveContextPreview(
+    previewOf({
+      items: [item({ status: "proposed" }), item({ id: OTHER_MEMORY_ID })],
+      freshness: [fresh(MEMORY_ID), fresh(OTHER_MEMORY_ID)],
+      hits: [hit()],
+    }),
+  );
+
+  const memory = presentation.sections.find((section) => section.id === "memory");
+  const index = presentation.sections.find((section) => section.id === "index");
+  const excluded = presentation.sections.find((section) => section.id === "excluded");
+  assert.equal(memory?.rows[0]?.commandId, "codehaven.toggleContextExclusion");
+  assert.equal(index?.rows[0]?.commandId, "codehaven.toggleContextExclusion");
+  // The excluded section is the server's decision, not an offer: there is
+  // nothing there for the person to toggle.
+  assert.equal(excluded?.rows[0]?.commandId, undefined);
+});
+
+test("the presentation echoes the removed ids in the store's vocabulary", () => {
+  const preview = previewOf({ hits: [hit()] });
+  const marked = applyPreviewRemovals(preview, [MEMORY_ID], ["src/a.ts#1-2"]);
+
+  const presentation = deriveContextPreview(marked);
+
+  // What is marked is what the store holds and the next run will leave out; a
+  // surface that painted a mark the store did not have would be showing a
+  // removal that never happens.
+  assert.deepEqual(presentation.removedIds, [`memory:${MEMORY_ID}`, "hit:src/a.ts#1-2"]);
 });
 
 test("no string in the presentation carries two excerpts", () => {

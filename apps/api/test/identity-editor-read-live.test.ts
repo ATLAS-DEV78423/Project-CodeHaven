@@ -295,6 +295,11 @@ const createFakeHost = () => {
         secrets.delete(key);
       },
     },
+    storagePath: (name) => `/tmp/codehaven-live/${name}`,
+    exclusions: {
+      read: async () => [],
+      write: async () => {},
+    },
     input: async () => undefined,
     pick: async () => undefined,
   };
@@ -338,6 +343,34 @@ const settle = async (): Promise<void> => {
   for (let round = 0; round < 40; round += 1) {
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 5);
+    });
+  }
+};
+
+/**
+ * Wait until the surface says what the test is about to assert.
+ *
+ * WHY THIS EXISTS RATHER THAN ANOTHER `settle`
+ *
+ * The load behind the open command is seven sequential reads against a real
+ * database, and how long it takes varies with the machine — a fixed window
+ * passes or fails by jitter. This file flaked about half the time on a loaded
+ * Windows box, at `HEAD` as much as anywhere, and a flaky live test makes every
+ * number it appears in untrustworthy. Waiting for the condition the assertion
+ * checks takes the clock out of it; the deadline is a backstop, not the
+ * mechanism, and a condition that never arrives still fails the assertion that
+ * follows.
+ */
+const settleUntil = async (
+  fake: ReturnType<typeof createFakeHost>,
+  said: (surface: MissionControlPresentation) => boolean,
+): Promise<void> => {
+  for (let round = 0; round < 300; round += 1) {
+    if (said(fake.lastSurface())) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 10);
     });
   }
 };
@@ -450,7 +483,7 @@ test("the editor reads the session another client created, over the real routes"
   assert.equal(fake.lastSurface().nextAction.id, "no-session");
 
   await fake.run(COMMAND_IDS.openMissionControl);
-  await settle();
+  await settleUntil(fake, (surface) => surface.subtitle.includes(sessionId.slice(0, 8)));
 
   // The session the other client created is the one this editor's surface
   // names, and the next action is the one the plan derives from real rows.
@@ -518,7 +551,7 @@ test("a session that removed this editor paints revoked, over the real routes", 
   await settle();
 
   await fake.run(COMMAND_IDS.openMissionControl);
-  await settle();
+  await settleUntil(fake, (surface) => surface.nextAction.id === "access-revoked");
 
   const surface = fake.lastSurface();
   assert.equal(surface.nextAction.id, "access-revoked");
@@ -577,7 +610,7 @@ test("a credential the server no longer honours signs the editor out", async (t)
   );
 
   await fake.run(COMMAND_IDS.openMissionControl);
-  await settle();
+  await settleUntil(fake, (surface) => surface.nextAction.id === "sign-in");
 
   assert.equal(fake.lastSurface().nextAction.id, "sign-in");
   // The dead credential is not kept: the next activation must not read it again.

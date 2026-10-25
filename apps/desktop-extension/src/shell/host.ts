@@ -1,10 +1,12 @@
 import type { ContextPreviewPresentation } from "../session/context-preview.ts";
 import type { SecretStore } from "../session/credential.ts";
 import type { MissionControlPresentation } from "../session/mission-control.ts";
+import type { ExclusionStore } from "./exclusions.ts";
 import type { ShellViewItem, StatusBarPresentation } from "./model.ts";
 
 export type {
   ContextPreviewPresentation,
+  ExclusionStore,
   MissionControlPresentation,
   ShellViewItem,
   StatusBarPresentation,
@@ -47,8 +49,15 @@ export interface ShellHost {
    * let go of the listener when it goes away.
    */
   onWorkspaceTrustGranted(listener: () => void): () => void;
-  /** Registers a command the editor can run. */
-  registerCommand(id: string, handler: () => void | Promise<void>): void;
+  /**
+   * Registers a command the editor can run.
+   *
+   * The handler may take one argument: a tree row that names a command carries
+   * the row's id as the argument, which is how one command serves every row of
+   * a surface. A command invoked from the palette passes none, and a handler
+   * that needs one must refuse rather than guess.
+   */
+  registerCommand(id: string, handler: (argument?: unknown) => void | Promise<void>): void;
   /** Paints the status bar. */
   setStatusBar(presentation: StatusBarPresentation): void;
   /** Paints the rows of the collaboration view. */
@@ -89,6 +98,23 @@ export interface ShellHost {
    * needs a file.
    */
   readonly secrets: SecretStore;
+  /**
+   * Where the shell keeps files that outlive a session: the index cache and
+   * anything else that is a function of this machine rather than of a run.
+   *
+   * The host owns the location — the editor's global storage — and creates the
+   * directory, so no caller has to know where that is or whether it exists.
+   * Nothing here is data: losing it costs a rebuild, never a fact.
+   */
+  storagePath(name: string): string;
+  /**
+   * The person's context exclusions, persisted per workspace.
+   *
+   * Per workspace, not per machine: a hit taken out of one repository's
+   * preview was not taken out of another's, and a machine-wide store would
+   * say it was.
+   */
+  readonly exclusions: ExclusionStore;
   /** Asks the user for one line of text. `undefined` when they cancel. */
   input(options: ShellInputOptions): Promise<string | undefined>;
   /** Asks the user to choose one item. `undefined` when they dismiss the picker. */

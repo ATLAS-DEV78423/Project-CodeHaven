@@ -12,4 +12,5 @@ export const COMMAND_IDS = {
   signOut: "codehaven.signOut",
   openMissionControl: "codehaven.openMissionControl",
   openContextPreview: "codehaven.openContextPreview",
+  toggleContextExclusion: "codehaven.toggleContextExclusion",
 } as const;

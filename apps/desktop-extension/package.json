@@ -84,6 +84,11 @@
         "command": "codehaven.openContextPreview",
         "title": "Open Context Preview",
         "icon": "$(eye)"
+      },
+      {
+        "command": "codehaven.toggleContextExclusion",
+        "title": "Take Out of Context Preview",
+        "icon": "$(circle-slash)"
       }
     ],
     "configuration": {

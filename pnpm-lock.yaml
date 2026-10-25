@@ -240,9 +240,6 @@ importers:
       '@codehaven/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
-      '@codehaven/memory-core':
-        specifier: workspace:*
-        version: link:../../packages/memory-core
 
   packages/collaboration-domain:
     dependencies:

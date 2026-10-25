@@ -288,16 +288,22 @@ test("a refused credential is a kind, not a package", async () => {
 
 ---
 
-### Task 4: the shell wiring and the exclusions (needs 3)
+### Task 4: the shell wiring and the exclusions (needs 3) — **DONE 2026-10-25**
 
 **Files:**
-- Modify: `apps/desktop-extension/src/shell/host.ts` (+ `storagePath(name: string): string`)
-- Modify: `apps/desktop-extension/src/shell/vscode-host.ts` (`context.globalStorageUri`)
+- Modify: `apps/desktop-extension/src/shell/host.ts` (+ `storagePath(name: string): string`, + `exclusions: ExclusionStore`, `registerCommand` handlers take one argument)
+- Modify: `apps/desktop-extension/src/shell/vscode-host.ts` (`context.globalStorageUri`, `context.workspaceState`, row commands carry `arguments: [row.id]`)
 - Modify: `apps/desktop-extension/src/shell/activate.ts` (prompt → flow → paint; three failure paints)
 - Modify: `apps/desktop-extension/src/session/context-preview.ts` (rows gain `commandId` for `hit:` and
   `memory:` ids; a `removedIds` echo for the store)
 - Modify: `apps/desktop-extension/test/activate.test.ts`, `test/context-preview.test.ts`
 - Create: `apps/desktop-extension/src/shell/exclusions.ts` (workspace-state store behind the host seam)
+- Create: `apps/desktop-extension/test/exclusions.test.ts`
+- Create: `packages/memory-core/src/workspace-state.ts` (the canonical producer, moved from the
+  bridge — **ADR-0007**, the architectural call this task forced)
+- Modify: `apps/desktop-extension/src/shell/account.ts` (+ `currentSession`, so the flow's token goes
+  through the account's refresh discipline)
+- Modify: `apps/desktop-extension/package.json` (+ the contributed toggle command)
 
 **Interfaces:**
 - Produces: `Exclusions = { read(): readonly string[]; toggle(id: string): readonly string[] }` persisted
@@ -305,10 +311,12 @@ test("a refused credential is a kind, not a package", async () => {
 - The command `codehaven.openContextPreview` becomes: prompt → `runAgentStart` → paint; failures paint
   `no-memory` / `unavailable` / `refused` as their own notices.
 
-- [ ] **Step 1: failing tests** — a prompt is asked; a hit row carries a toggle command; a removed hit
+- [x] **Step 1: failing tests** — a prompt is asked; a hit row carries a toggle command; a removed hit
   disappears from the manifest and stays in the preview marked; two workspaces do not share exclusions.
-- [ ] **Step 2: run, fail.** — [ ] **Step 3: implement.** — [ ] **Step 4: run, pass.**
-- [ ] **Step 5: Commit** — `feat(extension): fill and trim the context preview`.
+- [x] **Step 2: run, fail.**
+- [x] **Step 3: implement.**
+- [x] **Step 4: run, pass.**
+- [x] **Step 5: Commit** — `feat(extension): fill and trim the context preview`.
 
 ---
 

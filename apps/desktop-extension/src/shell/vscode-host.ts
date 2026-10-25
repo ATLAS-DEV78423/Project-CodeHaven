@@ -1,3 +1,5 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import * as vscode from "vscode";
 import type {
   ContextPreviewPresentation,
@@ -11,6 +13,7 @@ import type {
   MissionControlSeverity,
 } from "../session/mission-control.ts";
 import { COMMAND_IDS } from "./commands.ts";
+import { parseExcludedIds } from "./exclusions.ts";
 import type { ShellHost, ShellViewItem } from "./host.ts";
 import { WARNING_COLOR } from "./model.ts";
 
@@ -22,6 +25,9 @@ const MISSION_CONTROL_VIEW_ID = "codehaven.missionControl";
 
 /** The view the context preview paints. */
 const CONTEXT_PREVIEW_VIEW_ID = "codehaven.contextPreview";
+
+/** Where the workspace keeps the person's exclusions. Per workspace, never per machine. */
+const EXCLUSIONS_KEY = "codehaven.contextExclusions";
 
 /** Where the status bar entry sits among the others. */
 const STATUS_BAR_PRIORITY = 100;
@@ -285,6 +291,11 @@ const contextPreviewItem = (node: ContextPreviewNode): vscode.TreeItem => {
         color === undefined ? undefined : new vscode.ThemeColor(color),
       );
       item.collapsibleState = vscode.TreeItemCollapsibleState.None;
+      // The row's id is the command's argument: one registered command serves
+      // every toggleable row, and the id says which one was clicked.
+      if (row.commandId !== undefined) {
+        item.command = { title: row.label, command: row.commandId, arguments: [row.id] };
+      }
       return item;
     }
   }
@@ -428,6 +439,21 @@ export const createVsCodeHost = (context: vscode.ExtensionContext): VsCodeHost =
       },
       delete: async (key) => {
         await context.secrets.delete(key);
+      },
+    },
+    // The editor hands the extension a storage URI whose directory it does not
+    // create, so the host creates it here and no caller learns the path.
+    storagePath: (name) => {
+      const uri = vscode.Uri.joinPath(context.globalStorageUri, name);
+      mkdirSync(path.dirname(uri.fsPath), { recursive: true });
+      return uri.fsPath;
+    },
+    // Workspace state, not global state: the exclusions belong to this
+    // checkout. A blob this build cannot parse reads as no exclusions.
+    exclusions: {
+      read: async () => parseExcludedIds(context.workspaceState.get(EXCLUSIONS_KEY)),
+      write: async (ids) => {
+        await context.workspaceState.update(EXCLUSIONS_KEY, [...ids]);
       },
     },
     input: (options) =>

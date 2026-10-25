@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { type AgentStartMemoryPackage, MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
+import type { IndexHit } from "@codehaven/contracts";
+import type { WorkspaceStateOutcome } from "@codehaven/memory-core";
 import type { ApiClient, ApiFailure, ApiResult, ApiSession } from "../src/session/api-client.ts";
 import type { ContextPreviewPresentation } from "../src/session/context-preview.ts";
 import { CREDENTIAL_KEY, type SecretStore } from "../src/session/credential.ts";
@@ -50,11 +53,16 @@ const createFakeHost = (
   } = {},
 ) => {
   const calls: RecordedCall[] = [];
-  const handlers = new Map<string, () => void | Promise<void>>();
+  const handlers = new Map<string, (argument?: unknown) => void | Promise<void>>();
   const trustListeners: Array<() => void> = [];
   const secrets = new Map<string, string>();
   const answers = [...(options.answers ?? [])];
   let trusted = options.trusted ?? true;
+  // The exclusion store and the storage paths, so a test can read what the
+  // shell persisted and where it looked, without an editor.
+  const excludedIds: string[] = [];
+  const exclusionsWritten: string[][] = [];
+  const storagePaths: string[] = [];
 
   const host: ShellHost = {
     workspaceFolders: () => options.folders ?? ["/home/ada/project"],
@@ -113,6 +121,18 @@ const createFakeHost = (
       calls.push({ name: "pick", items });
       return options.choice;
     },
+    storagePath: (name) => {
+      storagePaths.push(name);
+      return `/storage/${name}`;
+    },
+    exclusions: {
+      read: async () => [...excludedIds],
+      write: async (ids) => {
+        excludedIds.length = 0;
+        excludedIds.push(...ids);
+        exclusionsWritten.push([...ids]);
+      },
+    },
   };
 
   /** The calls of one kind, in the order they happened. */
@@ -124,6 +144,9 @@ const createFakeHost = (
     calls,
     callsOf,
     secrets,
+    excludedIds,
+    exclusionsWritten,
+    storagePaths,
     trustListenerCount: () => trustListeners.length,
     grantTrust: () => {
       trusted = true;
@@ -131,10 +154,10 @@ const createFakeHost = (
         listener();
       }
     },
-    run: async (id: string): Promise<void> => {
+    run: async (id: string, argument?: unknown): Promise<void> => {
       const handler = handlers.get(id);
       assert.ok(handler !== undefined, `no command is registered for "${id}"`);
-      await handler();
+      await handler(argument);
     },
     /** The view items of the last paint. */
     lastViewItems: (): readonly ShellViewItem[] => {
@@ -215,6 +238,8 @@ const createFakeApi = (
     gets?: Record<string, unknown>;
     /** The failure `get` answers with, whatever the path. */
     getFailure?: ApiFailure;
+    /** What the agent-start route answers. Default: a refusal this suite ignores. */
+    agentStart?: ApiResult<AgentStartMemoryPackage>;
   } = {},
 ) => {
   const calls: string[] = [];
@@ -254,11 +279,13 @@ const createFakeApi = (
         ? { ok: false, failure: { kind: "not_found", message: "the server does not have that" } }
         : { ok: true, value: body };
     },
-    // The context-preview flow is not wired into the shell yet; the stub keeps
-    // the fake satisfying the client until it is.
+    // The context-preview flow is wired into the shell now; the stub is the
+    // route a test that does not script an answer never reaches.
     agentStart: async () => {
       calls.push("agentStart");
-      return { ok: false, failure: { kind: "invalid", message: "unused" } };
+      return (
+        script.agentStart ?? { ok: false, failure: { kind: "invalid", message: "unused" } }
+      );
     },
   };
   return { client, calls };
@@ -273,6 +300,12 @@ const setup = (
     choice?: string;
     stored?: ApiSession;
     api?: ReturnType<typeof createFakeApi>;
+    /** What the checkout observer answers. Default: an observable clean state. */
+    observed?: WorkspaceStateOutcome;
+    /** The hits the index answers with. Default: none. */
+    hits?: readonly IndexHit[];
+    /** The index opening fails, as a machine fact rather than a data one. */
+    indexFailure?: boolean;
   } = {},
 ) => {
   const fake = createFakeHost(options);
@@ -281,6 +314,11 @@ const setup = (
   }
   const transport = createFakeClient();
   const connectCalls: string[] = [];
+  // The machine-facing collaborators, injected: the orchestration is tested
+  // without a repository or a scan, and the real ones are tested against real
+  // checkouts in their own suites.
+  const indexOpens: { root: string; indexPath: string }[] = [];
+  let indexCloses = 0;
   const controller = activateShell(fake.host, {
     sessionFilePath: SESSION_FILE_PATH,
     // A frozen clock: the surface carries an instant, and a test that reads the
@@ -291,8 +329,38 @@ const setup = (
       connectCalls.push(sessionFilePath);
       return transport.client;
     },
+    observeWorkspace: async () =>
+      options.observed ?? {
+        ok: true,
+        state: {
+          headCommit: "0123456789abcdef0123456789abcdef01234567",
+          fileHashes: new Map(),
+          changedPaths: [],
+        },
+      },
+    openIndex: async ({ root, indexPath }) => {
+      indexOpens.push({ root, indexPath });
+      if (options.indexFailure === true) {
+        throw new Error("the index could not be opened");
+      }
+      return {
+        index: {
+          hitsFor: () => ({ hits: options.hits ?? [], dropped: 0 }),
+          close: () => {
+            indexCloses += 1;
+          },
+        },
+      };
+    },
   });
-  return { ...fake, transport, connectCalls, controller };
+  return {
+    ...fake,
+    transport,
+    connectCalls,
+    controller,
+    indexOpens,
+    indexCloseCount: () => indexCloses,
+  };
 };
 
 /** The view item of the bridge row. */
@@ -302,7 +370,7 @@ const bridgeItem = (items: readonly ShellViewItem[]) => {
   return found;
 };
 
-test("activation registers exactly the six command ids", () => {
+test("activation registers exactly the seven command ids", () => {
   const { callsOf, controller } = setup();
 
   const registered = callsOf("registerCommand");
@@ -314,7 +382,7 @@ test("activation registers exactly the six command ids", () => {
   controller.dispose();
 });
 
-test("activation registers no command outside the six ids", () => {
+test("activation registers no command outside the seven ids", () => {
   const { callsOf, controller } = setup();
 
   const known = new Set<string>(Object.values(COMMAND_IDS));
@@ -431,16 +499,17 @@ test("the context preview is painted at activation, and explains its empty state
   controller.dispose();
 });
 
-test("opening the context preview repaints it and reveals the view", async () => {
+test("opening the context preview without a server says so, and paints nothing new", async () => {
   const { run, callsOf, lastContextPreview, controller } = setup();
 
   await run(COMMAND_IDS.openContextPreview);
 
-  assert.equal(callsOf("setContextPreview").length, 2);
+  // The view is revealed — a person asked for it — and the surface says why
+  // nothing can be offered, rather than prompting for a serverless preview.
   assert.equal(callsOf("revealContextPreview").length, 1);
+  assert.equal(callsOf("setContextPreview").length, 1);
+  assert.match(callsOf("showInformation").at(-1)?.message ?? "", /not connected to a server/);
   assert.equal(lastContextPreview().empty, true);
-  // Revealing a view must not pop a message saying the surface does not exist.
-  assert.equal(callsOf("showInformation").length, 0);
 
   controller.dispose();
 });
@@ -915,5 +984,231 @@ test("a signed-in editor with no workspace is not read: there is nothing to read
     [],
   );
   assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "no-workspace");
+  controller.dispose();
+});
+
+/**
+ * The context preview command: prompt, observe, search, merge, paint.
+ *
+ * The flow itself is `agent-start.test.ts`; the machine-facing collaborators —
+ * the checkout observer and the index — are the real ones' seams, injected so
+ * the orchestration is tested without a repository or a scan. What is asserted
+ * here is the wiring's own behaviour: which refusals come before the prompt,
+ * what a failure paints, and what a toggle re-runs.
+ */
+
+const PREVIEW_LANE = "66666666-6666-4666-8666-666666666666";
+const MEMORY_LIST_PATH = `/v1/workspaces/${WORKSPACE}/memory?sessionId=${CONTROL_PLANE_SESSION}`;
+
+/** The control plane with one lane, so the preview has a seat to offer to. */
+const controlPlaneBodiesWithLane = (): Record<string, unknown> => ({
+  ...controlPlaneBodies(),
+  [`${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}/lanes`]: {
+    lanes: [
+      {
+        laneId: PREVIEW_LANE,
+        sessionId: CONTROL_PLANE_SESSION,
+        actorId: DEVICE_SESSION.userId,
+        providerId: "codehaven.local",
+        capabilities: ["read"],
+        agentStatus: "idle",
+        coordinationState: "active",
+        joinedAt: "2026-10-24T12:30:00.000Z",
+      },
+    ],
+  },
+});
+
+/** An empty package, as the server's route would answer one. */
+const EMPTY_PACKAGE: AgentStartMemoryPackage = {
+  promptVersion: MEMORY_PROMPT_VERSION,
+  renderedInstructions: "memory only",
+  approvedMemory: [],
+  contextManifest: { entries: [], approxBytes: 0 },
+  promptHash: "a".repeat(64),
+  excluded: [],
+};
+
+const HIT: IndexHit = {
+  id: "src/a.ts#1-2",
+  path: "src/a.ts",
+  startLine: 1,
+  endLine: 2,
+  contentHash: "b".repeat(64),
+  reason: "fts",
+  excerpt: "const PREVIEW_SENTINEL = 1;",
+};
+
+/** A signed-in shell whose control plane has a session, a lane and a route. */
+const previewSetup = (
+  script: Parameters<typeof createFakeApi>[0] = {},
+  options: NonNullable<Parameters<typeof setup>[0]> = {},
+) => {
+  const api = createFakeApi({
+    gets: { ...controlPlaneBodiesWithLane(), [MEMORY_LIST_PATH]: { memories: [] } },
+    agentStart: { ok: true, value: EMPTY_PACKAGE },
+    ...script,
+  });
+  return {
+    api,
+    ...setup({
+      stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+      api,
+      answers: ["where is the reindex loop"],
+      ...options,
+    }),
+  };
+};
+
+test("opening the preview asks for the prompt, then paints what the flow produced", async () => {
+  const {
+    run,
+    callsOf,
+    api,
+    lastContextPreview,
+    indexOpens,
+    indexCloseCount,
+    controller,
+  } = previewSetup({}, { hits: [HIT] });
+  await flush();
+
+  await run(COMMAND_IDS.openContextPreview);
+
+  // The prompt is asked first, and the reads that followed are the memory list
+  // and the agent-start route — in that order, because freshness is resolved
+  // before the package is asked for.
+  assert.equal(callsOf("input").length, 1);
+  assert.match(callsOf("input")[0]?.options.prompt ?? "", /about to ask the agent/);
+  assert.equal(api.calls.includes(`get:${MEMORY_LIST_PATH}`), true);
+  assert.equal(api.calls.includes("agentStart"), true);
+  // The index is opened under the host's storage path, and closed after the
+  // run: the cache is a function of the checkout, and a handle left open is a
+  // handle nobody closes.
+  assert.deepEqual(indexOpens, [{ root: "/home/ada/project", indexPath: "/storage/index.sqlite" }]);
+  assert.equal(indexCloseCount(), 1);
+  // The hit reached the preview as an excerpt — here and nowhere else.
+  const index = lastContextPreview().sections.find((section) => section.id === "index");
+  assert.match(index?.rows[0]?.tooltip ?? "", /const PREVIEW_SENTINEL = 1;/);
+  assert.equal(callsOf("showWarning").length, 0);
+  controller.dispose();
+});
+
+test("cancelling the prompt runs nothing, and an empty prompt says so", async () => {
+  const cancelled = previewSetup({}, { answers: [undefined] });
+  await flush();
+  await cancelled.run(COMMAND_IDS.openContextPreview);
+
+  // A cancelled prompt is not an error and not a failure to report.
+  assert.equal(cancelled.api.calls.includes("agentStart"), false);
+  assert.equal(cancelled.callsOf("showInformation").length, 0);
+  assert.equal(cancelled.callsOf("showWarning").length, 0);
+  cancelled.controller.dispose();
+
+  const empty = previewSetup({}, { answers: [""] });
+  await flush();
+  await empty.run(COMMAND_IDS.openContextPreview);
+
+  assert.equal(empty.api.calls.includes("agentStart"), false);
+  assert.match(empty.callsOf("showInformation").at(-1)?.message ?? "", /Type what you are about to ask/);
+  empty.controller.dispose();
+});
+
+test("an unobservable checkout says which fact is missing, and paints the empty preview", async () => {
+  const { run, callsOf, api, lastContextPreview, controller } = previewSetup(
+    {},
+    { observed: { ok: false, reason: "not_a_repository" } },
+  );
+  await flush();
+
+  await run(COMMAND_IDS.openContextPreview);
+
+  // "Unobservable" and "clean" are different facts, and the sentence says
+  // which one this is; the flow never ran, because there is no freshness to
+  // resolve against a checkout that could not be observed.
+  assert.match(callsOf("showWarning").at(-1)?.message ?? "", /not a Git repository/);
+  assert.equal(api.calls.includes("agentStart"), false);
+  assert.equal(lastContextPreview().empty, true);
+  controller.dispose();
+});
+
+test("a flow failure is the client's sentence and an empty preview, never a half-read package", async () => {
+  const { run, callsOf, lastContextPreview, controller } = previewSetup({
+    agentStart: { ok: false, failure: { kind: "unauthorized", message: "the unauthorized sentence" } },
+  });
+  await flush();
+
+  await run(COMMAND_IDS.openContextPreview);
+
+  assert.match(callsOf("showWarning").at(-1)?.message ?? "", /the unauthorized sentence/);
+  assert.equal(lastContextPreview().empty, true);
+  controller.dispose();
+});
+
+test("a session with no lane has no agent to offer context to", async () => {
+  const api = createFakeApi({
+    gets: { ...controlPlaneBodies(), [MEMORY_LIST_PATH]: { memories: [] } },
+  });
+  const { run, callsOf, controller } = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+    answers: ["where is the reindex loop"],
+  });
+  await flush();
+
+  await run(COMMAND_IDS.openContextPreview);
+
+  assert.match(callsOf("showInformation").at(-1)?.message ?? "", /no lane yet/);
+  assert.equal(api.calls.includes("agentStart"), false);
+  controller.dispose();
+});
+
+test("taking a row out re-runs the flow, and the row stays marked in the preview", async () => {
+  const { run, api, lastContextPreview, exclusionsWritten, controller } = previewSetup(
+    {},
+    { hits: [HIT] },
+  );
+  await flush();
+
+  await run(COMMAND_IDS.openContextPreview);
+  assert.equal(api.calls.filter((call) => call === "agentStart").length, 1);
+
+  await run(COMMAND_IDS.toggleContextExclusion, `hit:${HIT.id}`);
+
+  // The store holds it, the flow ran again with it applied, and the row is
+  // still on screen — marked, because a removal is a mark and not a deletion.
+  assert.deepEqual(exclusionsWritten, [[`hit:${HIT.id}`]]);
+  assert.equal(api.calls.filter((call) => call === "agentStart").length, 2);
+  const index = lastContextPreview().sections.find((section) => section.id === "index");
+  assert.equal(index?.rows[0]?.removed, true);
+  assert.equal(lastContextPreview().removedIds.includes(`hit:${HIT.id}`), true);
+  controller.dispose();
+});
+
+test("a toggle with no row to name changes nothing", async () => {
+  // Invoked from the palette, where no row was clicked: taking something out
+  // with nothing pointed at would be a guess with a persistence.
+  const { run, exclusionsWritten, api, controller } = previewSetup({}, { hits: [HIT] });
+  await flush();
+
+  await run(COMMAND_IDS.openContextPreview);
+  await run(COMMAND_IDS.toggleContextExclusion);
+
+  assert.deepEqual(exclusionsWritten, []);
+  assert.equal(api.calls.filter((call) => call === "agentStart").length, 1);
+  controller.dispose();
+});
+
+test("an index that cannot be opened is a machine fact, not a data failure", async () => {
+  const { run, callsOf, lastContextPreview, indexCloseCount, controller } = previewSetup(
+    {},
+    { hits: [HIT], indexFailure: true },
+  );
+  await flush();
+
+  await run(COMMAND_IDS.openContextPreview);
+
+  assert.match(callsOf("showWarning").at(-1)?.message ?? "", /local index could not be opened/);
+  assert.equal(lastContextPreview().empty, true);
+  assert.equal(indexCloseCount(), 0);
   controller.dispose();
 });
