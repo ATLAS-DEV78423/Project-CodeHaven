@@ -38,7 +38,7 @@ never run. Everything below distinguishes **proven** (a command ran) from **writ
 | **CP1.5** — editor seam, CI artifact, smoke tests | **written, never executed** | Four editor states are hosted tests; untrusted is a recorded limitation. No display on this machine, so CI is their first run. |
 | **CP2** — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command (`docs/evidence/2026-10-24-cp2-exit-gate.md`). **The port surface runs against a real PostgreSQL 16** (13 live tests) as a non-superuser role. Realtime clause split by ADR-0003. Carried forward: the CI job has never executed, and the direct RLS script needs `psql`, which this machine lacks. |
 | **CP3** — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 criteria met 2026-10-24** | Nine tables with policies (0010–0012); session/lane, plan, activity, comment and presence services authorizing every operation against the caller's live membership; twenty-two routes; **D1–D6 done 2026-10-24** — Postgres adapters write every table, and two servers over one database serve HTTP and SSE from it. **CP3.4a** (comments, anchored with a derived state), **CP3.4b** (presence as an expiring lease, never in the durable log) and **CP3.5** (Mission Control: a presentation model with one next action, a wire adapter that cannot carry a transcript, and a tree view behind the host seam) landed the same day. Met: create/join/participants/lanes/comments, plan conflict detection, replay after a disconnect, role enforcement, revocation closing a live socket, presence ephemeral and distinct from durable activity, and a Mission Control surface that explains the next action without exposing private content (`docs/evidence/2026-10-24-cp3-exit-gate.md`). **Caveat, not a gate item: CP3.5's own check — two desktop clients seeing shared state — is reachable from the editor since E4 (§6.32) and runs live against the API (`identity-editor-read-live.test.ts`, 3 pass); what remains of it is the second *desktop* client, which needs a display.** The outbox still has no consumer, by decision. |
-| **CP4** — local index, context assembly | **in progress — F1–F5 done 2026-10-24, P1–P4 done 2026-10-25** | `packages/index-core` scans a checkout safely (bounded walk, closed ignore list, path boundary, sha256) into a disposable SQLite cache, re-indexes incrementally against Git HEAD (§6.27–6.28), and now **retrieves**: FTS5 lexical and symbol search with four explainable reasons, bounded excerpts, and a deliberate decision about what text may be stored (§6.29). Real hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire (§6.30–6.31, `docs/evidence/2026-10-24-wave-f-cp4-index.md`). **The preview increment is code-complete and its gate is closed by `docs/evidence/2026-10-25-cp4-preview.md`**: the editor prompts, observes the checkout, searches the index with the person's prompt, merges the server's package with the local hits, paints the preview, and lets a person take a row out — the excerpt shown on that surface and nowhere else. What remains is not code: the painting needs a display, the live two-client proof needs `DATABASE_URL` in CI, and CP5 is what would actually tell an agent anything. |
+| **CP4** — local index, context assembly | **code-complete 2026-10-25** (F1–F5, P1–P4) | `packages/index-core` scans a checkout safely (bounded walk, closed ignore list, path boundary, sha256) into a disposable SQLite cache, re-indexes incrementally against Git HEAD (§6.27–6.28), and now **retrieves**: FTS5 lexical and symbol search with four explainable reasons, bounded excerpts, and a deliberate decision about what text may be stored (§6.29). Real hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire (§6.30–6.31, `docs/evidence/2026-10-24-wave-f-cp4-index.md`). **The preview increment's gate is closed by `docs/evidence/2026-10-25-cp4-preview.md`**: the editor prompts, observes the checkout, searches the index with the person's prompt, merges the server's package with the local hits, paints the preview, and lets a person take a row out — the excerpt shown on that surface and nowhere else. What remains is not code: the painting needs a display, the live two-client proof needs `DATABASE_URL` in CI, and CP5 is what would actually tell an agent anything. |
 | **CP5** — agent adapters | **in progress — CP5.1–CP5.3 done 2026-10-25** | `packages/agent-core` freezes the six-method adapter and the capability manifest, and the deterministic fake provider covers the roadmap's ten scenarios (progress, approval, file changes, completion, failure, hang, duplicates, crash, cancel, resume) — every denied capability is refused, never simulated (§6.34). Still to come: CP5.4 secure launch through the bridge, CP5.5 OpenCode, CP5.6 Codex/Claude with disclosed matrices, CP5.7 the lane surface, CP5.8 local-only transcripts. |
 | **CP6** — worktrees, snapshots, apply, conflicts | **not started** | — |
 | **CP7** — shared memory, overlap, notifications | **fabric complete (T7), CP7 surface not started** | **Wave E is complete (§6.24–6.26, `docs/evidence/2026-10-24-wave-e-memory-persistence.md`)**: three tables, a log-first store whose cache is a proven replay, five routes behind `createRoleMemoryPolicy`, and a two-server test showing an approved memory reaching another client's agent-start package. Drift (freshness from a real checkout) still waits on CP4's index. |
@@ -50,6 +50,52 @@ Two slices were built **ahead of the roadmap** and sit outside the ladder (ADR-0
 |---|---|---|
 | **Memory Fabric** — `memory-core`, `context-core` | **durable** since wave E1–E3 — a log, a rebuilt projection, and a proven equality between them — with no HTTP surface yet | CP4 (freshness input), E4 (routes), CP5 (delivery) |
 | **Safe Parallel Change** — `collaboration-domain` | slice 1 complete, 272 package tests | CP2 (real authorization), CP6 (real Git transport) |
+
+### 1.1 Where this actually is, in plain terms
+
+**The pieces are mostly built; the loop has never run.** That is the honest headline, and everything
+below is the evidence for it.
+
+What works, proven by commands run on this machine:
+
+- **the backend**: identity, workspaces, invitations, roles, sessions, lanes, plan, activity and SSE,
+  comments, presence, memory and the agent-start route — over PostgreSQL 16 as a non-superuser, with
+  two servers over one database, and every adapter suite running live;
+- **the local machine**: the bridge's authenticated IPC and process launch, the local index
+  (scan, chunk, FTS5 search over a disposable SQLite cache), the memory fabric, the context merge, the
+  checkout observer, and now the adapter contract with its deterministic fake;
+- **the editor**: a status bar, a collaboration view, sign-in and sign-out, Mission Control over the
+  real routes, and a filled, trimmable context preview.
+
+What has never happened, and therefore cannot be claimed:
+
+- **no agent has ever run.** No provider is installed or detected, no process is launched by the
+  product, and no lane has been started, interrupted or resumed outside the fake. The loop the product
+  exists for — a person, an agent, shared state, a review — has never been exercised end to end;
+- **CI has never executed.** Every green number in §7 came from this one Windows machine;
+- **no editor has painted anything.** Every surface assertion is against a fake host; the
+  editor-hosted tests have never had a display;
+- **two desktop clients have never converged.** The client half is reachable
+  (`identity-editor-read-live.test.ts`); the second client needs a display;
+- **no Git worktree, snapshot, apply or conflict recovery exists** (CP6), and no hardening or release
+  evidence (CP8).
+
+A rough read of the remaining work, by the roadmap's own areas. The percentages are scope estimates,
+not measurements — the honest precision here is the "never run" list above:
+
+| Area | Roughly | Why that number |
+|---|---|---|
+| Backend / control plane | ~80% | CP2–CP4 are live-tested against a real database; agent-event ingestion and CP6's Git routes are the gap |
+| Local machine | ~60% | bridge, index, memory and the adapter contract exist; launch hardening, real providers and lane orchestration do not |
+| Editor surface | ~40% | five surfaces exist and are tested through a fake host; none has been seen on a screen, and lane, approval and memory-review UI are missing |
+| Agent adapters (CP5) | ~35% | 3 of 8 segments; no provider behind the contract |
+| Git sync (CP6) | 0% | — |
+| Hardening and release (CP8) | 0% | — |
+| **The MVP, overall** | **~45% by scope — and 0% demonstrated end to end** | the demonstrable product stops at "a preview of what an agent would be given", because no agent has been given anything |
+
+The next thing that moves the second number is not more backend. It is CP5.4–CP5.5 and E8.2: one real
+provider behind the adapter, receiving the package the preview already shows. The forward plan is
+`docs/superpowers/plans/2026-10-25-forward-roadmap.md`.
 
 ---
 
@@ -2027,7 +2073,7 @@ conformance; and `transcriptExport` is a manifest field with nothing behind it u
 | `node --test tests/integration/context/no-source-egress.test.ts` | **2 pass, 0 fail** — a real client, a real server, and every request body recorded and checked |
 | `node --test apps/api/test/memory-routes.test.ts` | **11 pass, 0 fail** — the five memory routes, the role split, the private-scope refusal, and the package's stale and not-approved exclusions |
 | `DATABASE_URL=… node --test apps/api/test/memory-agent-start-live.test.ts` | **1 pass, 0 fail** — two servers over one database: a memory approved on one reaches the other's agent-start package |
-| `biome check --formatter-enabled=false .` | clean, 277 files |
+| `biome check --formatter-enabled=false .` | clean, 284 files |
 
 Per adapter file with a database: `postgres-collaboration` 32 · `postgres-ports-live` 34 ·
 `postgres-two-clients-live` 3 · `postgres` 6 · `postgres-ports` 33 · `postgres-workspace-context` 3 ·
@@ -2198,12 +2244,15 @@ code: the painting needs a display, and the live two-client proof needs `DATABAS
 **CP5 has started — the adapter contract and the fake provider (§6.34).** With the preview built, the
 first production caller of the context package is the adapter that delivers it to a lane (E8.2), and
 it needed an interface to deliver it through. `packages/agent-core` now freezes that interface and
-ships the ten-scenario fake. The next two slices are **CP5.4** (secure local discovery, launch and
-termination: executable, argv, env allowlist, worktree, approval display — the bridge's
-`process.launch` is the base, and it has an approval field and cwd containment already) and **CP5.5**
-(OpenCode through its documented server/ACP interface, with approval, status, file changes,
-cancellation and disconnect recovery tested against the fake's vocabulary). CP5.7's lane surface then
-has both the data (lanes, capabilities) and the events to paint.
+ships the ten-scenario fake.
+
+**The forward plan is `docs/superpowers/plans/2026-10-25-forward-roadmap.md`** — the slices in order,
+each with its done-when and its stop condition, plus the cross-cutting gates (CI, the display, the
+two-client check, the lane-event route). The short version: **CP5.4** (secure launch: env allowlist,
+approval display, termination) and **CI** first, in parallel; then **CP5.5** (OpenCode) ∥ **CP5.7**
+(the lane surface) ∥ **CP6.1–6.2** (worktrees); then **E8.2**, which is the first time the loop —
+person, agent, shared state — actually runs. The first three things to run tomorrow are at the end of
+that document.
 
 The alternative reading — go straight to CP5, the agent adapters — is worse, and for a specific reason:
 an adapter that delivers context would be the first production caller of a package whose preview no
