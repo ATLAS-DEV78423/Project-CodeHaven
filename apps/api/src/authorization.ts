@@ -1,5 +1,9 @@
 import type { AuthorizableResourceKind } from "@codehaven/collaboration-domain";
-import { type AuthorizationActor, authorize, type WorkspaceAction } from "@codehaven/collaboration-domain";
+import {
+  type AuthorizationActor,
+  authorize,
+  type WorkspaceAction,
+} from "@codehaven/collaboration-domain";
 import type { UserId, WorkspaceId } from "@codehaven/contracts";
 import type { MembershipPort } from "./ports.ts";
 

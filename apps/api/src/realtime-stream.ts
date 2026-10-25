@@ -190,9 +190,7 @@ export const createRealtimeStream = (options: RealtimeStreamOptions): RealtimeSt
         // ADR-0003, satisfied rather than deferred: the socket is closed. The
         // frame before it exists so a connected client can tell a revocation
         // from a network drop — one should not be retried, the other should.
-        close(
-          `event: revoked\ndata: ${JSON.stringify({ reason: "membership-removed" })}\n\n`,
-        );
+        close(`event: revoked\ndata: ${JSON.stringify({ reason: "membership-removed" })}\n\n`);
       }
     };
 

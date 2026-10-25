@@ -115,7 +115,12 @@ test("chunks are replaced rather than merged, so a shorter file leaves no orphan
   const store = openIndexStore({ path: ":memory:" });
   try {
     store.upsert([file()]);
-    store.replaceChunks("src/index.ts", HASH, [chunk(1, "const a = 1;"), chunk(2, "const b = 2;")], []);
+    store.replaceChunks(
+      "src/index.ts",
+      HASH,
+      [chunk(1, "const a = 1;"), chunk(2, "const b = 2;")],
+      [],
+    );
     assert.equal(store.chunkCount(), 2);
 
     // The file lost a line: the second chunk describes text that no longer exists,
@@ -152,14 +157,20 @@ test("a symbol is replaced with its file", () => {
   const store = openIndexStore({ path: ":memory:" });
   try {
     store.upsert([file()]);
-    store.replaceChunks("src/index.ts", HASH, [chunk(1, "export const needle = 1;")], [
-      { name: "needle", kind: "variable", line: 1 },
-    ]);
+    store.replaceChunks(
+      "src/index.ts",
+      HASH,
+      [chunk(1, "export const needle = 1;")],
+      [{ name: "needle", kind: "variable", line: 1 }],
+    );
     assert.equal(store.symbolsMatching(["needle"], 10).length, 1);
 
-    store.replaceChunks("src/index.ts", HASH, [chunk(1, "export const other = 1;")], [
-      { name: "other", kind: "variable", line: 1 },
-    ]);
+    store.replaceChunks(
+      "src/index.ts",
+      HASH,
+      [chunk(1, "export const other = 1;")],
+      [{ name: "other", kind: "variable", line: 1 }],
+    );
     assert.deepEqual(store.symbolsMatching(["needle"], 10), []);
     assert.equal(store.symbolsMatching(["other"], 10).length, 1);
   } finally {

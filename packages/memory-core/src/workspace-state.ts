@@ -60,7 +60,11 @@ interface GitResult {
 /** Run one git command with an argument array; the shell is never used. */
 const runGit = (args: readonly string[], cwd: string): Promise<GitResult> =>
   new Promise((resolve) => {
-    const child = spawn("git", [...args], { cwd, shell: false, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn("git", [...args], {
+      cwd,
+      shell: false,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     let stdout = "";
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {

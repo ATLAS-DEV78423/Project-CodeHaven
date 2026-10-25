@@ -6,10 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import type { LocalWorkspaceState } from "../src/freshness.ts";
-import {
-  collectLocalWorkspaceState,
-  type WorkspaceStateOutcome,
-} from "../src/workspace-state.ts";
+import { collectLocalWorkspaceState, type WorkspaceStateOutcome } from "../src/workspace-state.ts";
 
 /** Run one git command in a real throwaway repository; the shell is never used. */
 const git = (args: string[], cwd: string): string =>
@@ -17,10 +14,7 @@ const git = (args: string[], cwd: string): string =>
 
 /** Commit with an explicit identity: CI and this machine have no global one. */
 const commit = (cwd: string, message: string): void => {
-  git(
-    ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", message],
-    cwd,
-  );
+  git(["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", message], cwd);
 };
 
 const tempRepo = (t: TestContext): string => {

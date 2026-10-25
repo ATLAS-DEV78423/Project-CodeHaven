@@ -110,9 +110,7 @@ export type CollaborationPlanService = {
   readonly readPlan: (input: PlanRef) => Promise<PlanOutcome<PlanView>>;
   readonly createStep: (input: CreateStepInput) => Promise<PlanOutcome<StoredPlanStep>>;
   readonly updateStep: (input: UpdateStepInput) => Promise<PlanOutcome<StoredPlanStep>>;
-  readonly addDependency: (
-    input: DependencyInput,
-  ) => Promise<PlanOutcome<StoredStepDependency>>;
+  readonly addDependency: (input: DependencyInput) => Promise<PlanOutcome<StoredStepDependency>>;
   readonly removeDependency: (input: DependencyInput) => Promise<PlanOutcome<PlanView>>;
 };
 
@@ -225,13 +223,14 @@ export const createCollaborationPlanService = (
     if (!planStepIdSchema.safeParse(input.stepId).success) {
       return refuse("invalid");
     }
-    if (typeof input.title !== "string" || input.title.length < 1 || input.title.length > TITLE_MAX) {
+    if (
+      typeof input.title !== "string" ||
+      input.title.length < 1 ||
+      input.title.length > TITLE_MAX
+    ) {
       return refuse("invalid");
     }
-    if (
-      input.ordinal !== undefined &&
-      (!Number.isInteger(input.ordinal) || input.ordinal < 0)
-    ) {
+    if (input.ordinal !== undefined && (!Number.isInteger(input.ordinal) || input.ordinal < 0)) {
       return refuse("invalid");
     }
     if (input.laneId !== undefined && !laneIdSchema.safeParse(input.laneId).success) {
@@ -293,17 +292,10 @@ export const createCollaborationPlanService = (
     ) {
       return refuse("invalid");
     }
-    if (
-      input.ordinal !== undefined &&
-      (!Number.isInteger(input.ordinal) || input.ordinal < 0)
-    ) {
+    if (input.ordinal !== undefined && (!Number.isInteger(input.ordinal) || input.ordinal < 0)) {
       return refuse("invalid");
     }
-    if (
-      input.title === undefined &&
-      input.state === undefined &&
-      input.ordinal === undefined
-    ) {
+    if (input.title === undefined && input.state === undefined && input.ordinal === undefined) {
       // An update that changes nothing is a caller bug, not a no-op: it would
       // still bump the version and invalidate every other client's token.
       return refuse("invalid");

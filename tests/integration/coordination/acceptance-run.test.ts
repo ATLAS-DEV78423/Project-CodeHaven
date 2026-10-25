@@ -143,9 +143,12 @@ const runScenario = () => {
   const contractTestsClaimId = contractTests.value.claims[0]?.claimId;
   assert.ok(contractTestsClaimId !== undefined, "Alex holds no contract-tests claim");
   alex.act(CONTRACT_TESTS_KEY, "execute");
-  alex.release(contractTestsClaimId, [CONTRACT_TESTS_KEY], ["contract-tests-green"], [
-    { checkId: "contract-tests", result: "passed" },
-  ]);
+  alex.release(
+    contractTestsClaimId,
+    [CONTRACT_TESTS_KEY],
+    ["contract-tests-green"],
+    [{ checkId: "contract-tests", result: "passed" }],
+  );
 
   // 3. Independent resources are worked on in parallel.
   const alexContract = alex.request([CONTRACT]);
@@ -171,9 +174,12 @@ const runScenario = () => {
   // 5. The owner hands the work over and releases; the waiter wakes up.
   const alexClaimId = alexContract.value.claims[0]?.claimId;
   assert.ok(alexClaimId !== undefined, "Alex holds no contract claim");
-  const handoff = alex.release(alexClaimId, [CONTRACT_KEY], ["contract-published"], [
-    { checkId: "contract-tests", result: "passed" },
-  ]);
+  const handoff = alex.release(
+    alexClaimId,
+    [CONTRACT_KEY],
+    ["contract-published"],
+    [{ checkId: "contract-tests", result: "passed" }],
+  );
   priya.reviewHandoff(handoff.handoffId, CONTRACT_KEY);
 
   // 6. The waiting lane runs the focused tests it has and records its review
@@ -195,9 +201,11 @@ const runScenario = () => {
 
   // 8. The original agent resumes and accepts its own checkpoint. The decision
   // is durable and visible, so the other lane's cursor observes it too.
-  const originalAcceptance = alex.accept(alexCheckpoint.checkpointId, [DEPENDENCY_KEY, GIT_KEY], [
-    { checkId: "dependency-check", result: "passed" },
-  ]);
+  const originalAcceptance = alex.accept(
+    alexCheckpoint.checkpointId,
+    [DEPENDENCY_KEY, GIT_KEY],
+    [{ checkId: "dependency-check", result: "passed" }],
+  );
   assert.equal(originalAcceptance.state, "accepted");
   priya.drain();
 
@@ -225,7 +233,11 @@ const scenario = runScenario();
 
 test("two lanes join one session and receive the same shared context", () => {
   const { registry, session, alexContext, priyaContext } = scenario;
-  assert.equal(session.principals.length, 4, "the session does not carry the four fixture principals");
+  assert.equal(
+    session.principals.length,
+    4,
+    "the session does not carry the four fixture principals",
+  );
   assert.equal(session.state, "open");
   const lanes = registry.lanes();
   assert.equal(lanes.length, 2, "both lanes did not join the session");
@@ -316,9 +328,11 @@ test("the overlapping request waits without blocking the independent work", () =
 
 test("the release carries the handoff and wakes the waiting lane", () => {
   const { engine, priya, handoff } = scenario;
-  const release = engine.eventsAfter(0).find(
-    (event) => event.type === "claim.released" && event.payload.handoffId === handoff.handoffId,
-  );
+  const release = engine
+    .eventsAfter(0)
+    .find(
+      (event) => event.type === "claim.released" && event.payload.handoffId === handoff.handoffId,
+    );
   assert.ok(release !== undefined, "the release event does not reference the handoff");
   if (release?.type !== "claim.released") throw new Error("the release event fixture is missing");
   assert.equal(release.payload.handoffId, handoff.handoffId);
@@ -405,7 +419,11 @@ test("the interrupted lane is paused and incomplete with a bounded recovery inst
   assert.ok(events.some((event) => event.type === "claim.paused"));
 
   const presentation = deriveCoordinationPresentation(afterInterruption);
-  assert.equal(presentation.overlays.length, 1, "the interruption did not produce exactly one overlay");
+  assert.equal(
+    presentation.overlays.length,
+    1,
+    "the interruption did not produce exactly one overlay",
+  );
   const overlay = presentation.overlays[0];
   assert.ok(overlay !== undefined);
   assert.equal(overlay.checkpointId, alexCheckpoint.checkpointId);
@@ -415,7 +433,10 @@ test("the interrupted lane is paused and incomplete with a bounded recovery inst
 
   const instruction = overlay.recoveryInstruction;
   assert.ok(instruction.includes(ALEX_LANE), "the instruction does not name the lane");
-  assert.ok(instruction.includes(DEPENDENCY_KEY), "the instruction does not name the paused resources");
+  assert.ok(
+    instruction.includes(DEPENDENCY_KEY),
+    "the instruction does not name the paused resources",
+  );
   assert.ok(instruction.includes(GIT_KEY), "the instruction does not name the paused resources");
   assert.ok(
     instruction.includes("connection-interrupted"),
@@ -423,7 +444,10 @@ test("the interrupted lane is paused and incomplete with a bounded recovery inst
   );
   assert.ok(instruction.includes("checkpoint"), "the instruction does not ask for verification");
   assert.ok(instruction.includes("diff"), "the instruction does not ask for verification");
-  assert.ok(instruction.includes("resource claims"), "the instruction does not ask for verification");
+  assert.ok(
+    instruction.includes("resource claims"),
+    "the instruction does not ask for verification",
+  );
   assert.ok(instruction.includes("checks"), "the instruction does not ask for verification");
   assert.ok(
     instruction.includes("Do not assume the previous intent was completed."),
@@ -441,7 +465,8 @@ test("the resumed agent's acceptance is durable and visible to both lanes", () =
   assert.equal(originalAcceptance.state, "accepted");
   const decided = engine.eventsAfter(0).find((event) => event.type === "checkpoint.decided");
   assert.ok(decided !== undefined, "no checkpoint decision was recorded");
-  if (decided?.type !== "checkpoint.decided") throw new Error("the decision event fixture is missing");
+  if (decided?.type !== "checkpoint.decided")
+    throw new Error("the decision event fixture is missing");
   assert.equal(decided.actorId, ALEX);
   assert.equal(decided.payload.decision, "accepted");
   for (const lane of [alex, priya]) {

@@ -48,7 +48,10 @@ export {
 } from "./adapters/postgres.ts";
 export { createPostgresActivityPort } from "./adapters/postgres-activity.ts";
 export { createPostgresCommentPort } from "./adapters/postgres-comments.ts";
-export { createPostgresCredentialPorts, type PostgresCredentialPorts } from "./adapters/postgres-credentials.ts";
+export {
+  createPostgresCredentialPorts,
+  type PostgresCredentialPorts,
+} from "./adapters/postgres-credentials.ts";
 export {
   createPostgresInvitationPorts,
   type PostgresInvitationPorts,

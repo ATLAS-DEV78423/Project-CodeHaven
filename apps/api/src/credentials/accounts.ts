@@ -60,7 +60,8 @@ export const SIGN_IN_DELAY_MAX_MS = 2000;
 export const signInDelayMs = (failedAttempts: number): number =>
   Math.min(Math.max(failedAttempts, 1) * SIGN_IN_DELAY_STEP_MS, SIGN_IN_DELAY_MAX_MS);
 
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
 export type RegisterInput = {
   readonly email: string;
@@ -79,7 +80,10 @@ export type RegisterInput = {
  */
 export type RegisterResult =
   | { readonly status: "ok"; readonly account: StoredAccount; readonly verification: IssuedOtp }
-  | { readonly status: "rejected"; readonly code: "invalid-email" | "weak-password" | "email-taken" };
+  | {
+      readonly status: "rejected";
+      readonly code: "invalid-email" | "weak-password" | "email-taken";
+    };
 
 export type VerifyEmailInput = {
   readonly email: string;
@@ -144,7 +148,9 @@ export type AccountService = {
   readonly register: (input: RegisterInput) => Promise<RegisterResult>;
   readonly verifyEmail: (input: VerifyEmailInput) => Promise<VerifyEmailResult>;
   readonly signIn: (input: SignInInput) => Promise<SignInResult>;
-  readonly requestPasswordReset: (input: RequestPasswordResetInput) => Promise<RequestPasswordResetResult>;
+  readonly requestPasswordReset: (
+    input: RequestPasswordResetInput,
+  ) => Promise<RequestPasswordResetResult>;
   readonly resetPassword: (input: ResetInput) => Promise<ResetResult>;
 };
 

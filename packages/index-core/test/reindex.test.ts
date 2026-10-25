@@ -220,10 +220,7 @@ test("a chunk that looks like a credential is withheld, counted, and not stored"
   // cache, which is the difference between "not searchable" and "not present".
   assert.ok(store.get("config.ts") !== undefined);
   assert.deepEqual(store.chunksOf("config.ts"), []);
-  assert.equal(
-    JSON.stringify(store.chunksOf("config.ts")).includes(secret),
-    false,
-  );
+  assert.equal(JSON.stringify(store.chunksOf("config.ts")).includes(secret), false);
 });
 
 test("a file that is not text is indexed and not searchable, and the count says so", async (t) => {
@@ -245,7 +242,12 @@ test("text left behind by an interrupted run is swept on the next one", async (t
   const { root, store } = await withFixture(t);
   // A chunk whose file never got its row: what a crash between the two writes
   // leaves behind, and what would otherwise be searchable forever.
-  store.replaceChunks("ghost.ts", "a".repeat(64), [{ startLine: 1, endLine: 1, text: "ghost" }], []);
+  store.replaceChunks(
+    "ghost.ts",
+    "a".repeat(64),
+    [{ startLine: 1, endLine: 1, text: "ghost" }],
+    [],
+  );
 
   const result = await reindex({ root, store, git: fakeGit({ head: HEAD }), force: true });
   assert.equal(result.status, "scanned");

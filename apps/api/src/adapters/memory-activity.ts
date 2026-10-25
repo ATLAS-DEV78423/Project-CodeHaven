@@ -48,7 +48,10 @@ export const createMemoryActivityPort = (options?: {
     [...events.values()].filter((event) => event.workspaceId === workspaceId);
 
   const latestSequence = async (workspaceId: WorkspaceId): Promise<number> =>
-    inWorkspace(workspaceId).reduce((highest, event) => Math.max(highest, event.workspaceSequence), 0);
+    inWorkspace(workspaceId).reduce(
+      (highest, event) => Math.max(highest, event.workspaceSequence),
+      0,
+    );
 
   return {
     events,
@@ -100,9 +103,7 @@ export const createMemoryActivityPort = (options?: {
         recordedAt,
         ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
         ...(input.laneId === undefined ? {} : { laneId: input.laneId }),
-        ...(input.sessionSequence === undefined
-          ? {}
-          : { sessionSequence: input.sessionSequence }),
+        ...(input.sessionSequence === undefined ? {} : { sessionSequence: input.sessionSequence }),
       };
       events.set(event.eventId, event);
 

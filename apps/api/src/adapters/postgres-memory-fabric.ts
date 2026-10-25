@@ -12,11 +12,7 @@ import type {
 import { memoryEventSchema } from "@codehaven/contracts";
 import type { Pool, PoolClient } from "pg";
 import { appendToLog } from "../memory-log.ts";
-import type {
-  MemoryAppendResult,
-  MemoryPort,
-  MemoryStoreRejection,
-} from "../ports.ts";
+import type { MemoryAppendResult, MemoryPort, MemoryStoreRejection } from "../ports.ts";
 import { inWorkspace } from "./postgres-context.ts";
 
 /**

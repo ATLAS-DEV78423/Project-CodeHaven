@@ -730,10 +730,7 @@ export type StoredLane = {
 export type LanePort = {
   /** `false` when a lane with this id already exists. */
   readonly saveLane: (lane: StoredLane) => Promise<boolean>;
-  readonly findLane: (
-    workspaceId: WorkspaceId,
-    laneId: LaneId,
-  ) => Promise<StoredLane | undefined>;
+  readonly findLane: (workspaceId: WorkspaceId, laneId: LaneId) => Promise<StoredLane | undefined>;
   readonly listLanes: (
     workspaceId: WorkspaceId,
     sessionId: SessionId,
@@ -1118,7 +1115,10 @@ export type CommentFilter = {
  */
 export type CommentPort = {
   readonly create: (comment: StoredComment) => Promise<boolean>;
-  readonly find: (workspaceId: WorkspaceId, commentId: CommentId) => Promise<StoredComment | undefined>;
+  readonly find: (
+    workspaceId: WorkspaceId,
+    commentId: CommentId,
+  ) => Promise<StoredComment | undefined>;
   readonly list: (
     workspaceId: WorkspaceId,
     sessionId: SessionId,

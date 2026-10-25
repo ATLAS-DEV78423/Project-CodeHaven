@@ -1,9 +1,4 @@
-import type {
-  MembershipPort,
-  StoredDevice,
-  StoredMembership,
-  TokenPort,
-} from "../ports.ts";
+import type { MembershipPort, StoredDevice, StoredMembership, TokenPort } from "../ports.ts";
 
 /**
  * The in-memory reference implementation of both ports.

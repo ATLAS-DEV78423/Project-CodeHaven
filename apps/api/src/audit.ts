@@ -33,7 +33,13 @@ export type AuditAction =
  * in two append-only tables with two different retention stories, and the audit
  * trail would stop being a list of access-affecting decisions.
  */
-export type AuditTargetType = "invitation" | "member" | "workspace" | "repository" | "session" | "participant";
+export type AuditTargetType =
+  | "invitation"
+  | "member"
+  | "workspace"
+  | "repository"
+  | "session"
+  | "participant";
 
 export type AuditInput = {
   readonly workspaceId: WorkspaceId;

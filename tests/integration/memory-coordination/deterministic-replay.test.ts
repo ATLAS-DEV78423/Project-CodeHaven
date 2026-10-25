@@ -82,8 +82,7 @@ const memoryEvent = (input: {
     },
   }) as MemoryEvent;
 
-const eventId = (index: number) =>
-  `80000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+const eventId = (index: number) => `80000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
 
 const stream = (): MemoryEvent[] => [
   memoryEvent({ eventId: eventId(0), sequence: 1, type: "memory.proposed" }),

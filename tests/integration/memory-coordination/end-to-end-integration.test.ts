@@ -57,8 +57,7 @@ const CLAIM: MemoryClaimInput = {
   object: { kind: "resource", name: "biome" },
 };
 
-const eventId = (index: number) =>
-  `82000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+const eventId = (index: number) => `82000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
 
 const memoryEvent = (input: {
   index: number;
@@ -318,5 +317,8 @@ test("a coordinated memory write ends in a prompt package that carries the decis
 
   assert.equal(startPackage.approvedMemory.length, 1);
   assert.equal(startPackage.approvedMemory[0]?.memoryId, MEMORY_A);
-  assert.equal(engine.snapshot().claims.every((entry) => entry.state === "released"), true);
+  assert.equal(
+    engine.snapshot().claims.every((entry) => entry.state === "released"),
+    true,
+  );
 });

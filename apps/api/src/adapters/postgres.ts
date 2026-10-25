@@ -192,10 +192,7 @@ export const createPostgresPorts = (options: {
    * ADR-0002 rejected, and it would weaken the boundary for every query rather
    * than pay for one.
    */
-  const removedAtFor = async (
-    userId: string,
-    workspaceId: string | null,
-  ): Promise<Date | null> => {
+  const removedAtFor = async (userId: string, workspaceId: string | null): Promise<Date | null> => {
     if (workspaceId === null) {
       // A user-scoped device has no membership yet; `select` creates one.
       return null;
@@ -239,10 +236,9 @@ on conflict (id) do update set
     },
 
     findDeviceByAccessHash: async (hash) => {
-      const result = await pool.query<DeviceRow>(
-        `${SELECT_DEVICE} where access_token_hash = $1`,
-        [hash],
-      );
+      const result = await pool.query<DeviceRow>(`${SELECT_DEVICE} where access_token_hash = $1`, [
+        hash,
+      ]);
       const row = result.rows[0];
       if (row === undefined) {
         return undefined;
@@ -251,7 +247,9 @@ on conflict (id) do update set
     },
 
     findDeviceByRefreshHash: async (hash) => {
-      const result = await pool.query<DeviceRow>(`${SELECT_DEVICE} where refresh_hash = $1`, [hash]);
+      const result = await pool.query<DeviceRow>(`${SELECT_DEVICE} where refresh_hash = $1`, [
+        hash,
+      ]);
       const row = result.rows[0];
       if (row === undefined) {
         return undefined;

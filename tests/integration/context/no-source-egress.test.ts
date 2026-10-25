@@ -7,10 +7,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { Server } from "node:http";
 import test, { type TestContext } from "node:test";
-import {
-  type AgentStartMemoryPackage,
-  attachLocalContext,
-} from "@codehaven/context-core";
+import { type AgentStartMemoryPackage, attachLocalContext } from "@codehaven/context-core";
 import type { LaneId, SessionId, UserId, WorkspaceId, WorkspaceRole } from "@codehaven/contracts";
 import { chunkFile, localContextHits, openIndexStore } from "@codehaven/index-core";
 import {
@@ -223,7 +220,11 @@ test("no source excerpt reaches the backend", async (t) => {
     // The prompt travelled and that is correct: it is the query. What did not
     // travel is the source — neither the identifier as the file spells it nor the
     // value that exists only in that file.
-    assert.equal(call.body.includes(MARKER), false, `a request body carried the marker: ${call.url}`);
+    assert.equal(
+      call.body.includes(MARKER),
+      false,
+      `a request body carried the marker: ${call.url}`,
+    );
     assert.equal(
       call.body.includes(SOURCE_VALUE),
       false,

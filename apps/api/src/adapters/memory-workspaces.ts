@@ -1,5 +1,10 @@
 import type { UserId } from "@codehaven/contracts";
-import type { StoredMembership, StoredWorkspace, WorkspacePort, WorkspaceSummary } from "../ports.ts";
+import type {
+  StoredMembership,
+  StoredWorkspace,
+  WorkspacePort,
+  WorkspaceSummary,
+} from "../ports.ts";
 
 /**
  * The in-memory reference implementation of `WorkspacePort`.
