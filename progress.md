@@ -74,14 +74,19 @@ What has never happened, and therefore cannot be claimed:
   exists for — a person, an agent, shared state, a review — has never been exercised end to end;
   *(correction, 21:20: OpenCode v2.0.32 **is** installed on this machine and exposes an ACP server —
   nothing in the product has used it, which is the fact that matters)*;
-- **CI runs, and has never passed.** Every push since this morning triggered it — five runs, all red,
-  all at the first step (`pnpm format:check`) and none of them reaching typecheck, tests, integration,
-  the build or the editor tests. §7's numbers are all from this one Windows machine; the CI numbers
-  do not exist yet;
-- **no editor has painted anything.** Every surface assertion is against a fake host; the
-  editor-hosted tests have never had a display;
+- ~~**CI has never passed.**~~ **CI is green as of 2026-10-25 21:53** (`40218345043`, 3m29s): lint,
+  format, typecheck, the unit suites, the database assertion, integration, build, the extension
+  bundle, **the editor-hosted smoke tests under xvfb**, and the retained artifact. The first green run
+  took four commits to reach — formatter drift in 58 files, an undeclared `index-core` dependency, a
+  Node-26-only SQLite bug, and a foreign-key test that asserted the wrong refusal. All four are in
+  §6.35. The 37 failures this machine reports are the bridge's Unix-socket tests, and they pass on
+  Linux exactly as predicted;
+- **no person has seen the editor paint anything.** The editor-hosted smoke tests now run under xvfb
+  in CI and pass — that is a real first — but a human has never looked at the surface, and a
+  screenshot has never been taken;
 - **two desktop clients have never converged.** The client half is reachable
-  (`identity-editor-read-live.test.ts`); the second client needs a display;
+  (`identity-editor-read-live.test.ts`, and it passes in CI against a real database); the second
+  client needs CP8.1;
 - **no Git worktree, snapshot, apply or conflict recovery exists** (CP6), and no hardening or release
   evidence (CP8).
 
@@ -2056,6 +2061,42 @@ Windows baseline. **What it does not prove:** nothing has run — no provider is
 launched, no worktree exists (CP5.4–5.5 own that); the fake proves the contract, not any provider's
 conformance; and `transcriptExport` is a manifest field with nothing behind it until CP5.8.
 
+### 6.35 CI: the first green run, and the four things it took
+
+The status document said CI had never executed. `gh run list` said otherwise: the workflow triggers on
+every push, and all five pushes that day had run it and failed — every one at `pnpm format:check`, none
+reaching typecheck, the tests, integration, the build or the editor tests. The document was wrong, and
+the way it was wrong is the reason this repository distrusts status documents.
+
+Four commits, each uncovering the next layer:
+
+1. **Formatter drift, 58 files** (`25898c23`, `62d9528b`). Not CRLF: the index stores LF (20,574 files
+   `i/lf`), and the complaints were real line wraps. The drift was invisible locally for a structural
+   reason — `biome format` is unusable on this CRLF working tree, so nobody ran it, and the standing
+   check runs with `--formatter-enabled=false`. The first commit formatted the twenty files the
+   truncated log named; `gh run view --log-failed` truncates, so the list was incomplete. The second
+   formatted the whole tree.
+2. **An undeclared dependency** (`56cfc6db`). `tests/integration` imports `@codehaven/index-core` and
+   never declared it; a hand-made junction made it resolve here, and pnpm links only what the lockfile
+   declares. A junction is not a dependency.
+3. **A Node-26-only SQLite bug** (`157244cd`). The index store threw `RangeError: Value is too large
+   to be represented as a JavaScript number: 9007336693694464` — reproduced locally by fetching Node
+   26.12.1, CI's version. SQLite's FTS5 `contentless_delete` writes a tombstone whose rowid is past
+   `Number.MAX_SAFE_INTEGER`, and Node 26's `run()` converts `lastInsertRowid`, so the *next* `run()`
+   on that connection throws even for a plain DELETE. Node 22 and 24 read it lossily and never
+   noticed. The store now runs every statement whose result it does not read through `all()`.
+4. **A test that asserted the wrong refusal** (same commit). The foreign-key case inserted a
+   membership whose workspace differed from the RLS setting, so the policy refused first and the
+   constraint was never reached. It could not run here — no `psql` — so CI was its first execution.
+
+**The green run** (`40218345043`, 3m29s, Node 26, `postgres:16` as a non-superuser): all 26 steps,
+including **the editor-hosted smoke tests under xvfb** — the first time any editor surface has been
+exercised with a display — and the database assertion that proves the live suites actually ran.
+
+**What it does not prove:** a person has still never seen the UI; the two-desktop-client check is
+CP8.1; and green-on-Linux does not retire the Windows socket failures, it explains them. The workflow
+is not yet a required check — that is a repository setting, not a commit.
+
 ## 7. Verification
 
 ### 7.1 What has been run
@@ -2079,6 +2120,7 @@ conformance; and `transcriptExport` is a manifest field with nothing behind it u
 | `node --test apps/api/test/memory-routes.test.ts` | **11 pass, 0 fail** — the five memory routes, the role split, the private-scope refusal, and the package's stale and not-approved exclusions |
 | `DATABASE_URL=… node --test apps/api/test/memory-agent-start-live.test.ts` | **1 pass, 0 fail** — two servers over one database: a memory approved on one reaches the other's agent-start package |
 | `biome check --formatter-enabled=false .` | clean, 284 files |
+| **CI** — `ubuntu-latest`, Node 26, `postgres:16` as a non-superuser role | **green 2026-10-25 21:53** — `40218345043`, 3m29s, all 26 steps including the editor-hosted smoke tests under xvfb |
 
 Per adapter file with a database: `postgres-collaboration` 32 · `postgres-ports-live` 34 ·
 `postgres-two-clients-live` 3 · `postgres` 6 · `postgres-ports` 33 · `postgres-workspace-context` 3 ·
@@ -2253,11 +2295,11 @@ ships the ten-scenario fake.
 
 **The forward plan is `docs/superpowers/plans/2026-10-25-forward-roadmap.md`** — the slices in order,
 each with its done-when and its stop condition, plus the cross-cutting gates (CI, the display, the
-two-client check, the lane-event route). The short version: **CP5.4** (secure launch: env allowlist,
-approval display, termination) and **CI** first, in parallel; then **CP5.5** (OpenCode) ∥ **CP5.7**
-(the lane surface) ∥ **CP6.1–6.2** (worktrees); then **E8.2**, which is the first time the loop —
-person, agent, shared state — actually runs. The first three things to run tomorrow are at the end of
-that document.
+two-client check, the lane-event route). CI went green on 2026-10-25 (§6.35), so the first wave is now
+just **CP5.4** (secure launch: env allowlist, approval display, termination); then **CP5.5** (OpenCode)
+∥ **CP5.7** (the lane surface) ∥ **CP6.1–6.2** (worktrees); then **E8.2**, which is the first time the
+loop — person, agent, shared state — actually runs. The first three things to run tomorrow are at the
+end of that document.
 
 The alternative reading — go straight to CP5, the agent adapters — is worse, and for a specific reason:
 an adapter that delivers context would be the first production caller of a package whose preview no

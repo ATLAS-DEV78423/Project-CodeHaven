@@ -12,7 +12,7 @@ making it run, in the order that closes the largest unproven gap first.
 | Checkpoint | State | The one thing that would make it real |
 |---|---|---|
 | CP0 — boundary, spikes, repo setup | in progress | signed acceptance; the two spikes; the prototype |
-| CP1 — skeleton, extension shell | in progress | CP1.5 executed (CI + a display) |
+| CP1 — skeleton, extension shell | in progress | CP1.5's editor tests now run in CI under xvfb and pass; what remains is a human having seen the surface |
 | CP2 — identity, workspaces, roles | gate satisfied 2026-10-24 | CI never ran; `psql` absent here |
 | CP3 — sessions, plan, activity, comments, presence | gate satisfied 2026-10-24 | the second desktop client |
 | CP4 — index, context assembly | code-complete 2026-10-25 | a display, and an agent to give it to |
@@ -137,9 +137,9 @@ signing and provenance, and the privacy/operations documents.
 
 | Gate | Why it blocks a beta | What it needs |
 |---|---|---|
-| **CI has never passed** | every green number in §7 came from one Windows machine; CI runs on every push and has been red at its first step (`pnpm format:check`) five times, never reaching typecheck, tests, integration, the build or the editor tests | the formatting drift is fixed (`25898c23`); read what the next run finds, fix it, and make the job required |
-| **The display** | no editor has painted any surface; the editor-hosted tests need a display | xvfb in CI, or a recorded manual runbook with screenshots and logs |
-| **The two-client check** | CP3.5's own check has a client half and no second client | the display gate, then two clients over one backend |
+| **CI is green, not required** | the first green run was 2026-10-25 (`40218345043`, 3m29s, all 26 steps); a green run nobody has to pass is a suggestion | make the check required on `main`; it is a repository setting, not a commit |
+| **No person has seen the UI** | the editor-hosted smoke tests now run under xvfb and pass — but nobody has looked at the surface, and no screenshot exists | a recorded manual runbook (screenshots, logs, a date), or CP8.1's two-client session |
+| **The two-client check** | CP3.5's own check has a client half and no second client | CP8.1: two isolated clients over one backend |
 | **The outbox consumer** | `for update skip locked` is named but not installed (decision 15) | CP7.5's notification queue |
 | **The event route for lanes** | E8.2's open design point | an ADR before the code |
 
@@ -168,13 +168,14 @@ signing and provenance, and the privacy/operations documents.
 
 ## 11. The first three things to run tomorrow
 
-1. **Get CI past its first step and read what it finds.** It has been red at `pnpm format:check` on
-   every push; the drift is fixed (`25898c23`). The next run reaches typecheck, the unit suites, the
-   integration suite, the build and the editor tests for the first time — and each of those has never
-   run on Linux. Whatever fails there is the first real cross-platform result this repository has.
+1. ~~Make CI run.~~ **Done 2026-10-25 21:53** — green at `40218345043` after four commits (§6.35 of
+   `progress.md`). Next: mark the check required on `main`, and treat a red run as a stop-the-line
+   event from here on.
 2. **CP5.4's first test:** a launch whose environment carries a variable outside the allowlist is
    refused — written before the allowlist exists. The gap is precise: `process-registry.ts` spawns
-   without an `env`, so a child inherits the bridge's whole environment today.
+   without an `env`, so a child inherits the bridge's whole environment today; and
+   `bridgeApprovalSchema` carries only `approvedAt`/`approvedBy`, so an approval names nothing about
+   what was approved.
 3. **CP5.5's `detect`:** OpenCode v2.0.32 is installed here and exposes `opencode acp` ("Start an
    Agent Client Protocol server") and `--session`/`--continue`. Record what `detect` sees, and check
    which of the manifest's flags the ACP interface actually offers — approvals, resume, structured
