@@ -5,8 +5,10 @@
   "type": "module",
   "dependencies": {
     "@codehaven/collaboration-domain": "workspace:*",
+    "@codehaven/context-core": "workspace:*",
     "@codehaven/contracts": "workspace:*",
-    "@codehaven/desktop-extension": "workspace:*",
-    "@codehaven/local-agent-bridge": "workspace:*"
+    "desktop-extension": "workspace:*",
+    "@codehaven/local-agent-bridge": "workspace:*",
+    "@codehaven/memory-core": "workspace:*"
   }
 }

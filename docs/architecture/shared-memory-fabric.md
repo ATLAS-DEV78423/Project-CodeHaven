@@ -144,13 +144,37 @@ excluded as stale", "an unanchored item with no freshness result is fresh").
 |---|---|---|
 | T5 bridge/extension memory commands | deferred | CP4 context seam wired into `apps/local-agent-bridge` |
 | T6 adapter delivery (`structured`, `visible-first-turn`, `unavailable`) | deferred | CP5 `packages/agent-core` and a provider adapter |
-| T7 backend persistence + authorization | deferred | CP2 identity/workspaces/roles and CP3 durable event store |
+| T7 backend persistence + authorization | deferred | CP3's durable event store, plus the `memory_items` / `memory_anchors` / `memory_events` tables `packages/db` does not have. CP2 identity, workspaces and roles are built, so identity is no longer the blocker. |
 | T8 two-user/two-agent synchronization | deferred | T7 |
 | T9 memory review-queue UI | deferred | T5's bridge commands |
 | T11 security/ops evidence | partial — this threat model and the prompt contract only | T7 for the authenticated, audited remainder |
 
 The local SQLite vault named in fabric T2 is also CP4; the projection here is the in-memory form
 of the same model.
+
+## 6a. Known integration defect: the authorization rule exists twice
+
+This is recorded here because it is a property of *this* package's surface, not of a future task.
+
+`packages/memory-core/src/policy.ts` ships `createDefaultMemoryPolicy()`, and it is what
+`selectMemoryForContext` falls back to when no `scopePolicy` is supplied. Its `canPropose` returns
+`true` for every actor and scope, and its `canApprove` accepts any `user` or `system` actor with no
+role check.
+
+The role-aware rule already exists: `authorizeMemoryScope` in
+`packages/collaboration-domain/src/identity/memory-scope.ts` — a viewer reads workspace memory, an
+editor writes it, a commenter writes session memory, private scopes require ownership. **It has no
+production consumer.**
+
+So the rule the fabric is documented to obey and the rule in its own selection path are two different
+rules, and the permissive one is the one wired. Nothing is exploitable today because nothing calls
+`selectMemoryForContext` outside tests — and the cross-system suite passes `memoryPolicy: {}`, so it
+exercises the permissive default. It becomes a live authorization bypass the moment a bridge command
+exposes `memory.approve`.
+
+The fix is wave C of `docs/superpowers/plans/2026-10-24-cp2-proof-to-memory-persistence.md`: one
+implementation, delegating to `authorizeMemoryScope`, with the interface moved into
+`packages/contracts` so no new package edge is needed.
 
 ## 7. Package entry points
 

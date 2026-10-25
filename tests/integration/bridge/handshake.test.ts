@@ -20,8 +20,8 @@ import {
   bridgeSessionFileSchema,
   parseContract,
 } from "@codehaven/contracts";
-import { connectBridge } from "@codehaven/desktop-extension";
-import { BridgeError } from "@codehaven/desktop-extension/errors";
+import { connectBridge } from "desktop-extension";
+import { BridgeError } from "desktop-extension/errors";
 
 /** The bridge entry point, resolved through the workspace link. */
 const BRIDGE_ENTRY = fileURLToPath(

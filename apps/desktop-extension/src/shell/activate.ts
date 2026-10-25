@@ -1,3 +1,16 @@
+import type { ApiClient } from "../session/api-client.ts";
+import {
+  type ContextPreviewPresentation,
+  deriveContextPreview,
+  emptyContextPreview,
+} from "../session/context-preview.ts";
+import {
+  deriveMissionControl,
+  emptySnapshot,
+  type MissionControlSnapshot,
+  signedOutSnapshot,
+} from "../session/mission-control.ts";
+import { type Account, type AccountState, createAccount } from "./account.ts";
 import { type BridgeState, createBridgeManager } from "./bridge-manager.ts";
 import { COMMAND_IDS } from "./commands.ts";
 import type { ShellHost } from "./host.ts";
@@ -24,19 +37,34 @@ export interface ActivateShellOptions {
    * bridge is no longer connected.
    */
   connect: (sessionFilePath: string) => Promise<ShellClient | undefined>;
+  /**
+   * The clock the shell passes to a model that needs one.
+   *
+   * Presence expiry and the Mission Control snapshot are both functions of the
+   * reader's clock, so the caller supplies it rather than the model reading one.
+   * A test that freezes time gets a frozen surface.
+   */
+  now?: () => Date;
+  /**
+   * The API this build talks to, when it has one.
+   *
+   * Absent means this build is not connected to a server — no `codehaven.api.baseUrl`
+   * is configured — and the sign-in command keeps saying so. The shell takes a client
+   * rather than a URL so a test can drive the whole flow without a socket.
+   */
+  account?: { readonly client: ApiClient };
 }
 
 /** What the shell says when the workspace is not trusted. */
 const TRUST_WARNING =
   "This workspace is not trusted, so the local bridge stays disconnected. Trust the workspace to connect.";
 
-/** What the sign-in placeholder says. */
+/** What the sign-in command says when the build has no server configured. */
 const SIGN_IN_MESSAGE =
-  "Sign-in is not available in this build yet. It arrives with the identity checkpoint.";
+  "This build is not connected to a server. Set codehaven.api.baseUrl to sign in.";
 
-/** What the Mission Control placeholder says. */
-const MISSION_CONTROL_MESSAGE =
-  "Mission Control is not available in this build yet. It arrives with the session checkpoint.";
+/** What the sign-out command says when there is nothing to sign out of. */
+const SIGN_OUT_MESSAGE = "You are not signed in.";
 
 /**
  * Activate the shell.
@@ -97,6 +125,151 @@ export const activateShell = (
     host.setViewItems(shellViewItems(state));
   };
 
+  const now = options.now ?? (() => new Date());
+
+  /**
+   * The account, when this build has a server.
+   *
+   * Built here rather than in `extension.ts` so the whole sign-in flow is reachable
+   * from a test with a fake host and a fake client — the same seam the bridge uses.
+   */
+  const account: Account | undefined =
+    options.account === undefined
+      ? undefined
+      : createAccount({ host, client: options.account.client, now });
+
+  /** The last thing the account said. `undefined` until it says anything. */
+  let accountState: AccountState | undefined;
+  // Counts account transitions. A restore that finishes after a sign-in must not
+  // overwrite it, for the same reason a stale connect must not replace a live one.
+  let accountSeq = 0;
+  /**
+   * The last snapshot a real read of the control plane produced.
+   *
+   * `undefined` until the control plane has been read, and cleared by every
+   * account transition: a surface that kept one editor's session under
+   * another's sign-in would be showing a session nobody in this editor is in.
+   */
+  let loaded: MissionControlSnapshot | undefined;
+
+  /**
+   * The snapshot an account state paints.
+   *
+   * Three states, not two: signed out, signed in with nothing loaded, and signed in
+   * with a workspace. The middle one is what a person sees for the seconds between
+   * signing in and loading a session, and it must not read as "signed out".
+   */
+  const snapshotOf = (state: AccountState | undefined): MissionControlSnapshot => {
+    const at = now().toISOString();
+    if (state === undefined || state.status === "signed-out") {
+      return signedOutSnapshot(at);
+    }
+    return emptySnapshot(at, {
+      signedIn: true,
+      // A credential is not a role: until the server says which workspace this
+      // session is in, `access` is honestly unknown, and the model answers "ask for
+      // an invite" rather than "sign in".
+      access: state.role ?? "unknown",
+      connection: state.reachable ? "live" : "offline",
+    });
+  };
+
+  /** Paint Mission Control from the last account state. */
+  const paintMissionControl = (): void => {
+    if (disposed) {
+      return;
+    }
+    // A real read outranks the account state: it is the only thing on this
+    // surface that came from the control plane rather than from the sign-in.
+    host.setMissionControl(deriveMissionControl(loaded ?? snapshotOf(accountState)));
+  };
+
+  /** Take an account state, paint it, and say anything it wants said. */
+  const applyAccount = (state: AccountState): void => {
+    if (disposed) {
+      return;
+    }
+    accountState = state;
+    // A new account state invalidates anything a previous credential loaded.
+    loaded = undefined;
+    paintMissionControl();
+    if (state.notice !== undefined) {
+      host.showWarning(state.notice);
+    }
+  };
+
+  /**
+   * Read the control plane, and paint what it says.
+   *
+   * The open command is the load. Activation stays at the one unasked request
+   * `restore()` makes, and a reader that reloaded in the background would turn
+   * the surface into a poll — so the read happens when a person asks for the
+   * surface, and again every time they ask. That also makes the command the
+   * retry: a read that did not answer is followed by one that does.
+   *
+   * A load that finishes after a newer account transition is dropped, for the
+   * same reason a stale connect is: the surface must not paint a session for a
+   * credential that has since been replaced.
+   */
+  const loadMissionControl = async (): Promise<void> => {
+    if (account === undefined || disposed) {
+      return;
+    }
+    // The access an empty snapshot would carry, taken before the await so a
+    // sign-out that overtakes the read cannot change what it paints.
+    const access = accountState?.status === "signed-in" ? accountState.role ?? "unknown" : "unknown";
+    const seq = ++accountSeq;
+    const result = await account.load();
+    if (disposed || seq !== accountSeq) {
+      return;
+    }
+    if (result.status === "signed-out") {
+      applyAccount(
+        result.notice === undefined
+          ? { status: "signed-out" }
+          : { status: "signed-out", notice: result.notice },
+      );
+      return;
+    }
+    if (result.status === "unreachable") {
+      // The credential is fine and the control plane did not answer. What is
+      // on screen stays — it is the last state the server confirmed — and the
+      // connection says so. The clock moves: presence expiry is a predicate
+      // over the reader's now, not over the instant the stale read happened.
+      loaded =
+        loaded === undefined
+          ? emptySnapshot(now().toISOString(), {
+              signedIn: true,
+              access,
+              connection: "unavailable",
+            })
+          : { ...loaded, at: now().toISOString(), connection: "unavailable" };
+      paintMissionControl();
+      if (result.notice !== undefined) {
+        host.showWarning(result.notice);
+      }
+      return;
+    }
+    loaded = result.snapshot;
+    paintMissionControl();
+  };
+
+  /**
+   * The preview surface before anything has been offered.
+   *
+   * The view is contributed, so it can be opened from the activity bar without
+   * the flow having run. Painting this at activation means opening it never
+   * shows an unpainted tree that reads as "not loaded" when the truth is
+   * "nothing to load yet".
+   */
+  const paintContextPreview = (): void => {
+    if (disposed) {
+      return;
+    }
+    const presentation: ContextPreviewPresentation = deriveContextPreview(emptyContextPreview());
+    host.setContextPreview(presentation);
+  };
+
   const manager = createBridgeManager({
     sessionFilePath: options.sessionFilePath,
     isTrusted: () => host.isWorkspaceTrusted(),
@@ -135,6 +308,24 @@ export const activateShell = (
   // without starting anything.
   repaint(manager.state);
 
+  // Restoring a stored credential is one request at activation, and it is the only
+  // thing the shell does without being asked. It is not a background poll: it runs
+  // once, and a failure paints a state rather than a dialog.
+  if (account !== undefined) {
+    const seq = ++accountSeq;
+    void account.restore().then((next) => {
+      if (seq !== accountSeq) {
+        return;
+      }
+      applyAccount(next);
+    });
+  }
+  // The surface is contributed, so it can be opened from the activity bar
+  // without running the command. Painting once at activation means opening it
+  // never shows an empty tree that means "not loaded" rather than "nothing".
+  paintMissionControl();
+  paintContextPreview();
+
   host.registerCommand(COMMAND_IDS.connectBridge, async () => {
     if (disposed) {
       // The shell is gone: a command must not open a transport nobody closes.
@@ -155,18 +346,77 @@ export const activateShell = (
     manager.disconnect();
   });
 
-  host.registerCommand(COMMAND_IDS.signIn, () => {
+  host.registerCommand(COMMAND_IDS.signIn, async () => {
     if (disposed) {
       return;
     }
-    host.showInformation(SIGN_IN_MESSAGE);
+    if (account === undefined) {
+      host.showInformation(SIGN_IN_MESSAGE);
+      return;
+    }
+    if (accountState?.status === "signed-in") {
+      // Signing in again would replace a working credential with a prompt nobody
+      // needs. Signing out is the command that means that.
+      host.showInformation("You are already signed in.");
+      return;
+    }
+    const seq = ++accountSeq;
+    const next = await account.signIn();
+    if (seq !== accountSeq) {
+      return;
+    }
+    applyAccount(next);
+  });
+
+  host.registerCommand(COMMAND_IDS.signOut, async () => {
+    if (disposed) {
+      return;
+    }
+    if (account === undefined || accountState?.status !== "signed-in") {
+      host.showInformation(SIGN_OUT_MESSAGE);
+      return;
+    }
+    const seq = ++accountSeq;
+    const next = await account.signOut();
+    if (seq !== accountSeq) {
+      return;
+    }
+    applyAccount(next);
   });
 
   host.registerCommand(COMMAND_IDS.openMissionControl, () => {
     if (disposed) {
       return;
     }
-    host.showInformation(MISSION_CONTROL_MESSAGE);
+    // Revealed first: a read can take seconds, and the view a person asked for
+    // should not wait on the network to appear.
+    host.revealMissionControl();
+    if (
+      account !== undefined &&
+      accountState?.status === "signed-in" &&
+      accountState.workspaceId !== null
+    ) {
+      // Opening the surface is the read. The snapshot carries a clock, so a
+      // surface opened an hour after the last one must not show that hour-old
+      // instant as if it were now — and this is the retry for a read that did
+      // not answer. Everyone else repaints what the account state already
+      // says: there is nothing to read without a workspace.
+      void loadMissionControl();
+      return;
+    }
+    paintMissionControl();
+  });
+
+  host.registerCommand(COMMAND_IDS.openContextPreview, () => {
+    if (disposed) {
+      return;
+    }
+    // Re-painted rather than only revealed: the surface is derived, and a view
+    // opened long after activation must not show a stale state. The read that
+    // fills it is the next slice; until then the honest paint is the empty one,
+    // which explains itself rather than showing nothing.
+    paintContextPreview();
+    host.revealContextPreview();
   });
 
   const removeTrustListener = host.onWorkspaceTrustGranted(() => {

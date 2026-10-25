@@ -1,5 +1,6 @@
 import type {
   ExcludedContextEntry,
+  IndexHit,
   MemoryKind,
   MemoryScope,
   MemorySourceKind,
@@ -32,11 +33,34 @@ export type ContextPreviewEntry = {
   removed: boolean;
 };
 
+/**
+ * One local index hit, as a person sees it before it is offered.
+ *
+ * The excerpt is here and nowhere else in the package: the prompt carries memory,
+ * the manifest carries paths and line ranges, and this is the only artifact that
+ * shows the code itself. That is what makes the preview worth looking at, and it is
+ * also why it never leaves the machine.
+ */
+export type ContextPreviewHit = {
+  id: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  reason: IndexHit["reason"];
+  contentHash: string;
+  excerpt: string;
+  approxBytes: number;
+  removed: boolean;
+};
+
 export type ContextPreview = {
   promptVersion: string;
   entries: readonly ContextPreviewEntry[];
+  indexHits: readonly ContextPreviewHit[];
   excluded: readonly ExcludedContextEntry[];
+  /** Memory bytes. The index has its own count, because it has its own budget. */
   approxBytes: number;
+  indexApproxBytes: number;
 };
 
 const toPreviewEntry = (entry: RankedMemoryEntry): ContextPreviewEntry => {
@@ -56,33 +80,60 @@ const toPreviewEntry = (entry: RankedMemoryEntry): ContextPreviewEntry => {
   };
 };
 
+const toPreviewHit = (hit: IndexHit): ContextPreviewHit => ({
+  id: hit.id,
+  path: hit.path,
+  startLine: hit.startLine,
+  endLine: hit.endLine,
+  reason: hit.reason,
+  contentHash: hit.contentHash,
+  excerpt: hit.excerpt,
+  approxBytes: hit.excerpt.length,
+  removed: false,
+});
+
 export const buildContextPreview = (options: MemoryContextOptions): ContextPreview => {
   const { included, excluded } = selectMemoryForContext(options);
   const entries = included.map(toPreviewEntry);
+  const indexHits = options.localIndexHits.map(toPreviewHit);
 
   return {
     promptVersion: MEMORY_PROMPT_VERSION,
     entries,
+    indexHits,
     excluded,
     approxBytes: entries.reduce((total, entry) => total + entry.approxBytes, 0),
+    indexApproxBytes: indexHits.reduce((total, hit) => total + hit.approxBytes, 0),
   };
 };
 
+/**
+ * Apply a user's exclusions to both halves of the preview.
+ *
+ * A removal is a decision, not a deletion: the entry stays visible and marked, so
+ * a person can see what they took out and put it back. The memory list and the
+ * index list are separate because their ids are: a memory id is opaque, and a hit
+ * id is a path and a range.
+ */
 export const applyPreviewRemovals = (
   preview: ContextPreview,
   removedMemoryIds: readonly string[],
+  removedHitIds: readonly string[] = [],
 ): ContextPreview => {
-  const removed = new Set(removedMemoryIds);
+  const removedMemory = new Set(removedMemoryIds);
+  const removedHits = new Set(removedHitIds);
   const entries = preview.entries.map((entry) =>
-    removed.has(entry.memoryId) ? { ...entry, removed: true } : entry,
+    removedMemory.has(entry.memoryId) ? { ...entry, removed: true } : entry,
+  );
+  const indexHits = preview.indexHits.map((hit) =>
+    removedHits.has(hit.id) ? { ...hit, removed: true } : hit,
   );
 
   return {
     ...preview,
     entries,
-    approxBytes: entries.reduce(
-      (total, entry) => total + (entry.removed ? 0 : entry.approxBytes),
-      0,
-    ),
+    indexHits,
+    approxBytes: entries.reduce((total, entry) => total + (entry.removed ? 0 : entry.approxBytes), 0),
+    indexApproxBytes: indexHits.reduce((total, hit) => total + (hit.removed ? 0 : hit.approxBytes), 0),
   };
 };

@@ -9,6 +9,8 @@
   "include": ["src/**/*.ts"],
   "references": [
     { "path": "../../packages/collaboration-domain" },
-    { "path": "../../packages/contracts" }
+    { "path": "../../packages/context-core" },
+    { "path": "../../packages/contracts" },
+    { "path": "../../packages/index-core" }
   ]
 }

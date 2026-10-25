@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { errorEnvelopeSchema } from "./errors.ts";
 import { workspaceIdSchema } from "./ids.ts";
+import { repositoryIdentitySchema } from "./repository.ts";
 import { isoTimestampSchema } from "./schemas.ts";
 
 /** The protocol version the bridge and the desktop extension agree on. */
@@ -31,6 +32,7 @@ export const bridgeCommandSchema = z.enum([
   "process.launch",
   "process.stop",
   "git.status",
+  "git.identity",
 ]);
 
 export const bridgeWorkspaceSchema = z.strictObject({
@@ -101,9 +103,25 @@ export const gitStatusResultSchema = z.strictObject({
     .nullable(),
 });
 
+/**
+ * The local repository identity proposal, read from an approved workspace.
+ *
+ * Distinct from `git.status`, which answers "what is checked out" for the
+ * memory freshness resolver. This answers "which repository is this, and is it
+ * enough to link" — and it carries canonical remote URLs only, because the
+ * bridge is the last place a credential-bearing remote exists.
+ */
+export const gitIdentityPayloadSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+});
+
+export const gitIdentityResultSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  identity: repositoryIdentitySchema,
+});
+
 /** The identifier a request and its response share. */
 const requestIdSchema = z.string().min(1).max(64);
-
 export const bridgeRequestSchema = z.discriminatedUnion("command", [
   z.strictObject({
     id: requestIdSchema,
@@ -129,6 +147,11 @@ export const bridgeRequestSchema = z.discriminatedUnion("command", [
     id: requestIdSchema,
     command: z.literal("git.status"),
     payload: gitStatusPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.identity"),
+    payload: gitIdentityPayloadSchema,
   }),
 ]);
 
@@ -173,6 +196,8 @@ export type ProcessStopPayload = z.infer<typeof processStopPayloadSchema>;
 export type ProcessStopResult = z.infer<typeof processStopResultSchema>;
 export type GitStatusPayload = z.infer<typeof gitStatusPayloadSchema>;
 export type GitStatusResult = z.infer<typeof gitStatusResultSchema>;
+export type GitIdentityPayload = z.infer<typeof gitIdentityPayloadSchema>;
+export type GitIdentityResult = z.infer<typeof gitIdentityResultSchema>;
 export type BridgeRequest = z.infer<typeof bridgeRequestSchema>;
 export type BridgeResponse = z.infer<typeof bridgeResponseSchema>;
 export type BridgeSessionFile = z.infer<typeof bridgeSessionFileSchema>;

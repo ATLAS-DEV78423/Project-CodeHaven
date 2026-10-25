@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@codehaven/contracts": "workspace:*"
+    "@codehaven/contracts": "workspace:*",
+    "@codehaven/memory-core": "workspace:*"
   }
 }

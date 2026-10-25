@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { BRIDGE_SESSION_FILE_NAME, bridgeSessionDirectoryName } from "@codehaven/contracts";
 import * as vscode from "vscode";
 import { connectBridge } from "./bridge-client/client.ts";
+import { createApiClient } from "./session/api-client.ts";
 import { activateShell } from "./shell/activate.ts";
 import { createVsCodeHost } from "./shell/vscode-host.ts";
 
@@ -29,13 +30,34 @@ export function defaultSessionFilePath(): string {
  * bridge, and the bridge connects only when the user asks for it.
  */
 export function activate(context: vscode.ExtensionContext): void {
-  const configured = vscode.workspace
-    .getConfiguration("codehaven")
-    .get<string>("bridge.sessionFilePath", "");
+  const configuration = vscode.workspace.getConfiguration("codehaven");
+  const configured = configuration.get<string>("bridge.sessionFilePath", "");
   const sessionFilePath = configured || defaultSessionFilePath();
-  const host = createVsCodeHost();
+
+  /**
+   * The account, when this build is pointed at a server.
+   *
+   * An empty setting is the normal case for a build with no server, and a
+   * malformed one is a configuration mistake rather than a crash: activation
+   * continues without an account, and the sign-in command says why. Throwing here
+   * would take the whole extension down over one setting.
+   */
+  const baseUrl = configuration.get<string>("api.baseUrl", "");
+  let account: { readonly client: ReturnType<typeof createApiClient> } | undefined;
+  if (baseUrl !== "") {
+    try {
+      account = { client: createApiClient({ baseUrl }) };
+    } catch {
+      void vscode.window.showWarningMessage(
+        "codehaven.api.baseUrl is not an http(s) URL, so sign-in is unavailable.",
+      );
+    }
+  }
+
+  const host = createVsCodeHost(context);
   const controller = activateShell(host, {
     sessionFilePath,
+    ...(account === undefined ? {} : { account }),
     connect: (filePath) => connectBridge({ sessionFilePath: filePath }),
   });
   // The shell goes first, so it stops painting before the editor objects it

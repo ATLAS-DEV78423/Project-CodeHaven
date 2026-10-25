@@ -11,6 +11,8 @@ const packageDirectory = path.resolve(import.meta.dirname, "..");
 const manifestText = readFileSync(path.join(packageDirectory, "package.json"), "utf8");
 
 const manifest = JSON.parse(manifestText) as {
+  name: string;
+  publisher: string;
   main: string;
   type?: string;
   engines?: { vscode?: string };
@@ -31,6 +33,20 @@ const manifest = JSON.parse(manifestText) as {
 /** The contributed commands, in the order the manifest lists them. */
 const contributedCommands = (): string[] =>
   (manifest.contributes?.commands ?? []).map((entry) => entry.command);
+
+test("the manifest name is a valid VS Code extension name", () => {
+  // vsce rejects a name outside this pattern, and a scoped npm name
+  // (@scope/name) cannot be used as an extension id at all.
+  assert.match(
+    manifest.name,
+    /^[a-z0-9][a-z0-9-]*$/,
+    "the extension name must be lowercase alphanumeric with hyphens",
+  );
+});
+
+test("the extension id is publisher.name", () => {
+  assert.equal(`${manifest.publisher}.${manifest.name}`, "codehaven.desktop-extension");
+});
 
 test("the manifest points at the shipped bundle", () => {
   assert.equal(manifest.main, "./dist/extension.cjs");
@@ -53,17 +69,20 @@ test("the manifest contributes exactly the shell's commands", () => {
   assert.deepEqual(contributedCommands().slice().sort(), Object.values(COMMAND_IDS).slice().sort());
 });
 
-test("the manifest contributes the collaboration view", () => {
+test("the manifest contributes the collaboration, mission control and context preview views", () => {
   const containers = manifest.contributes?.viewsContainers?.activitybar ?? [];
   assert.deepEqual(
     containers.map((entry) => entry.id),
     ["codehaven"],
   );
 
+  // Every view is contributed, because each can be opened from the activity bar
+  // without running its command. A view the host paints but the manifest does
+  // not declare is a view that does not exist.
   const views = manifest.contributes?.views?.codehaven ?? [];
   assert.deepEqual(
     views.map((entry) => entry.id),
-    ["codehaven.collaboration"],
+    ["codehaven.collaboration", "codehaven.missionControl", "codehaven.contextPreview"],
   );
 });
 

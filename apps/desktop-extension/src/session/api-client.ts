@@ -1,0 +1,466 @@
+import { type AgentStartMemoryPackage, MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
+import {
+  contextManifestSchema,
+  excludedContextEntrySchema,
+  memoryManifestEntrySchema,
+  type WorkspaceRole,
+} from "@codehaven/contracts";
+
+/**
+ * The API client the editor uses.
+ *
+ * WHY THIS IS NOT IN THE BRIDGE
+ *
+ * The bridge is local IPC for Git and process launch; it never leaves the machine.
+ * This client talks to a server over the network with a credential, which is a
+ * different channel with a different threat model. Putting the two in one place
+ * would mean one place that has to get both right.
+ *
+ * THREE RULES, EACH WITH A TEST
+ *
+ * **The token travels in one place: the `Authorization` header.** Not in a query
+ * string (proxy logs, browser history, `Referer`), not in a path (server logs), not
+ * in an error message (bug reports), not in a thrown exception (crash reporters).
+ * A failure carries a fixed sentence and a kind, never the request.
+ *
+ * **A path cannot leave the configured origin.** `get` takes a path and resolves it
+ * against the base URL, then refuses anything whose origin differs — `//evil.example`
+ * and `https://evil.example/x` both resolve elsewhere, and a client that would send a
+ * bearer token to whatever a caller typed is a token exfiltration primitive.
+ *
+ * **A failure is typed, and the caller decides what to say.** "The server refused the
+ * credential" and "the server could not be reached" lead to different next actions,
+ * and a client that collapses them into one `Error` string forces every caller to
+ * parse prose.
+ *
+ * WHAT IT DOES NOT DO
+ *
+ * No retry, no queue, no caching. A retry policy belongs to whatever owns the
+ * credential's lifetime (`credential.ts` refreshes once, then signs out), and a
+ * client that retried on its own would multiply a server's rate limiter by the number
+ * of call sites.
+ */
+
+/** A device session, as the API issues it. */
+export type ApiSession = {
+  readonly deviceId: string;
+  readonly userId: string;
+  /**
+   * `null` until the device is bound to a workspace.
+   *
+   * One shape before and after `select`, deliberately: a client that had to parse
+   * two bodies would have two places to get wrong.
+   */
+  readonly workspaceId: string | null;
+  readonly role: WorkspaceRole | null;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+  readonly accessExpiresAt: string;
+  readonly refreshExpiresAt: string;
+};
+
+/** One workspace the caller belongs to, as `GET /v1/me` reports it. */
+export type ApiWorkspace = {
+  readonly workspaceId: string;
+  readonly name: string;
+  readonly role: WorkspaceRole;
+};
+
+/** What `GET /v1/me` reports about the caller. */
+export type ApiMe = {
+  readonly userId: string;
+  readonly workspaceId: string | null;
+  readonly workspaces: readonly ApiWorkspace[];
+};
+
+/**
+ * What the client tells the server before an agent starts.
+ *
+ * `freshness` is opaque here on purpose: only the machine with the checkout can
+ * check an anchor, so the client computes it and the client is the only party
+ * that could be wrong about it. This type says "an array of whatever the
+ * freshness check produced", not "an array this client can interpret".
+ */
+export type AgentStartRequest = {
+  readonly sessionId: string;
+  readonly laneId: string;
+  readonly userPrompt: string;
+  readonly sessionGoal?: string;
+  readonly freshness: readonly unknown[];
+};
+
+export type ApiFailureKind =
+  | "unauthorized"
+  | "forbidden"
+  | "not_found"
+  | "rate_limited"
+  | "invalid"
+  | "unavailable"
+  | "malformed";
+
+/** A failure the caller can act on, and a sentence it may show. */
+export type ApiFailure = {
+  readonly kind: ApiFailureKind;
+  readonly message: string;
+};
+
+export type ApiResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly failure: ApiFailure };
+
+export type ApiClient = {
+  readonly signIn: (credentials: {
+    readonly email: string;
+    readonly password: string;
+  }) => Promise<ApiResult<ApiSession>>;
+  readonly me: (accessToken: string) => Promise<ApiResult<ApiMe>>;
+  /** Binds the device to a workspace. The same access token then carries it. */
+  readonly selectWorkspace: (
+    accessToken: string,
+    workspaceId: string,
+  ) => Promise<ApiResult<{ readonly workspaceId: string; readonly role: WorkspaceRole }>>;
+  readonly refresh: (refreshToken: string) => Promise<ApiResult<ApiSession>>;
+  readonly signOut: (accessToken: string) => Promise<ApiResult<{ readonly signedOut: true }>>;
+  /** An authenticated GET. `path` is resolved against the base URL and cannot escape it. */
+  readonly get: (accessToken: string, path: string) => Promise<ApiResult<unknown>>;
+  /**
+   * The agent-start package: the prompt a fresh agent is given, the manifest of
+   * what it was offered, and the memories the server withheld.
+   */
+  readonly agentStart: (
+    accessToken: string,
+    workspaceId: string,
+    body: AgentStartRequest,
+  ) => Promise<ApiResult<AgentStartMemoryPackage>>;
+};
+
+/** The sentence a caller may show for each kind. Fixed, so nothing leaks through. */
+const MESSAGE: Readonly<Record<ApiFailureKind, string>> = {
+  unauthorized: "the server refused the credential",
+  forbidden: "this account does not have access to that",
+  not_found: "the server does not have that",
+  rate_limited: "too many attempts; try again shortly",
+  invalid: "the server rejected the request",
+  unavailable: "the server could not be reached",
+  malformed: "the server answered with something this build cannot read",
+};
+
+const failure = (kind: ApiFailureKind): { readonly ok: false; readonly failure: ApiFailure } => ({
+  ok: false,
+  failure: { kind, message: MESSAGE[kind] },
+});
+
+const ROLES: readonly WorkspaceRole[] = ["owner", "editor", "commenter", "viewer"];
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const asString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined;
+
+/**
+ * The session body, validated field by field.
+ *
+ * Nothing is spread: a body that is not the shape this build knows is `malformed`,
+ * not a half-populated credential. `workspaceId` and `role` are the two fields that
+ * are legitimately `null` before a workspace is selected, and they are accepted as
+ * `null` explicitly rather than by omission — a missing key is a different answer.
+ */
+const parseSession = (value: unknown): ApiSession | undefined => {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const deviceId = asString(value.deviceId);
+  const userId = asString(value.userId);
+  const accessToken = asString(value.accessToken);
+  const refreshToken = asString(value.refreshToken);
+  const accessExpiresAt = asString(value.accessExpiresAt);
+  const refreshExpiresAt = asString(value.refreshExpiresAt);
+
+  if (
+    deviceId === undefined ||
+    userId === undefined ||
+    accessToken === undefined ||
+    refreshToken === undefined ||
+    accessExpiresAt === undefined ||
+    refreshExpiresAt === undefined
+  ) {
+    return undefined;
+  }
+
+  const workspaceId = value.workspaceId === null ? null : asString(value.workspaceId);
+  const role =
+    value.role === null ? null : ROLES.includes(value.role as WorkspaceRole)
+      ? (value.role as WorkspaceRole)
+      : undefined;
+
+  if (workspaceId === undefined || role === undefined) {
+    return undefined;
+  }
+
+  return {
+    deviceId,
+    userId,
+    workspaceId,
+    role,
+    accessToken,
+    refreshToken,
+    accessExpiresAt,
+    refreshExpiresAt,
+  };
+};
+
+const parseMe = (value: unknown): ApiMe | undefined => {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const userId = asString(value.userId);
+  if (userId === undefined) {
+    return undefined;
+  }
+  const workspaceId = value.workspaceId === null ? null : asString(value.workspaceId);
+  if (workspaceId === undefined || !Array.isArray(value.workspaces)) {
+    return undefined;
+  }
+
+  const workspaces: ApiWorkspace[] = [];
+  for (const row of value.workspaces) {
+    if (!isObject(row)) {
+      return undefined;
+    }
+    const id = asString(row.workspaceId);
+    const name = asString(row.name);
+    const role = ROLES.includes(row.role as WorkspaceRole)
+      ? (row.role as WorkspaceRole)
+      : undefined;
+    if (id === undefined || name === undefined || role === undefined) {
+      return undefined;
+    }
+    workspaces.push({ workspaceId: id, name, role });
+  }
+
+  return { userId, workspaceId, workspaces };
+};
+
+/**
+ * The agent-start package, checked by the contract's own schemas.
+ *
+ * Each half is validated by the schema that defines it rather than by hand: the
+ * manifest, the memory entries and the excluded list are three separate claims,
+ * and a package whose prompt is readable while its excluded list is not would
+ * reach the preview saying "nothing was withheld" when the truth is "this build
+ * could not read what was withheld". That is the one error this surface cannot
+ * afford, so the whole package is `malformed` if any part of it is.
+ *
+ * `promptVersion` is compared, not merely read. It is the version of the prose
+ * the package carries, and this build knows one: a package from a version it
+ * does not know would be rendered as if it were the one it does.
+ */
+const parseAgentStart = (value: unknown): AgentStartMemoryPackage | undefined => {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const promptVersion = asString(value.promptVersion);
+  const renderedInstructions = asString(value.renderedInstructions);
+  const promptHash = asString(value.promptHash);
+  if (
+    promptVersion !== MEMORY_PROMPT_VERSION ||
+    renderedInstructions === undefined ||
+    promptHash === undefined
+  ) {
+    return undefined;
+  }
+
+  const approvedMemory = memoryManifestEntrySchema.array().safeParse(value.approvedMemory);
+  const contextManifest = contextManifestSchema.safeParse(value.contextManifest);
+  const excluded = excludedContextEntrySchema.array().safeParse(value.excluded);
+  if (!approvedMemory.success || !contextManifest.success || !excluded.success) {
+    return undefined;
+  }
+
+  return {
+    promptVersion,
+    renderedInstructions,
+    approvedMemory: approvedMemory.data,
+    contextManifest: contextManifest.data,
+    promptHash,
+    excluded: excluded.data,
+  };
+};
+
+/** The status code's meaning, as a kind. */
+const kindOfStatus = (status: number): ApiFailureKind | undefined => {
+  if (status === 400) return "invalid";
+  if (status === 401) return "unauthorized";
+  if (status === 403) return "forbidden";
+  if (status === 404) return "not_found";
+  if (status === 429) return "rate_limited";
+  if (status >= 500) return "unavailable";
+  return undefined;
+};
+
+export type ApiClientOptions = {
+  /** The server root, e.g. `http://127.0.0.1:8787`. */
+  readonly baseUrl: string;
+  /** Injected so a test can observe the request, and so a caller can reuse one. */
+  readonly fetch?: typeof globalThis.fetch;
+  /** A hung request blocks a command, and the editor has no cancel. */
+  readonly timeoutMs?: number;
+};
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+/**
+ * Create a client bound to one server.
+ *
+ * The base URL is parsed once: a caller that passes something that is not an
+ * absolute `http(s)` URL gets a thrown error at construction, because every request
+ * this client makes would otherwise be a bug found later.
+ */
+export const createApiClient = (options: ApiClientOptions): ApiClient => {
+  const base = new URL(options.baseUrl);
+  if (base.protocol !== "http:" && base.protocol !== "https:") {
+    throw new Error("the API base URL must be http or https");
+  }
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  /**
+   * One request, and the failure it produced.
+   *
+   * `path` is resolved against the base and checked: a path that escapes the origin
+   * is refused before any header is attached.
+   */
+  const request = async (input: {
+    readonly method: "GET" | "POST";
+    readonly path: string;
+    readonly accessToken?: string;
+    readonly body?: unknown;
+  }): Promise<{ readonly status: number; readonly body: unknown } | { readonly failure: ApiFailure }> => {
+    let url: URL;
+    try {
+      url = new URL(input.path, base);
+    } catch {
+      return { failure: { kind: "invalid", message: MESSAGE.invalid } };
+    }
+    if (url.origin !== base.origin) {
+      // A token that follows a caller-supplied URL is a token sent to whoever the
+      // caller names. The refusal happens here, before the header exists.
+      return { failure: { kind: "invalid", message: MESSAGE.invalid } };
+    }
+
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (input.accessToken !== undefined) {
+      headers.authorization = `Bearer ${input.accessToken}`;
+    }
+    if (input.body !== undefined) {
+      headers["content-type"] = "application/json";
+    }
+
+    let response: Response;
+    try {
+      response = await doFetch(url, {
+        method: input.method,
+        headers,
+        ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch {
+      // A refused connection, a DNS failure and a timeout are one answer to the
+      // caller: nothing was learned about the server's state.
+      return { failure: { kind: "unavailable", message: MESSAGE.unavailable } };
+    }
+
+    const kind = kindOfStatus(response.status);
+    if (kind !== undefined) {
+      // The body is not read. A server's error body can echo the request, and the
+      // request contains the token; the status is the whole answer the caller needs.
+      void response.body?.cancel();
+      return { failure: { kind, message: MESSAGE[kind] } };
+    }
+    if (!response.ok) {
+      void response.body?.cancel();
+      return { failure: { kind: "malformed", message: MESSAGE.malformed } };
+    }
+
+    try {
+      return { status: response.status, body: await response.json() };
+    } catch {
+      return { failure: { kind: "malformed", message: MESSAGE.malformed } };
+    }
+  };
+
+  /** One request whose body is parsed by `parse`, or `malformed`. */
+  const requestParsed = async <T>(
+    input: Parameters<typeof request>[0],
+    parse: (value: unknown) => T | undefined,
+  ): Promise<ApiResult<T>> => {
+    const answer = await request(input);
+    if ("failure" in answer) {
+      return { ok: false, failure: answer.failure };
+    }
+    const parsed = parse(answer.body);
+    return parsed === undefined
+      ? failure("malformed")
+      : { ok: true, value: parsed };
+  };
+
+  return {
+    signIn: (credentials) =>
+      requestParsed(
+        { method: "POST", path: "/v1/auth/sign-in", body: credentials },
+        parseSession,
+      ),
+
+    me: (accessToken) =>
+      requestParsed({ method: "GET", path: "/v1/me", accessToken }, parseMe),
+
+    selectWorkspace: (accessToken, workspaceId) =>
+      requestParsed(
+        {
+          method: "POST",
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/select`,
+          accessToken,
+        },
+        (value) => {
+          if (!isObject(value)) {
+            return undefined;
+          }
+          const selected = asString(value.workspaceId);
+          const role = ROLES.includes(value.role as WorkspaceRole)
+            ? (value.role as WorkspaceRole)
+            : undefined;
+          return selected === undefined || role === undefined
+            ? undefined
+            : { workspaceId: selected, role };
+        },
+      ),
+
+    refresh: (refreshToken) =>
+      requestParsed(
+        { method: "POST", path: "/v1/auth/refresh", body: { refreshToken } },
+        parseSession,
+      ),
+
+    signOut: (accessToken) =>
+      requestParsed({ method: "POST", path: "/v1/auth/sign-out", accessToken }, (value) =>
+        isObject(value) && value.signedOut === true ? { signedOut: true as const } : undefined,
+      ),
+
+    get: async (accessToken, path) => {
+      const answer = await request({ method: "GET", path, accessToken });
+      return "failure" in answer ? { ok: false, failure: answer.failure } : { ok: true, value: answer.body };
+    },
+
+    agentStart: (accessToken, workspaceId, body) =>
+      requestParsed(
+        {
+          method: "POST",
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/memory/agent-start`,
+          accessToken,
+          body,
+        },
+        parseAgentStart,
+      ),
+  };
+};

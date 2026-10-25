@@ -70,12 +70,20 @@ const memoryReasonCodeSchema = z
  *
  * The event log is workspace-scoped and is replayed by every client of that
  * workspace, so a private scope in a payload would publish a private memory.
+ *
+ * `portable_user` is private here, and that is not a judgement call: the
+ * authorization layer already treats it as owned (`ownerOf` and `isPrivate` in
+ * `collaboration-domain`'s memory policy both list it beside `user_private`),
+ * and its name describes where the copy travels — with the user, between
+ * workspaces — not who may read it. Leaving it out of this predicate would have
+ * made the one scope designed to follow a person the one scope that leaks to a
+ * workspace.
  */
 const rejectPrivateScope = (
   scope: z.infer<typeof memoryScopeSchema>,
   addIssue: (path: (string | number)[], message: string) => void,
 ): void => {
-  if (scope === "agent_private" || scope === "user_private") {
+  if (scope === "agent_private" || scope === "user_private" || scope === "portable_user") {
     addIssue(["scope"], "a shared event must not carry a private scope");
   }
 };

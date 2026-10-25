@@ -100,6 +100,8 @@ never import from it and never patch the editor core from here.
 - `docs/superpowers/plans/` — implementation plans, one per increment
 - `docs/superpowers/specs/` — the design spec each plan argues from
 - `docs/handoffs/` — session handoffs: state, rulings, open decisions
+- `docs/evidence/` — one bundle per checkpoint gate: the command, the result it produced, and what it
+  does not prove. A checkpoint's gate is closed by a bundle here, not by a status table.
 - `.opencode/` — Memorix integration files (plugin, skills) for this project
 - `packages/contracts/` — the wire-shape authority (zod schemas); source files land with CP1.2
 - `packages/collaboration-domain/` — the pure coordination engine (claims, handoffs, checkpoints, replay)

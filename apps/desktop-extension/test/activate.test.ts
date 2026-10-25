@@ -1,20 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { ApiClient, ApiFailure, ApiResult, ApiSession } from "../src/session/api-client.ts";
+import type { ContextPreviewPresentation } from "../src/session/context-preview.ts";
+import { CREDENTIAL_KEY, type SecretStore } from "../src/session/credential.ts";
 import { activateShell } from "../src/shell/activate.ts";
 import { COMMAND_IDS } from "../src/shell/commands.ts";
-import type { ShellHost } from "../src/shell/host.ts";
+import type {
+  MissionControlPresentation,
+  ShellHost,
+  ShellInputOptions,
+  ShellPickItem,
+} from "../src/shell/host.ts";
 import type { ShellViewItem, StatusBarPresentation } from "../src/shell/model.ts";
 
 /** The session file the shell is configured with. */
 const SESSION_FILE_PATH = "/tmp/codehaven/session.json";
+
+/** The instant the shell is told it is, so the surface is reproducible. */
+const NOW = new Date("2026-10-24T15:00:00.000Z");
 
 /** One recorded call of the fake host. */
 type RecordedCall =
   | { name: "registerCommand"; id: string }
   | { name: "setStatusBar"; presentation: StatusBarPresentation }
   | { name: "setViewItems"; items: readonly ShellViewItem[] }
+  | { name: "setMissionControl"; presentation: MissionControlPresentation }
+  | { name: "setContextPreview"; presentation: ContextPreviewPresentation }
+  | { name: "revealMissionControl" }
+  | { name: "revealContextPreview" }
   | { name: "showInformation"; message: string }
-  | { name: "showWarning"; message: string };
+  | { name: "showWarning"; message: string }
+  | { name: "input"; options: ShellInputOptions }
+  | { name: "pick"; items: readonly ShellPickItem[] };
 
 /**
  * A fake host that records every call.
@@ -22,10 +39,21 @@ type RecordedCall =
  * The host knows whether the workspace is trusted and when the trust is
  * granted, so the test can drive both the trust and the commands.
  */
-const createFakeHost = (options: { folders?: string[]; trusted?: boolean } = {}) => {
+const createFakeHost = (
+  options: {
+    folders?: string[];
+    trusted?: boolean;
+    /** The answers the prompts give, in order. `undefined` cancels. */
+    answers?: (string | undefined)[];
+    /** The item the picker chooses, by id. `undefined` dismisses it. */
+    choice?: string;
+  } = {},
+) => {
   const calls: RecordedCall[] = [];
   const handlers = new Map<string, () => void | Promise<void>>();
   const trustListeners: Array<() => void> = [];
+  const secrets = new Map<string, string>();
+  const answers = [...(options.answers ?? [])];
   let trusted = options.trusted ?? true;
 
   const host: ShellHost = {
@@ -50,11 +78,40 @@ const createFakeHost = (options: { folders?: string[]; trusted?: boolean } = {})
     setViewItems: (items) => {
       calls.push({ name: "setViewItems", items });
     },
+    setMissionControl: (presentation) => {
+      calls.push({ name: "setMissionControl", presentation });
+    },
+    setContextPreview: (presentation) => {
+      calls.push({ name: "setContextPreview", presentation });
+    },
+    revealMissionControl: () => {
+      calls.push({ name: "revealMissionControl" });
+    },
+    revealContextPreview: () => {
+      calls.push({ name: "revealContextPreview" });
+    },
     showInformation: (message) => {
       calls.push({ name: "showInformation", message });
     },
     showWarning: (message) => {
       calls.push({ name: "showWarning", message });
+    },
+    secrets: {
+      get: async (key) => secrets.get(key),
+      store: async (key, value) => {
+        secrets.set(key, value);
+      },
+      delete: async (key) => {
+        secrets.delete(key);
+      },
+    } satisfies SecretStore,
+    input: async (inputOptions) => {
+      calls.push({ name: "input", options: inputOptions });
+      return answers.shift();
+    },
+    pick: async (items) => {
+      calls.push({ name: "pick", items });
+      return options.choice;
     },
   };
 
@@ -66,6 +123,7 @@ const createFakeHost = (options: { folders?: string[]; trusted?: boolean } = {})
     host,
     calls,
     callsOf,
+    secrets,
     trustListenerCount: () => trustListeners.length,
     grantTrust: () => {
       trusted = true;
@@ -83,6 +141,18 @@ const createFakeHost = (options: { folders?: string[]; trusted?: boolean } = {})
       const last = callsOf("setViewItems").at(-1);
       assert.ok(last !== undefined, "no view items were set");
       return last.items;
+    },
+    /** The Mission Control surface of the last paint. */
+    lastMissionControl: (): MissionControlPresentation => {
+      const last = callsOf("setMissionControl").at(-1);
+      assert.ok(last !== undefined, "Mission Control was never painted");
+      return last.presentation;
+    },
+    /** The context preview surface of the last paint. */
+    lastContextPreview: (): ContextPreviewPresentation => {
+      const last = callsOf("setContextPreview").at(-1);
+      assert.ok(last !== undefined, "the context preview was never painted");
+      return last.presentation;
     },
   };
 };
@@ -116,13 +186,107 @@ const defer = () => {
   return { promise, resolve: settle };
 };
 
+/** Let the shell's fire-and-forget restore settle. */
+const flush = async (): Promise<void> => {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+};
+
+const DEVICE_SESSION: ApiSession = {
+  deviceId: "11111111-1111-4111-8111-111111111111",
+  userId: "22222222-2222-4222-8222-222222222222",
+  workspaceId: null,
+  role: null,
+  accessToken: "access-token-value",
+  refreshToken: "refresh-token-value",
+  accessExpiresAt: "2026-10-24T16:00:00.000Z",
+  refreshExpiresAt: "2026-11-23T15:00:00.000Z",
+};
+
+/** A fake API client: enough of it to sign in, list workspaces and sign out. */
+const createFakeApi = (
+  script: {
+    signIn?: ApiResult<ApiSession>;
+    me?: ApiResult<{ userId: string; workspaceId: string | null; workspaces: readonly { workspaceId: string; name: string; role: "editor" }[] }>;
+    select?: ApiResult<{ workspaceId: string; role: "editor" }>;
+    signOut?: ApiResult<{ signedOut: true }>;
+    /** The body `get` answers with, by path. A path with no entry is a 404. */
+    gets?: Record<string, unknown>;
+    /** The failure `get` answers with, whatever the path. */
+    getFailure?: ApiFailure;
+  } = {},
+) => {
+  const calls: string[] = [];
+  const client: ApiClient = {
+    signIn: async () => {
+      calls.push("signIn");
+      return script.signIn ?? { ok: false, failure: { kind: "unauthorized", message: "refused" } };
+    },
+    me: async () => {
+      calls.push("me");
+      return (
+        script.me ?? {
+          ok: true,
+          value: { userId: DEVICE_SESSION.userId, workspaceId: null, workspaces: [] },
+        }
+      );
+    },
+    selectWorkspace: async (_token, workspaceId) => {
+      calls.push(`select:${workspaceId}`);
+      return script.select ?? { ok: true, value: { workspaceId, role: "editor" } };
+    },
+    refresh: async () => {
+      calls.push("refresh");
+      return { ok: false, failure: { kind: "unauthorized", message: "refused" } };
+    },
+    signOut: async () => {
+      calls.push("signOut");
+      return script.signOut ?? { ok: true, value: { signedOut: true } };
+    },
+    get: async (_token, path) => {
+      calls.push(`get:${path}`);
+      if (script.getFailure !== undefined) {
+        return { ok: false, failure: script.getFailure };
+      }
+      const body = script.gets?.[path];
+      return body === undefined
+        ? { ok: false, failure: { kind: "not_found", message: "the server does not have that" } }
+        : { ok: true, value: body };
+    },
+    // The context-preview flow is not wired into the shell yet; the stub keeps
+    // the fake satisfying the client until it is.
+    agentStart: async () => {
+      calls.push("agentStart");
+      return { ok: false, failure: { kind: "invalid", message: "unused" } };
+    },
+  };
+  return { client, calls };
+};
+
 /** A shell with a fake host and a fake connect. */
-const setup = (options: { folders?: string[]; trusted?: boolean } = {}) => {
+const setup = (
+  options: {
+    folders?: string[];
+    trusted?: boolean;
+    answers?: (string | undefined)[];
+    choice?: string;
+    stored?: ApiSession;
+    api?: ReturnType<typeof createFakeApi>;
+  } = {},
+) => {
   const fake = createFakeHost(options);
+  if (options.stored !== undefined) {
+    fake.secrets.set(CREDENTIAL_KEY, JSON.stringify(options.stored));
+  }
   const transport = createFakeClient();
   const connectCalls: string[] = [];
   const controller = activateShell(fake.host, {
     sessionFilePath: SESSION_FILE_PATH,
+    // A frozen clock: the surface carries an instant, and a test that reads the
+    // real one can only assert on shapes.
+    now: () => NOW,
+    ...(options.api === undefined ? {} : { account: { client: options.api.client } }),
     connect: async (sessionFilePath) => {
       connectCalls.push(sessionFilePath);
       return transport.client;
@@ -138,7 +302,7 @@ const bridgeItem = (items: readonly ShellViewItem[]) => {
   return found;
 };
 
-test("activation registers exactly the four command ids", () => {
+test("activation registers exactly the six command ids", () => {
   const { callsOf, controller } = setup();
 
   const registered = callsOf("registerCommand");
@@ -150,7 +314,7 @@ test("activation registers exactly the four command ids", () => {
   controller.dispose();
 });
 
-test("activation registers no command outside the four ids", () => {
+test("activation registers no command outside the six ids", () => {
   const { callsOf, controller } = setup();
 
   const known = new Set<string>(Object.values(COMMAND_IDS));
@@ -211,14 +375,14 @@ test("disconnecting returns to idle and closes the transport", async () => {
   controller.dispose();
 });
 
-test("the sign-in command says it is not available yet", async () => {
+test("the sign-in command says which setting it needs when there is no server", async () => {
   const { callsOf, run, controller } = setup();
 
   await run(COMMAND_IDS.signIn);
 
   const messages = callsOf("showInformation");
   assert.equal(messages.length, 1);
-  assert.match(messages[0]?.message ?? "", /sign-in is not available/i);
+  assert.match(messages[0]?.message ?? "", /codehaven\.api\.baseUrl/);
   assert.equal(callsOf("showWarning").length, 0);
   assert.equal(callsOf("setStatusBar").length, 1);
   assert.equal(callsOf("setViewItems").length, 1);
@@ -226,17 +390,57 @@ test("the sign-in command says it is not available yet", async () => {
   controller.dispose();
 });
 
-test("the mission control command says it is not available yet", async () => {
-  const { callsOf, run, controller } = setup();
+test("Mission Control is painted at activation, and the command repaints it", async () => {
+  const { callsOf, run, controller, lastMissionControl } = setup();
+
+  // Painted before any command runs: the view is contributed, so it can be
+  // opened from the activity bar, and an unpainted view would say "not loaded"
+  // when the truth is "nothing to load".
+  const first = lastMissionControl();
+  assert.equal(first.nextAction.id, "sign-in");
+  assert.equal(first.empty, true);
+  assert.deepEqual(first.sections, []);
+  assert.equal(callsOf("setMissionControl").length, 1);
 
   await run(COMMAND_IDS.openMissionControl);
 
-  const messages = callsOf("showInformation");
-  assert.equal(messages.length, 1);
-  assert.match(messages[0]?.message ?? "", /mission control is not available/i);
-  assert.equal(callsOf("showWarning").length, 0);
-  assert.equal(callsOf("setStatusBar").length, 1);
-  assert.equal(callsOf("setViewItems").length, 1);
+  assert.equal(callsOf("setMissionControl").length, 2);
+  assert.equal(callsOf("revealMissionControl").length, 1);
+  // The placeholder is gone. Opening the surface must not pop a message saying
+  // the surface does not exist.
+  assert.equal(callsOf("showInformation").length, 0);
+  assert.equal(lastMissionControl().nextAction.id, "sign-in");
+  assert.match(lastMissionControl().nextAction.text, /Sign in to see your sessions/);
+
+  controller.dispose();
+});
+
+test("the context preview is painted at activation, and explains its empty state", () => {
+  const { callsOf, lastContextPreview, controller } = setup();
+
+  // Painted before any command runs: the view is contributed, so it can be
+  // opened from the activity bar, and an unpainted tree would read as "not
+  // loaded" when the truth is "nothing to load yet".
+  const first = lastContextPreview();
+  assert.equal(first.empty, true);
+  assert.match(first.notice ?? "", /Nothing to preview yet/);
+  assert.deepEqual(first.sections, []);
+  assert.match(first.subtitle, /0 memory · 0 index hits/);
+  assert.equal(callsOf("setContextPreview").length, 1);
+
+  controller.dispose();
+});
+
+test("opening the context preview repaints it and reveals the view", async () => {
+  const { run, callsOf, lastContextPreview, controller } = setup();
+
+  await run(COMMAND_IDS.openContextPreview);
+
+  assert.equal(callsOf("setContextPreview").length, 2);
+  assert.equal(callsOf("revealContextPreview").length, 1);
+  assert.equal(lastContextPreview().empty, true);
+  // Revealing a view must not pop a message saying the surface does not exist.
+  assert.equal(callsOf("showInformation").length, 0);
 
   controller.dispose();
 });
@@ -377,4 +581,339 @@ test("a command that runs after the dispose does nothing", async () => {
   assert.equal(callsOf("setViewItems").length, before);
   assert.equal(callsOf("showWarning").length, 0);
   assert.equal(callsOf("showInformation").length, 0);
+});
+
+/**
+ * The account wiring: what the shell paints once it holds a credential.
+ *
+ * The flow itself is `account.test.ts`. These tests are about the surface: three
+ * states, and the middle one must not read as "signed out".
+ */
+
+const WORKSPACE = "44444444-4444-4444-8444-444444444444";
+
+test("a build with no server keeps saying so when asked to sign in", async () => {
+  const { run, callsOf, controller } = setup();
+
+  await run(COMMAND_IDS.signIn);
+
+  const information = callsOf("showInformation");
+  assert.equal(information.length, 1);
+  assert.match(information[0]?.message ?? "", /not connected to a server/);
+  controller.dispose();
+});
+
+test("activation restores a stored credential and paints the signed-in surface", async () => {
+  const api = createFakeApi();
+  const { callsOf, controller } = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+  });
+
+  await flush();
+
+  // Signed in, with a workspace, and no session loaded: the surface asks for a
+  // session, not for a sign-in.
+  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "no-session");
+  controller.dispose();
+});
+
+test("an account in no workspace is told to ask for an invite, not to sign in again", async () => {
+  const api = createFakeApi();
+  const { callsOf, controller } = setup({ stored: DEVICE_SESSION, api });
+
+  await flush();
+
+  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "no-workspace");
+  controller.dispose();
+});
+
+test("signing in paints the session surface and stores the credential", async () => {
+  const api = createFakeApi({
+    signIn: { ok: true, value: DEVICE_SESSION },
+    me: {
+      ok: true,
+      value: {
+        userId: DEVICE_SESSION.userId,
+        workspaceId: null,
+        workspaces: [{ workspaceId: WORKSPACE, name: "Codehaven", role: "editor" }],
+      },
+    },
+    select: { ok: true, value: { workspaceId: WORKSPACE, role: "editor" } },
+  });
+  const { run, callsOf, secrets, controller } = setup({
+    answers: ["ada@example.com", "correct horse"],
+    api,
+  });
+
+  await run(COMMAND_IDS.signIn);
+
+  assert.deepEqual(api.calls, ["signIn", "me", `select:${WORKSPACE}`]);
+  assert.equal(secrets.has(CREDENTIAL_KEY), true);
+  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "no-session");
+  controller.dispose();
+});
+
+test("a refused sign-in paints signed-out and says why", async () => {
+  const api = createFakeApi();
+  const { run, callsOf, secrets, controller } = setup({
+    answers: ["ada@example.com", "wrong"],
+    api,
+  });
+
+  await run(COMMAND_IDS.signIn);
+
+  assert.equal(secrets.has(CREDENTIAL_KEY), false);
+  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "sign-in");
+  assert.equal(callsOf("showWarning").length, 1);
+  controller.dispose();
+});
+
+test("signing out clears the credential and returns to the signed-out surface", async () => {
+  const api = createFakeApi();
+  const { run, callsOf, secrets, controller } = setup({ stored: DEVICE_SESSION, api });
+  await flush();
+
+  await run(COMMAND_IDS.signOut);
+
+  assert.deepEqual(api.calls.includes("signOut"), true);
+  assert.equal(secrets.has(CREDENTIAL_KEY), false);
+  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "sign-in");
+  controller.dispose();
+});
+
+test("signing out when nothing is signed in says so and asks nothing of the server", async () => {
+  const api = createFakeApi();
+  const { run, callsOf, controller } = setup({ api });
+
+  await run(COMMAND_IDS.signOut);
+
+  assert.deepEqual(api.calls, []);
+  assert.equal(callsOf("showInformation").length, 1);
+  controller.dispose();
+});
+
+test("signing in twice does not replace a working credential with a prompt", async () => {
+  const api = createFakeApi();
+  const { run, callsOf, controller } = setup({ stored: DEVICE_SESSION, api });
+  await flush();
+
+  await run(COMMAND_IDS.signIn);
+
+  // No second sign-in reached the client, and the user was told why.
+  assert.equal(api.calls.includes("signIn"), false);
+  assert.match(callsOf("showInformation").at(-1)?.message ?? "", /already signed in/);
+  controller.dispose();
+});
+
+/**
+ * The load: what the surface shows once a read of the control plane has
+ * happened.
+ *
+ * The read itself is `control-plane.test.ts`, against a real HTTP server.
+ * These tests are about the shell: when the read happens, what a failure
+ * paints, and what survives a sign-out.
+ */
+
+const CONTROL_PLANE_SESSION = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+const CONTROL_PLANE_BASE = `/v1/workspaces/${WORKSPACE}`;
+
+/** The seven bodies a workspace with one open session serves. */
+const controlPlaneBodies = (removed?: boolean): Record<string, unknown> => ({
+  [`${CONTROL_PLANE_BASE}/sessions`]: {
+    sessions: [
+      {
+        sessionId: CONTROL_PLANE_SESSION,
+        workspaceId: WORKSPACE,
+        goal: "Close the gate",
+        baseCommit: "0123456789abcdef0123456789abcdef01234567",
+        state: "open",
+        createdBy: DEVICE_SESSION.userId,
+        createdAt: "2026-10-24T12:00:00.000Z",
+      },
+    ],
+  },
+  [`${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}`]: {
+    session: {
+      sessionId: CONTROL_PLANE_SESSION,
+      workspaceId: WORKSPACE,
+      goal: "Close the gate",
+      baseCommit: "0123456789abcdef0123456789abcdef01234567",
+      state: "open",
+      createdBy: DEVICE_SESSION.userId,
+      createdAt: "2026-10-24T12:00:00.000Z",
+    },
+    participants: [
+      {
+        userId: DEVICE_SESSION.userId,
+        role: "editor",
+        joinedAt: "2026-10-24T12:00:02.000Z",
+        ...(removed === true ? { removedAt: "2026-10-24T13:00:00.000Z" } : {}),
+      },
+    ],
+  },
+  [`${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}/lanes`]: { lanes: [] },
+  [`${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}/plan`]: {
+    steps: [
+      {
+        stepId: "55555555-5555-4555-8555-555555555555",
+        ordinal: 1,
+        title: "Write the surface",
+        state: "pending",
+        version: 1,
+      },
+    ],
+    dependencies: [],
+  },
+  [`${CONTROL_PLANE_BASE}/activity?after=0`]: { events: [] },
+  [`${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}/comments?includeResolved=true`]: {
+    comments: [],
+  },
+  [`${CONTROL_PLANE_BASE}/presence?sessionId=${CONTROL_PLANE_SESSION}`]: { presence: [] },
+});
+
+/** A shell signed into the workspace, with the control plane served. */
+const signedIn = (script: Parameters<typeof createFakeApi>[0] = {}) => {
+  const api = createFakeApi({ gets: controlPlaneBodies(), ...script });
+  return { api, ...setup({ stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" }, api }) };
+};
+
+test("opening Mission Control reads the control plane and paints the session", async () => {
+  const { run, callsOf, api, controller } = signedIn();
+  await flush();
+
+  await run(COMMAND_IDS.openMissionControl);
+  await flush();
+
+  // The session another client created is the one the surface names, and the
+  // next action is the one the plan derives — not "no session is open".
+  const surface = callsOf("setMissionControl").at(-1)?.presentation;
+  assert.equal(surface?.title, "Close the gate");
+  assert.match(surface?.subtitle ?? "", new RegExp(CONTROL_PLANE_SESSION.slice(0, 8)));
+  assert.equal(surface?.nextAction.id, "start-next-step");
+  // Seven reads, in the order the reader makes them.
+  assert.deepEqual(
+    api.calls.filter((call) => call.startsWith("get:")),
+    [
+      `get:${CONTROL_PLANE_BASE}/sessions`,
+      `get:${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}`,
+      `get:${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}/lanes`,
+      `get:${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}/plan`,
+      `get:${CONTROL_PLANE_BASE}/activity?after=0`,
+      `get:${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}/comments?includeResolved=true`,
+      `get:${CONTROL_PLANE_BASE}/presence?sessionId=${CONTROL_PLANE_SESSION}`,
+    ],
+  );
+  controller.dispose();
+});
+
+test("activation does not read the control plane: the open command is the load", async () => {
+  const { api, controller } = signedIn();
+
+  await flush();
+
+  // The restore made its one request, and that is all activation ever does
+  // without being asked. A surface that polled would be a poll.
+  assert.equal(api.calls.includes("me"), true);
+  assert.deepEqual(
+    api.calls.filter((call) => call.startsWith("get:")),
+    [],
+  );
+  controller.dispose();
+});
+
+test("opening the surface twice reads twice: the command is also the retry", async () => {
+  const { run, api, controller } = signedIn();
+  await flush();
+
+  await run(COMMAND_IDS.openMissionControl);
+  await flush();
+  await run(COMMAND_IDS.openMissionControl);
+  await flush();
+
+  assert.equal(
+    api.calls.filter((call) => call === `get:${CONTROL_PLANE_BASE}/sessions`).length,
+    2,
+  );
+  controller.dispose();
+});
+
+test("a read the server cannot answer keeps the credential and says the connection is not live", async () => {
+  const { run, callsOf, secrets, controller } = signedIn({
+    getFailure: { kind: "unavailable", message: "the server could not be reached" },
+  });
+  await flush();
+
+  await run(COMMAND_IDS.openMissionControl);
+  await flush();
+
+  // The credential is fine, so it stays; the surface says the control plane
+  // did not answer, which is a different sentence from "sign in".
+  assert.equal(secrets.has(CREDENTIAL_KEY), true);
+  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "connection-unavailable");
+  assert.equal(callsOf("showWarning").length, 1);
+  controller.dispose();
+});
+
+test("a read the server refuses signs the editor out and clears the credential", async () => {
+  const { run, callsOf, secrets, controller } = signedIn({
+    getFailure: { kind: "unauthorized", message: "the server refused the credential" },
+  });
+  await flush();
+
+  await run(COMMAND_IDS.openMissionControl);
+  await flush();
+
+  assert.equal(secrets.has(CREDENTIAL_KEY), false);
+  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "sign-in");
+  assert.equal(callsOf("showWarning").length, 1);
+  controller.dispose();
+});
+
+test("a session that removed this editor paints revoked and asks for access", async () => {
+  const api = createFakeApi({ gets: controlPlaneBodies(true) });
+  const { run, callsOf, controller } = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+  });
+  await flush();
+
+  await run(COMMAND_IDS.openMissionControl);
+  await flush();
+
+  const surface = callsOf("setMissionControl").at(-1)?.presentation;
+  assert.equal(surface?.nextAction.id, "access-revoked");
+  assert.match(surface?.nextAction.text ?? "", /Ask a workspace owner to restore it/);
+  controller.dispose();
+});
+
+test("signing out drops the session the control plane loaded", async () => {
+  const { run, callsOf, controller } = signedIn();
+  await flush();
+
+  await run(COMMAND_IDS.openMissionControl);
+  await flush();
+  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.title, "Close the gate");
+
+  await run(COMMAND_IDS.signOut);
+
+  // One editor's session must not survive under another's signed-out surface.
+  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "sign-in");
+  controller.dispose();
+});
+
+test("a signed-in editor with no workspace is not read: there is nothing to read", async () => {
+  const api = createFakeApi({ gets: controlPlaneBodies() });
+  const { run, callsOf, controller } = setup({ stored: DEVICE_SESSION, api });
+  await flush();
+
+  await run(COMMAND_IDS.openMissionControl);
+  await flush();
+
+  assert.deepEqual(
+    api.calls.filter((call) => call.startsWith("get:")),
+    [],
+  );
+  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "no-workspace");
+  controller.dispose();
 });

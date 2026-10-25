@@ -8,6 +8,7 @@ import {
   type BridgeResponse,
   bridgeRequestSchema,
   type ErrorCode,
+  gitIdentityResultSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
   type Logger,
@@ -17,7 +18,7 @@ import {
   workspaceListResultSchema,
 } from "@codehaven/contracts";
 import { tokensMatch } from "./auth.ts";
-import { gitStatus } from "./commands/git.ts";
+import { gitIdentity, gitStatus } from "./commands/git.ts";
 import { ProcessRegistry, ProcessSpawnError, type StoppedProcess } from "./process-registry.ts";
 import type { WorkspaceRegistry } from "./workspace.ts";
 
@@ -274,6 +275,25 @@ export const createBridgeServer = (options: {
             repositoryRoot: status.repositoryRoot,
             branch: status.branch,
             head: status.head,
+          });
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "git.identity": {
+          const workspace = workspaces.workspaces.find(
+            (entry) => entry.workspaceId === payload.workspaceId,
+          );
+          if (workspace === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          // The identity is derived from the checkout and canonicalized before
+          // it is validated, so a credential-bearing remote cannot be in the
+          // payload that leaves this process — the schema would refuse it.
+          const identity = await gitIdentity(workspace.root);
+          const result = parseContract(gitIdentityResultSchema, {
+            workspaceId: payload.workspaceId,
+            identity,
           });
           send(socket, { id: requestId, status: "ok", payload: result });
           return;

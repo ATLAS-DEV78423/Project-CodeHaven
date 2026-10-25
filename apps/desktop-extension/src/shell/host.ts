@@ -1,6 +1,28 @@
+import type { ContextPreviewPresentation } from "../session/context-preview.ts";
+import type { SecretStore } from "../session/credential.ts";
+import type { MissionControlPresentation } from "../session/mission-control.ts";
 import type { ShellViewItem, StatusBarPresentation } from "./model.ts";
 
-export type { ShellViewItem, StatusBarPresentation };
+export type {
+  ContextPreviewPresentation,
+  MissionControlPresentation,
+  ShellViewItem,
+  StatusBarPresentation,
+};
+
+/** One choice in a host picker. */
+export interface ShellPickItem {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+}
+
+/** One prompt. `password` asks the host to hide what is typed. */
+export interface ShellInputOptions {
+  readonly prompt: string;
+  readonly placeHolder?: string;
+  readonly password?: boolean;
+}
 
 /**
  * What the shell needs from the editor.
@@ -31,8 +53,44 @@ export interface ShellHost {
   setStatusBar(presentation: StatusBarPresentation): void;
   /** Paints the rows of the collaboration view. */
   setViewItems(items: readonly ShellViewItem[]): void;
+  /**
+   * Paints the Mission Control surface.
+   *
+   * A separate paint rather than more rows in the collaboration view: the
+   * collaboration view answers "is this editor connected", and Mission Control
+   * answers "what is happening in this session". Merging them would make the
+   * shell's own state scroll away behind a plan.
+   */
+  setMissionControl(presentation: MissionControlPresentation): void;
+  /** Brings the Mission Control view into focus. */
+  revealMissionControl(): void;
+  /**
+   * Paints the context preview: what this machine would offer a fresh agent.
+   *
+   * A third surface for the same reason Mission Control is a second one: its
+   * rows are excerpts, which are longer than any shell-state row, and merging
+   * them into the collaboration view would scroll "is this editor connected"
+   * away behind somebody's source. The excerpt reaches this surface and nowhere
+   * else — ADR-0006, painted.
+   */
+  setContextPreview(presentation: ContextPreviewPresentation): void;
+  /** Brings the context preview view into focus. */
+  revealContextPreview(): void;
   /** Shows an information message. */
   showInformation(message: string): void;
   /** Shows a warning message. */
   showWarning(message: string): void;
+  /**
+   * The OS keychain.
+   *
+   * A credential belongs here rather than in a settings file: settings sync, get
+   * committed by accident, and show up in a support bundle. The shell reaches the
+   * keychain only through this property, so no test needs an editor and no token
+   * needs a file.
+   */
+  readonly secrets: SecretStore;
+  /** Asks the user for one line of text. `undefined` when they cancel. */
+  input(options: ShellInputOptions): Promise<string | undefined>;
+  /** Asks the user to choose one item. `undefined` when they dismiss the picker. */
+  pick(items: readonly ShellPickItem[]): Promise<string | undefined>;
 }

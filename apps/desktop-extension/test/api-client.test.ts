@@ -1,0 +1,360 @@
+/// <reference types="node" />
+
+import assert from "node:assert/strict";
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
+import test, { type TestContext } from "node:test";
+import { MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
+import { type ApiSession, createApiClient } from "../src/session/api-client.ts";
+
+/**
+ * The API client, against a real HTTP server.
+ *
+ * A stubbed `fetch` would prove that the client calls `fetch`; a real server proves
+ * what it puts on the wire — the method, the path, the headers and the body. The
+ * assertions that matter here are about the token: where it is, and where it is not.
+ */
+
+type Recorded = {
+  readonly method: string;
+  readonly url: string;
+  readonly headers: IncomingHttpHeaders;
+  readonly body: string;
+};
+
+type Reply = { readonly status: number; readonly body: unknown };
+
+const SESSION = {
+  deviceId: "11111111-1111-4111-8111-111111111111",
+  userId: "22222222-2222-4222-8222-222222222222",
+  workspaceId: null,
+  role: null,
+  accessToken: "access-token-value",
+  refreshToken: "refresh-token-value",
+  accessExpiresAt: "2026-10-24T16:00:00.000Z",
+  refreshExpiresAt: "2026-11-23T15:00:00.000Z",
+};
+
+const WORKSPACE = "44444444-4444-4444-8444-444444444444";
+
+const MEMORY_ID = "55555555-5555-4555-8555-555555555555";
+
+const WITHHELD_ID = "66666666-6666-4666-8666-666666666666";
+
+const HASH = "a".repeat(64);
+
+/** The body the client posts: the lane, the prompt, and the freshness it computed. */
+const AGENT_START_REQUEST = {
+  sessionId: "33333333-3333-4333-8333-333333333333",
+  laneId: "77777777-7777-4777-8777-777777777777",
+  userPrompt: "how do I add a route",
+  sessionGoal: "add the agent-start route",
+  freshness: [
+    { memoryId: MEMORY_ID, state: "fresh", reasons: [], checkedAt: SESSION.accessExpiresAt },
+  ],
+};
+
+/** A package as the server builds it: one approved memory, one hit, one withheld item. */
+const AGENT_START_PACKAGE = {
+  promptVersion: MEMORY_PROMPT_VERSION,
+  renderedInstructions: "CODEHAVEN MEMORY OPERATING INSTRUCTIONS",
+  approvedMemory: [
+    {
+      memoryId: MEMORY_ID,
+      scope: "workspace_shared",
+      kind: "decision",
+      status: "approved",
+      confidence: 0.9,
+      statement: "the token travels in the Authorization header",
+      reason: "approved_shared_memory",
+      sourceKind: "user_confirmed",
+      anchors: [
+        {
+          kind: "file",
+          path: "apps/desktop-extension/src/session/api-client.ts",
+          contentHash: HASH,
+        },
+      ],
+      approxBytes: 96,
+    },
+  ],
+  contextManifest: {
+    entries: [
+      {
+        path: "apps/desktop-extension/src/session/api-client.ts",
+        startLine: 1,
+        endLine: 40,
+        contentHash: HASH,
+        category: "memory",
+        reason: "an approved memory is anchored here",
+        memoryIds: [MEMORY_ID],
+      },
+    ],
+    approxBytes: 128,
+  },
+  promptHash: HASH,
+  excluded: [{ memoryId: WITHHELD_ID, reason: "stale" }],
+};
+
+const serve = async (
+  t: TestContext,
+  handler: (request: Recorded) => Reply | Promise<Reply>,
+): Promise<{ baseUrl: string; requests: Recorded[] }> => {
+  const requests: Recorded[] = [];
+  const server: Server = createServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      const recorded: Recorded = {
+        method: request.method ?? "GET",
+        url: request.url ?? "",
+        headers: request.headers,
+        body,
+      };
+      requests.push(recorded);
+      void Promise.resolve(handler(recorded)).then((reply) => {
+        response.writeHead(reply.status, { "content-type": "application/json" });
+        response.end(JSON.stringify(reply.body));
+      });
+    });
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address !== null && typeof address === "object");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  });
+
+  return { baseUrl: `http://127.0.0.1:${address.port}`, requests };
+};
+
+test("sign-in posts the credentials and parses the session", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({ status: 200, body: SESSION }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.signIn({ email: "ada@example.com", password: "correct horse" });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.ok ? result.value : undefined, SESSION);
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(requests[0]?.url, "/v1/auth/sign-in");
+  assert.deepEqual(JSON.parse(requests[0]?.body ?? "{}"), {
+    email: "ada@example.com",
+    password: "correct horse",
+  });
+});
+
+test("the token travels in the Authorization header and nowhere else", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    body: { userId: SESSION.userId, workspaceId: null, workspaces: [] },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  await client.me(SESSION.accessToken);
+
+  const request = requests[0];
+  assert.equal(request?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  // A token in a URL lands in a proxy log, a browser history and a Referer header.
+  assert.equal(request?.url.includes(SESSION.accessToken), false);
+  assert.equal(request?.body.includes(SESSION.accessToken), false);
+});
+
+test("a refused credential is unauthorized, and the failure carries no token", async (t) => {
+  const { baseUrl } = await serve(t, () => ({
+    status: 401,
+    // A server that echoes the request must not be able to put it in a failure.
+    body: { code: "unauthorized", message: `bad token ${SESSION.accessToken}` },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.me(SESSION.accessToken);
+
+  assert.equal(result.ok, false);
+  const failure = result.ok ? undefined : result.failure;
+  assert.equal(failure?.kind, "unauthorized");
+  assert.equal(JSON.stringify(failure).includes(SESSION.accessToken), false);
+});
+
+test("a path that would leave the origin is refused before a request is made", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({ status: 200, body: {} }));
+  const client = createApiClient({ baseUrl });
+
+  for (const path of ["//evil.example/v1/me", "https://evil.example/v1/me", "\\\\evil\\v1"]) {
+    const result = await client.get(SESSION.accessToken, path);
+    assert.equal(result.ok, false, `path should be refused: ${path}`);
+    assert.equal(result.ok ? undefined : result.failure.kind, "invalid");
+  }
+
+  // The refusal happens before the header exists, so nothing was sent anywhere.
+  assert.deepEqual(requests, []);
+});
+
+test("a server error is unavailable, not a silent empty answer", async (t) => {
+  const { baseUrl } = await serve(t, () => ({ status: 503, body: { code: "unavailable" } }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.me(SESSION.accessToken);
+  assert.equal(result.ok ? undefined : result.failure.kind, "unavailable");
+});
+
+test("a body this build cannot read is malformed, not a half-filled session", async (t) => {
+  const { baseUrl } = await serve(t, () => ({
+    status: 200,
+    body: { ...SESSION, accessToken: undefined },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.signIn({ email: "ada@example.com", password: "x" });
+  assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+});
+
+test("an unreachable server is unavailable", async () => {
+  // Bind a port and close it: the URL is real, and nothing is listening on it.
+  const server = createServer(() => {});
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address !== null && typeof address === "object");
+  const port = address.port;
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  });
+
+  const client = createApiClient({ baseUrl: `http://127.0.0.1:${port}`, timeoutMs: 2_000 });
+  const result = await client.me(SESSION.accessToken);
+  assert.equal(result.ok ? undefined : result.failure.kind, "unavailable");
+});
+
+test("a hung request becomes unavailable rather than blocking a command", async (t) => {
+  const server: Server = createServer(() => {
+    // Never answers.
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address !== null && typeof address === "object");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  });
+
+  const client = createApiClient({
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    timeoutMs: 50,
+  });
+  const result = await client.me(SESSION.accessToken);
+  assert.equal(result.ok ? undefined : result.failure.kind, "unavailable");
+});
+
+test("selecting a workspace binds the device and reports the role", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    body: { workspaceId: "44444444-4444-4444-8444-444444444444", role: "editor" },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.selectWorkspace(
+    SESSION.accessToken,
+    "44444444-4444-4444-8444-444444444444",
+  );
+
+  assert.deepEqual(result.ok ? result.value : undefined, {
+    workspaceId: "44444444-4444-4444-8444-444444444444",
+    role: "editor",
+  });
+  assert.equal(requests[0]?.url, "/v1/workspaces/44444444-4444-4444-8444-444444444444/select");
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+});
+
+test("refresh sends the refresh token in the body, never in the URL", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({ status: 200, body: SESSION }));
+  const client = createApiClient({ baseUrl });
+
+  await client.refresh(SESSION.refreshToken);
+
+  assert.equal(requests[0]?.url, "/v1/auth/refresh");
+  assert.deepEqual(JSON.parse(requests[0]?.body ?? "{}"), { refreshToken: SESSION.refreshToken });
+  assert.equal(requests[0]?.headers.authorization, undefined);
+});
+
+test("sign-out requires the server to say so", async (t) => {
+  const { baseUrl } = await serve(t, () => ({ status: 200, body: { signedOut: "yes" } }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.signOut(SESSION.accessToken);
+  assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+});
+
+test("a base URL that is not http or https is refused at construction", () => {
+  assert.throws(() => createApiClient({ baseUrl: "file:///etc/passwd" }));
+  assert.throws(() => createApiClient({ baseUrl: "not a url" }));
+});
+
+test("a session with an unselected workspace parses as null, not as missing", async (t) => {
+  const { baseUrl } = await serve(t, () => ({
+    status: 200,
+    body: { ...SESSION, workspaceId: null, role: null },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.signIn({ email: "ada@example.com", password: "x" });
+  const session: ApiSession | undefined = result.ok ? result.value : undefined;
+  assert.equal(session?.workspaceId, null);
+  assert.equal(session?.role, null);
+});
+
+test("agent-start posts the lane's body and parses the package", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({ status: 200, body: AGENT_START_PACKAGE }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.agentStart(SESSION.accessToken, WORKSPACE, AGENT_START_REQUEST);
+
+  const request = requests[0];
+  assert.equal(request?.method, "POST");
+  assert.equal(request?.url, `/v1/workspaces/${WORKSPACE}/memory/agent-start`);
+  assert.equal(request?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  // The workspace is in the path; the token is not, for the same reason it never
+  // is: a URL is what a proxy log and a history record keep.
+  assert.equal(request?.url.includes(SESSION.accessToken), false);
+  assert.deepEqual(JSON.parse(request?.body ?? "{}"), AGENT_START_REQUEST);
+
+  assert.equal(result.ok, true);
+  const value = result.ok ? result.value : undefined;
+  assert.deepEqual(value, AGENT_START_PACKAGE);
+  assert.equal(value?.promptVersion, MEMORY_PROMPT_VERSION);
+  assert.equal(value?.promptHash, HASH);
+  assert.deepEqual(
+    value?.excluded.map((entry) => entry.memoryId),
+    [WITHHELD_ID],
+  );
+});
+
+test("an unreadable agent-start package is malformed, never half a package", async (t) => {
+  const unreadable = [
+    // An approved memory whose id is not an id.
+    { ...AGENT_START_PACKAGE, approvedMemory: [{ memoryId: 1 }] },
+    // A manifest with no entries list: the prompt is readable, the manifest is not.
+    { ...AGENT_START_PACKAGE, contextManifest: { approxBytes: 0 } },
+  ];
+
+  for (const body of unreadable) {
+    const { baseUrl } = await serve(t, () => ({ status: 200, body }));
+    const client = createApiClient({ baseUrl });
+
+    const result = await client.agentStart(SESSION.accessToken, WORKSPACE, AGENT_START_REQUEST);
+    assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+  }
+});

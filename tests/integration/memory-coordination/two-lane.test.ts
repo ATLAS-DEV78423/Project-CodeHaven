@@ -1,281 +1,207 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  type CheckpointRecord,
-  type ClaimDecision,
-  type CoordinationEngine,
-  type CoordinationResult,
   canonicalResourceKey,
   createCoordinationEngine,
-  type HandoffRecord,
-  type IntentRecord,
+  operationsConflict,
+  resourcesOverlap,
 } from "@codehaven/collaboration-domain";
 import type {
-  CheckpointId,
-  ClaimId,
-  CoordinationCheck,
-  CoordinationClaimState,
-  CoordinationEvent,
   CoordinationResource,
-  HandoffId,
   IntentId,
   LaneId,
+  MemoryId,
   SessionId,
   UserId,
   WorkspaceId,
 } from "@codehaven/contracts";
-import type {
-  MemoryId,
-  MemoryItem,
-  MemoryScope,
-  MemoryStatus,
-} from "@codehaven/contracts";
-import {
-  buildAgentStartMemoryPackage,
-  createAnchorResolver,
-  type LocalWorkspaceState,
-} from "@codehaven/memory-core";
 
 const WORKSPACE = "40000000-0000-4000-8000-000000000001" as WorkspaceId;
 const SESSION = "40000000-0000-4000-8000-000000000002" as SessionId;
 const ALEX = "40000000-0000-4000-8000-000000000003" as UserId;
 const PRIYA = "40000000-0000-4000-8000-000000000004" as UserId;
-const REPLACEMENT = "40000000-0000-4000-8000-000000000005" as UserId;
-const REVIEWER = "40000000-0000-4000-8000-000000000006" as UserId;
-const ALEX_LANE = "40000000-0000-4000-8000-000000000007" as LaneId;
-const PRIYA_LANE = "40000000-0000-4000-8000-000000000008" as LaneId;
-const REPLACEMENT_LANE = "40000000-0000-4000-8000-000000000009" as LaneId;
+const ALEX_LANE = "40000000-0000-4000-8000-000000000005" as LaneId;
+const PRIYA_LANE = "40000000-0000-4000-8000-000000000006" as LaneId;
+const MEMORY = "40000000-0000-4000-8000-000000000007" as MemoryId;
+const OTHER_MEMORY = "40000000-0000-4000-8000-000000000008" as MemoryId;
 
-const MEMORY_RESOURCE = {
+const generatedIds = Array.from(
+  { length: 40 },
+  (_, index) => `90000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+);
+
+const makeEngine = () => {
+  let tick = 0;
+  let nextId = 0;
+  return createCoordinationEngine({
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    now: () => `2026-10-23T10:00:${String(tick++).padStart(2, "0")}.000Z`,
+    nextId: () => generatedIds[nextId++] ?? "",
+  });
+};
+
+type Engine = ReturnType<typeof makeEngine>;
+
+const memoryResource = (
+  memoryId: MemoryId,
+  operation: "read" | "write" = "write",
+): CoordinationResource => ({
   kind: "memory",
-  key: "memory-001",
-  operation: "read",
-  mode: "shared",
-} as const satisfies CoordinationResource;
-
-const MEMORY_ID = "50000000-0000-4000-8000-000000000001" as MemoryId;
-const MEMORY_DECISION_ID = "60000000-0000-4000-8000-000000000001" as MemoryId;
-
-const memoryItem: MemoryItem = {
-  id: MEMORY_ID,
-  schemaVersion: 1,
-  workspaceId: WORKSPACE,
-  scope: "workspace_shared" as MemoryScope,
-  kind: "decision",
-  statement: "The coordination engine is advisory; Git worktrees remain the data-loss boundary.",
-  status: "proposed" as MemoryStatus,
-  confidence: 0.9,
-  author: { actorId: ALEX, kind: "user" as const, ownerUserId: ALEX },
-  sourceRefs: [],
-  anchors: [{
-    kind: "file",
-    path: "packages/collaboration-domain/src/engine.ts",
-    contentHash: "1234567890123456789012345678901234567890",
-  }],
-  createdAt: "2026-10-22T10:00:00.000Z",
-  updatedAt: "2026-10-22T10:00:00.000Z",
-};
-
-const memoryDecision: MemoryItem = {
-  id: MEMORY_DECISION_ID,
-  schemaVersion: 1,
-  workspaceId: WORKSPACE,
-  scope: "workspace_shared" as MemoryScope,
-  kind: "decision",
-  statement: "The coordination engine is advisory; Git worktrees remain the data-loss boundary.",
-  status: "approved" as MemoryStatus,
-  confidence: 0.9,
-  author: { actorId: ALEX, kind: "user" as const, ownerUserId: ALEX },
-  sourceRefs: [{ kind: "user_confirmed" as const, refId: "approval-1", capturedAt: "2026-10-22T10:00:00.000Z" }],
-  anchors: [{
-    kind: "file",
-    path: "packages/collaboration-domain/src/engine.ts",
-    contentHash: "1234567890123456789012345678901234567890",
-  }],
-  createdAt: "2026-10-22T10:00:00.000Z",
-  updatedAt: "2026-10-22T10:00:00.000Z",
-};
-
-const workspaceState: LocalWorkspaceState = {
-  headCommit: "1234567890123456789012345678901234567890",
-  baseCommit: undefined,
-  fileHashes: new Map([["packages/collaboration-domain/src/engine.ts", "1234567890123456789012345678901234567890"]]),
-  symbolHashes: undefined,
-  changedPaths: [],
-};
-
-/** Memory fabric state for the integration test */
-const memoryItems: MemoryItem[] = [memoryItem];
-
-/** Coordination engine for the integration test */
-const coordinationEngine = createCoordinationEngine({
-  workspaceId: WORKSPACE,
-  sessionId: SESSION,
-  now: () => "2026-10-22T10:00:00.000Z",
-  nextId: () => "50000000-0000-4000-8000-000000000000",
+  key: memoryId,
+  operation,
+  mode: operation === "read" ? "shared" : "exclusive",
 });
 
-/** Helper class for managing memory + coordination integration */
-class MemoryCoordinationIntegration {
-  private coordination: ReturnType<typeof coordinationEngine>;
-  private memoryItems: MemoryItem[];
+const publish = (
+  engine: Engine,
+  laneId: LaneId,
+  actorId: UserId,
+  resource: CoordinationResource,
+) => {
+  const result = engine.publishIntent({
+    schemaVersion: 1,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId,
+    actorId,
+    providerId: "opencode",
+    goal: "coordinate a memory write",
+    resources: [resource],
+    expectedChecks: ["typecheck"],
+  });
+  assert.equal(result.status, "ok");
+  if (result.status !== "ok") throw new Error("intent fixture did not publish");
+  return result.value;
+};
 
-  constructor(coordination: ReturnType<typeof coordinationEngine>) {
-    this.coordination = coordination;
-    this.memoryItems = [memoryItem];
-  }
+const claim = (
+  engine: Engine,
+  intentId: IntentId,
+  laneId: LaneId,
+  actorId: UserId,
+  resource: CoordinationResource,
+) =>
+  engine.requestResources({
+    intentId,
+    laneId,
+    actorId,
+    resources: [resource],
+  });
 
-  /** Creates a coordination intent from a memory item */
-  createIntentFromMemory(memory: MemoryItem): IntentRecord {
-    const result = this.coordination.publishIntent({
+test("an exclusive memory write is held by one lane and queues the second", () => {
+  const engine = makeEngine();
+  const resource = memoryResource(MEMORY);
+  const alexIntent = publish(engine, ALEX_LANE, ALEX, resource);
+  const priyaIntent = publish(engine, PRIYA_LANE, PRIYA, resource);
+
+  const alex = claim(engine, alexIntent.intentId, ALEX_LANE, ALEX, resource);
+  const priya = claim(engine, priyaIntent.intentId, PRIYA_LANE, PRIYA, resource);
+
+  assert.equal(alex.status, "ok");
+  assert.equal(priya.status, "waiting");
+  assert.equal(
+    engine.snapshot().claims.find((entry) => entry.laneId === ALEX_LANE)?.state,
+    "granted",
+  );
+  assert.equal(
+    engine.snapshot().claims.find((entry) => entry.laneId === PRIYA_LANE)?.state,
+    "waiting",
+  );
+});
+
+test("releasing a memory claim wakes the waiting lane", () => {
+  const engine = makeEngine();
+  const resource = memoryResource(MEMORY);
+  const alexIntent = publish(engine, ALEX_LANE, ALEX, resource);
+  const priyaIntent = publish(engine, PRIYA_LANE, PRIYA, resource);
+
+  const alex = claim(engine, alexIntent.intentId, ALEX_LANE, ALEX, resource);
+  assert.equal(alex.status, "ok");
+  assert.equal(claim(engine, priyaIntent.intentId, PRIYA_LANE, PRIYA, resource).status, "waiting");
+
+  const claimId = alex.status === "ok" ? alex.value.claims[0]?.claimId : undefined;
+  assert.ok(claimId);
+
+  // A release only wakes the queue once the lane has handed off what it holds.
+  assert.equal(
+    engine.publishHandoff({
       schemaVersion: 1,
       workspaceId: WORKSPACE,
       sessionId: SESSION,
       laneId: ALEX_LANE,
       actorId: ALEX,
-      providerId: "opencode",
-      goal: `Create a ${memory.kind} memory decision`,
-      resources: [MEMORY_RESOURCE],
-      expectedChecks: [],
-      createdAt: "2026-10-22T10:00:00.000Z",
-    });
+      claimIds: [claimId],
+      resourceKeys: [canonicalResourceKey(resource)],
+      decisionCodes: ["memory-updated"],
+      checks: [{ checkId: "typecheck", result: "passed" }],
+      unresolvedCodes: [],
+    }).status,
+    "ok",
+  );
 
-    if (result.status !== "ok") {
-      throw new Error(`Could not create coordination intent: ${result.code}`);
-    }
-
-    return result.value;
-  }
-
-  /** Requests a memory resource coordination claim */
-  requestMemoryResource(actorId: UserId, laneId: LaneId): void {
-    const result = this.coordination.requestClaim({
-      intentId: "10000000-0000-4000-8000-000000000001" as IntentId,
-      actorId,
-      laneId,
-      resources: [MEMORY_RESOURCE],
-    });
-
-    if (result.status !== "ok") {
-      throw new Error(`Could not request memory resource: ${result.code}`);
-    }
-  }
-
-  /** Resolves a memory decision through coordination */
-  approveMemoryDecision(
-    actorId: UserId,
-    laneId: LaneId,
-    memoryId: MemoryId,
-    decision: "approve" | "reject" | "edit",
-  ): void {
-    const result = this.coordination.decideCheckpoint({
-      actorId,
-      checkpointId: "20000000-0000-4000-8000-000000000001" as CheckpointId,
-      decision,
-      inspectedKeys: [MEMORY_RESOURCE.key],
-      checks: [],
-      replacementLaneId: undefined,
-      decidedAt: "2026-10-22T10:00:00.000Z",
-    });
-
-    if (result.status !== "ok") {
-      throw new Error(`Could not approve memory decision: ${result.code}`);
-    }
-  }
-
-  /** Integrates memory fabric with coordination system */
-  integrateMemoryWithCoordination(): void {
-    // Step 1: Create coordination intent from memory item
-    const intent = this.createIntentFromMemory(memoryItem);
-    console.log("Created coordination intent:", intent.intentId);
-
-    // Step 2: Request resource claim
-    this.requestMemoryResource(ALEX, ALEX_LANE);
-
-    // Step 3: Approve memory decision through coordination
-    this.approveMemoryDecision(ALEX, ALEX_LANE, MEMORY_ID, "approve");
-
-    console.log("Integration completed successfully");
-  }
-}
-
-/** Integration test: Memory Fabric + Safe Parallel Change */
-test("memory fabric creates coordination intent", () => {
-  const integration = new MemoryCoordinationIntegration(coordinationEngine);
-  integration.integrateMemoryWithCoordination();
+  assert.equal(engine.releaseClaim(claimId, ALEX_LANE).status, "ok");
+  assert.equal(
+    engine.snapshot().claims.find((entry) => entry.laneId === PRIYA_LANE)?.state,
+    "granted",
+  );
+  assert.ok(
+    engine
+      .eventsAfter(0)
+      .some((event) => event.type === "claim.granted" && event.payload.laneId === PRIYA_LANE),
+  );
 });
 
-test("memory resource overlap in coordination system", () => {
-  // Verify that memory resource can be parsed by coordination system
-  const memoryResource: CoordinationResource = MEMORY_RESOURCE;
-  assert.equal(memoryResource.kind, "memory");
-  assert.equal(memoryResource.key, "memory-001");
-  assert.equal(memoryResource.operation, "read");
-  assert.equal(memoryResource.mode, "shared");
+test("two lanes may read the same memory item concurrently", () => {
+  const engine = makeEngine();
+  const read = memoryResource(MEMORY, "read");
+  const alexIntent = publish(engine, ALEX_LANE, ALEX, read);
+  const priyaIntent = publish(engine, PRIYA_LANE, PRIYA, read);
+
+  assert.equal(claim(engine, alexIntent.intentId, ALEX_LANE, ALEX, read).status, "ok");
+  assert.equal(claim(engine, priyaIntent.intentId, PRIYA_LANE, PRIYA, read).status, "ok");
+  assert.equal(engine.snapshot().claims.filter((entry) => entry.state === "granted").length, 2);
 });
 
-test("memory coordination intent creates memory item", () => {
-  const integration = new MemoryCoordinationIntegration(coordinationEngine);
+test("a shared read blocks an exclusive write of the same memory item", () => {
+  const engine = makeEngine();
+  const read = memoryResource(MEMORY, "read");
+  const write = memoryResource(MEMORY, "write");
+  const alexIntent = publish(engine, ALEX_LANE, ALEX, read);
+  const priyaIntent = publish(engine, PRIYA_LANE, PRIYA, write);
 
-  // Create memory item through coordination intent
-  const intent = integration.createIntentFromMemory(memoryItem);
-
-  // Verify intent was created successfully
-  assert.ok(intent.intentId);
-  assert.equal(intent.resources.length, 1);
-  assert.equal(intent.resources[0].kind, "memory");
+  assert.equal(claim(engine, alexIntent.intentId, ALEX_LANE, ALEX, read).status, "ok");
+  assert.equal(claim(engine, priyaIntent.intentId, PRIYA_LANE, PRIYA, write).status, "waiting");
 });
 
-test("memory coordination drives memory item lifecycle", () => {
-  const integration = new MemoryCoordinationIntegration(coordinationEngine);
+test("memory resources overlap only on the same memory id", () => {
+  const write = memoryResource(MEMORY);
+  const otherWrite = memoryResource(OTHER_MEMORY);
+  const read = memoryResource(MEMORY, "read");
 
-  // Integrate memory with coordination
-  integration.integrateMemoryWithCoordination();
+  assert.equal(resourcesOverlap(write, write), true);
+  assert.equal(resourcesOverlap(write, read), true);
+  assert.equal(resourcesOverlap(write, otherWrite), false);
 
-  // Verify memory items were updated
-  assert.equal(integration.memoryItems.length, 1);
-  assert.equal(integration.memoryItems[0].status, "approved");
+  // A memory key never collides with a path or process that happens to share
+  // the same string: only the resource kind decides.
+  assert.equal(
+    resourcesOverlap(write, { kind: "file", key: MEMORY, operation: "write", mode: "exclusive" }),
+    false,
+  );
+
+  // Two shared reads of one item do not conflict; a write against a read does.
+  assert.equal(operationsConflict(read, memoryResource(MEMORY, "read")), false);
+  assert.equal(operationsConflict(read, write), true);
 });
 
-test("memory coordination conflict resolution", () => {
-  const integration = new MemoryCoordinationIntegration(coordinationEngine);
-
-  // Create intent for memory decision
-  const intent = integration.createIntentFromMemory(memoryDecision);
-
-  // Request memory resource claim
-  integration.requestMemoryResource(PRIYA, PRIYA_LANE);
-
-  // Verify conflict resolution
-  assert.ok(intent.intentId);
-});
-
-test("memory freshness through coordination", () => {
-  const resolver = createAnchorResolver();
-
-  // Verify memory freshness using coordination anchor
-  const result = resolver.resolve(memoryDecision, workspaceState);
-
-  // Memory should be fresh since anchor matches
-  assert.equal(result.state, "fresh");
-});
-
-/** Integration test suite for Memory Fabric + Safe Parallel Change */
-test("complete memory + coordination integration workflow", () => {
-  // This test validates the full integration workflow
-  const integration = new MemoryCoordinationIntegration(coordinationEngine);
-
-  // Step 1: Create coordination intent from memory item
-  const intent = integration.createIntentFromMemory(memoryItem);
-
-  // Step 2: Coordinate memory resource access
-  integration.requestMemoryResource(ALEX, ALEX_LANE);
-  integration.requestMemoryResource(PRIYA, PRIYA_LANE);
-
-  // Step 3: Resolve memory decision through coordination
-  integration.approveMemoryDecision(ALEX, ALEX_LANE, MEMORY_ID, "approve");
-  integration.approveMemoryDecision(PRIYA, PRIYA_LANE, MEMORY_DECISION_ID, "approve");
-
-  // Step 4: Verify integration completed successfully
-  assert.ok(intent.intentId);
+test("the canonical key of a memory resource is stable across lanes", () => {
+  assert.equal(
+    canonicalResourceKey(memoryResource(MEMORY)),
+    canonicalResourceKey(memoryResource(MEMORY)),
+  );
+  assert.notEqual(
+    canonicalResourceKey(memoryResource(MEMORY)),
+    canonicalResourceKey(memoryResource(OTHER_MEMORY)),
+  );
 });

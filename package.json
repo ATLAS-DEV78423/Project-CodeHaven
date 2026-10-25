@@ -13,12 +13,13 @@
     "typecheck": "tsc --build && tsc -p tsconfig.test.json",
     "test": "node --test \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
     "test:integration": "node --test \"tests/integration/**/*.test.ts\"",
-    "test:e2e": "node --test \"tests/e2e/**/*.test.ts\"",
+    "test:e2e": "node -e \"require('node:fs').existsSync('tests/e2e')||(console.error('No e2e suite yet (CP1.5). Create tests/e2e/extension-shell/.'),process.exit(1))\" && node --test \"tests/e2e/**/*.test.ts\"",
     "build": "tsc --build"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@types/node": "26.6.5",
+    "@vscode/test-electron": "3.1.0",
     "typescript": "6.0.3"
   }
 }

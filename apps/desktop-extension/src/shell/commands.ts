@@ -9,5 +9,7 @@ export const COMMAND_IDS = {
   connectBridge: "codehaven.connectBridge",
   disconnectBridge: "codehaven.disconnectBridge",
   signIn: "codehaven.signIn",
+  signOut: "codehaven.signOut",
   openMissionControl: "codehaven.openMissionControl",
+  openContextPreview: "codehaven.openContextPreview",
 } as const;

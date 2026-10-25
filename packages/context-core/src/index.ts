@@ -3,6 +3,7 @@ export {
   buildContextPreview,
   type ContextPreview,
   type ContextPreviewEntry,
+  type ContextPreviewHit,
 } from "./context-preview.ts";
 export { buildContextManifest, buildMemoryManifest } from "./manifest.ts";
 export {
@@ -19,5 +20,7 @@ export {
 } from "./memory-context.ts";
 export {
   type AgentStartMemoryPackage,
+  type AgentStartOptions,
+  attachLocalContext,
   buildAgentStartMemoryPackage,
 } from "./session-start.ts";

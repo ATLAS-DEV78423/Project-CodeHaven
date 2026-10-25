@@ -20,17 +20,29 @@ The checkboxes below are the **plan** of a checkpoint, not its status. This tabl
 
 | Checkpoint | State | Notes |
 |---|---|---|
-| CP0 — name, legal, product boundary, repository setup | **not started** | `docs/architecture/` (product boundary, data flow, MVP exclusions, ADRs) does not exist, so the CP0 gate is unmet. |
+| CP0 — name, legal, product boundary, repository setup | **in progress** | The three architecture artifacts landed on 2026-10-23 (`docs/architecture/product-boundary.md`, `data-flow.md`, `mvp-exclusions.md`) together with `docs/adr/`. The rest of the evidence bundle is still missing: signed acceptance, the support matrix, the two spikes, the clickable prototype. The gate remains unmet. |
 | CP1 — platform skeleton and local extension shell | **in progress** | CP1.1 (toolchain), CP1.2 (contracts), CP1.3 (extension shell), and CP1.4 (local bridge) are implemented, reviewed, and pushed. The CP1 exit gate is still open: the editor-hosted smoke tests and the CI artifacts are CP1.5, and the "API contract package" round-trip names a package that does not exist yet. |
-| CP1.5 — editor seam, CI artifact, editor-hosted smoke tests | **not started** | Needs the compatibility matrix, the fork patch inventory, the extension bundle build, and `tests/e2e/extension-shell/*`. `pnpm test:e2e` runs zero tests until then. |
-| CP2 — identity, workspaces, invitations, roles | **not started** | The collaboration engine deliberately treats its fixture principals as pre-authorized; membership, roles, and revocation land here. |
+| CP1.5 — editor seam, CI artifact, editor-hosted smoke tests | **in progress** | The compatibility matrix (`docs/compatibility/editor-os-git-matrix.md`), the fork patch inventory (`docs/fork-patch-inventory.md`) and the CI artifact hash are done. The editor-hosted smoke tests are blocked: the vendored editor is source-only and nothing in this repository builds it. `pnpm test:e2e` now fails loudly instead of passing vacuously. |
+| CP2 — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1 (schema), CP2.2 (auth and device sessions), CP2.3 (role/action matrix) and CP2.4 (secure invitations) are built and tested. CP2.5 (repository identity confirmation) is built and tested, and the port surface has now run against a real PostgreSQL 16 as a non-superuser role — locally; the CI job that repeats it has not executed yet. The gate's realtime clause was split by ADR-0003: the half that needs a live channel moved to CP3.4. Evidence: `docs/evidence/2026-10-24-cp2-exit-gate.md`. |
 | CP3 … CP8 | **not started** | |
 
-In flight on top of CP1: the **Safe Parallel Change** slice —
-`docs/superpowers/plans/2026-10-20-safe-parallel-change.md`, spec
-`docs/superpowers/specs/2026-10-20-safe-parallel-change-design.md`. It adds the coordination
-contracts, the pure coordination engine, the editor coordination presentation model, and the
-deterministic two-lane integration test.
+In flight on top of CP1, two pure-domain slices that sit outside this ladder:
+
+- **Safe Parallel Change** — `docs/superpowers/plans/2026-10-20-safe-parallel-change.md`, spec
+  `docs/superpowers/specs/2026-10-20-safe-parallel-change-design.md`. Coordination contracts, the
+  pure coordination engine, the editor coordination presentation model, the deterministic two-lane
+  integration test.
+- **Memory Fabric (pure domain wave)** —
+  `docs/superpowers/plans/2026-10-22-shared-memory-fabric-pure-domain.md`. Memory contracts,
+  projection and replay, anchor freshness, the agent-start prompt package, MemPalace import/export.
+
+Both are complete as pure domain and cannot be integrated further until CP2 (identity/roles), CP3
+(durable events), CP4 (index/freshness source) and CP5 (adapter contract) exist. Neither is product
+progress, and the CP1 exit gate is unaffected by them.
+
+**Status and the ordered next actions live in
+`docs/handoffs/2026-10-23-unified-status-and-plan.md`.** The table above records checkpoint state;
+that document records what is verified, what was previously misreported, and what to do next.
 
 ## Global Constraints
 
@@ -503,20 +515,40 @@ Stop if the repository split collapses, a bridge command can execute without exp
 
 ### CP2.5 — Add repository identity confirmation
 
-- [ ] Read local Git remote/HEAD metadata through the bridge and show the proposed workspace repository identity before linking.
-- [ ] Compare normalized metadata, allow explicit confirmation, and handle no remote, multiple remotes, changed remote, and detached HEAD states.
-- [ ] Never upload repository contents for identity confirmation.
+- [x] Read local Git remote/HEAD metadata through the bridge and show the proposed workspace repository identity before linking. — `git.identity` (`apps/local-agent-bridge/src/commands/git.ts`) returns a proposal from `git config` + `rev-parse` only; `proposeRepositoryIdentity` in `packages/contracts/src/repository.ts` classifies it into one of six states, each of which is the person's next action.
+- [x] Compare normalized metadata, allow explicit confirmation, and handle no remote, multiple remotes, changed remote, and detached HEAD states. — `canonicalizeRemoteUrl` is the single notion of "the same repository" (scp / https / ssh collapse; credentials cannot survive it). `POST /v1/workspaces/:id/repository` requires `workspace.update`, refuses a changed identity with `409 conflict` unless the caller sets `replace`, and records who confirmed what at which commit.
+- [x] Never upload repository contents for identity confirmation. — the bridge reads configuration and HEAD only; no packfile is opened and no fetch is performed.
 
-**Check:** Fixtures prove matching, mismatch, no-remote, and changed-remote behavior and show a user-readable next action.
+**Check:** Fixtures prove matching, mismatch, no-remote, and changed-remote behavior and show a user-readable next action. — `packages/contracts/test/repository.test.ts` (19), `apps/local-agent-bridge/test/git-identity.test.ts` (9, real repositories), `apps/api/test/repository-identity.test.ts` (12), and two live-Postgres tests. Not yet shown in an editor surface: the extension exposes `gitIdentity` on the bridge client but no command renders it.
 
 ### CP2 exit gate
 
-- [ ] Owner creates a workspace and a constrained expiring invite.
-- [ ] A second authenticated user previews and accepts the invite, receives the correct role, and can perform only permitted actions.
-- [ ] Reuse, expiry, revocation, and brute-force attempts are rejected safely.
-- [ ] Cross-workspace IDs do not reveal existence or data.
-- [ ] Revoked members lose future API access and cannot continue receiving authorized realtime data after the configured short refresh boundary.
-- [ ] Audit events cover membership, invite, role, and security-sensitive changes without raw secrets.
+- [x] Owner creates a workspace and a constrained expiring invite.
+- [x] A second authenticated user previews and accepts the invite, receives the correct role, and can perform only permitted actions.
+- [x] Reuse, expiry, revocation, and brute-force attempts are rejected safely.
+- [x] Cross-workspace IDs do not reveal existence or data.
+- [x] Revoked members lose future API access immediately: the next request is refused, and `POST /v1/realtime/ticket` re-reads live membership at mint time and refuses a removed member and a user-scoped session (`apps/api/test/realtime.test.ts`: "a member who was removed, or never was one, is refused at mint time", "a user-scoped session is refused a ticket").
+- [x] Audit events cover membership, invite, role, and security-sensitive changes without raw secrets.
+
+**Evidence:** `docs/evidence/2026-10-24-cp2-exit-gate.md` — one command per criterion with the result it
+produced, the tests that carry each claim, the five stop conditions checked, and the two things the
+bundle explicitly does not prove (the CI job has never run; the direct RLS script drives `psql`, which
+the development machine does not have).
+
+> **Amended 2026-10-24 — `docs/adr/ADR-0003-cp2-realtime-criterion-deferred-to-cp3.md`.**
+> The gate previously required that a revoked member "cannot continue receiving authorized realtime
+> data after the configured short refresh boundary". That clause needs a live channel to assert
+> against, and no channel exists: `POST /v1/realtime/ticket` mints a ticket and nothing consumes it.
+> Building a throwaway transport to satisfy CP2, then replacing it at CP3.4, would produce a gate that
+> certifies code scheduled for deletion.
+>
+> The criterion is split. The half CP2 can prove — the ticket is minted only against live membership,
+> carries no role, and expires in two minutes — stays above. The half that needs a transport moves to
+> CP3.4 and to CP3's exit gate, where it is stated verbatim. It is deferred, not dropped, and the
+> CP2 exit decision must name this amendment.
+>
+> The risk window is bounded by construction rather than by policy: nothing can leak through a channel
+> that does not exist. The exposure begins at CP3.4, which is the checkpoint that closes it.
 
 ### CP2 stop conditions
 
@@ -573,6 +605,7 @@ Stop if any route relies on UI-only authorization, invite tokens are stored/logg
 - [ ] Add expiring presence and active-file hints; they may be dropped and must not be required for correctness.
 - [ ] Add comments anchored to plan items, activity, and versioned paths/diffs; preserve anchor state when the underlying path changes.
 - [ ] Do not broadcast prompts, full task descriptions, diffs, source, or private transcripts when identifiers and refetch are sufficient.
+- [ ] **Carried from CP2** (ADR-0003): a member removed while connected stops receiving authorized realtime data within the configured short refresh boundary — the socket is reauthorized or closed, not merely left to expire.
 
 **Check:** Presence expires without a durable ghost member; comments respect role and anchor permissions; revoked sockets stop receiving authorized data after reauthorization.
 
@@ -593,6 +626,7 @@ Stop if any route relies on UI-only authorization, invite tokens are stored/logg
 - [ ] Presence is ephemeral and distinct from durable activity.
 - [ ] Mission Control explains the next action and does not expose private agent transcript or source content.
 - [ ] Viewers/commenters/editors/owners see and can perform only their permitted operations.
+- [ ] **Carried from CP2** (ADR-0003): a member removed while connected stops receiving authorized realtime data within the configured short refresh boundary.
 
 ### CP3 stop conditions
 

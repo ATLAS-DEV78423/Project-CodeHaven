@@ -314,12 +314,17 @@ test("an archived memory leaves the current edge set but stays in the snapshot",
   assert.equal(snapshot.edges[0]?.current, false);
 });
 
-test("a private scope event is rejected", () => {
-  const projection = createMemoryProjection({ workspaceId: WORKSPACE });
-  const result = projection.apply(proposedEvent({ scope: "user_private" }));
-  assert.equal(result.status, "rejected");
-  assert.equal(result.status === "rejected" ? result.code : "", "private_scope");
-  assert.equal(projection.snapshot().items.length, 0);
+test("every private scope event is rejected, portable_user included", () => {
+  // A shared projection that accepted `portable_user` would put a user's
+  // private memory into every member's replay, and the item would carry no
+  // workspace id — a record that does not know where it lives.
+  for (const scope of ["user_private", "agent_private", "portable_user"] as const) {
+    const projection = createMemoryProjection({ workspaceId: WORKSPACE });
+    const result = projection.apply(proposedEvent({ scope }));
+    assert.equal(result.status, "rejected", `${scope} must be refused`);
+    assert.equal(result.status === "rejected" ? result.code : "", "private_scope");
+    assert.equal(projection.snapshot().items.length, 0);
+  }
 });
 
 test("events after a sequence returns the later events only", () => {

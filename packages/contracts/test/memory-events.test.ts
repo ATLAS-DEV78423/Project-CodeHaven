@@ -125,13 +125,18 @@ test("an approved memory event requires a source reference", () => {
   assert.equal(memoryEventSchema.safeParse(event).success, false);
 });
 
-test("an event rejects a private scope payload", () => {
-  const event = {
-    ...envelope,
-    type: "memory.proposed" as const,
-    payload: { ...contentPayload, scope: "user_private" as const },
-  };
-  assert.equal(memoryEventSchema.safeParse(event).success, false);
+test("an event rejects every private scope payload", () => {
+  // `portable_user` is the one worth naming: it is the copy that follows a user
+  // between workspaces, and the authorization layer already treats it as owned.
+  // A shared event carrying it would publish it to the whole workspace.
+  for (const scope of ["user_private", "agent_private", "portable_user"] as const) {
+    const event = {
+      ...envelope,
+      type: "memory.proposed" as const,
+      payload: { ...contentPayload, scope },
+    };
+    assert.equal(memoryEventSchema.safeParse(event).success, false, `${scope} must be refused`);
+  }
 });
 
 test("an event rejects a payload actor that differs from the envelope actor", () => {

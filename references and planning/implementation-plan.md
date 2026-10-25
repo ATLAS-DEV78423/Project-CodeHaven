@@ -12,9 +12,10 @@ The checkboxes below are the **tasks** of a phase, not its status. This table is
 
 | Phase | State | Notes |
 |---|---|---|
-| 0 — name, legal, product boundary, repository setup | **not started** | `docs/architecture/` does not exist, so the exit gate is unmet. |
+| 0 — name, legal, product boundary, repository setup | **in progress** | `docs/architecture/` now holds seven documents and `docs/adr/` holds two ADRs. Still missing from the evidence bundle: signed acceptance, the supported editor/OS/Git-host matrix, the two spikes, and the clickable prototype. |
 | 1 — platform skeleton and local extension shell | **in progress** | The toolchain, the versioned contracts, the extension shell, and the local bridge are implemented, reviewed, and pushed. The exit gate stays open while the editor-hosted smoke tests and the CI artifacts (CP1.5) are missing. |
-| 2 … 8 | **not started** | |
+| 2 — identity, workspace, invitations, authorization | **in progress** | Schema, auth/device sessions, the role matrix and invitations are built and tested. Repository identity confirmation is not started, and no Postgres adapter has run against a real database. |
+| 3 … 8 | **not started** | Phase 3 is modelled in `packages/collaboration-domain` as a pure domain only: no persistence, no transport, no server. |
 
 ## Global implementation rules
 
@@ -100,7 +101,7 @@ co-session-platform/
 
 - [ ] Unit: invite hash/expiry/one-use logic, role matrix, revocation rules, idempotency.
 - [ ] Integration: create workspace → invite → accept → revoke using actual database and auth provider test environment.
-- [ ] Security tests: every role attempts every operation; cross-workspace IDs do not leak existence or data; revoked socket cannot continue receiving data.
+- [ ] Security tests: every role attempts every operation; cross-workspace IDs do not leak existence or data; a removed member's next request is refused and `POST /v1/realtime/ticket` re-reads live membership at mint time. (The socket-close half of this — a revoked socket that cannot continue receiving data — moved to Phase 3, where a transport exists; see `docs/adr/ADR-0003-cp2-realtime-criterion-deferred-to-cp3.md`.)
 - [ ] E2E: owner invites a second account; code is single-use, expires, and can be revoked; invite is not accepted by unauthenticated/unauthorized user.
 
 ## Phase 3 — Session, plan, lanes, activity, and realtime
@@ -123,6 +124,7 @@ co-session-platform/
 - [ ] Unit: session state transitions, plan optimistic concurrency, event sequencing, outbox retry, comment authorization.
 - [ ] Integration: concurrent plan edits return explicit version conflict rather than last-write-wins.
 - [ ] Realtime: duplicate, reordered, delayed, and missing event delivery is repaired using durable replay.
+- [ ] Revocation: a member removed while connected stops receiving authorized realtime data within the short refresh boundary — the socket is reauthorized or closed, not left to expire. (Carried from Phase 2; `docs/adr/ADR-0003-cp2-realtime-criterion-deferred-to-cp3.md`.)
 - [ ] E2E: two clients see session/plan/comment updates; disconnect/reconnect restores state; viewers cannot mutate.
 
 ## Phase 4 — Local code index and context assembly

@@ -5,7 +5,10 @@
     { "path": "packages/collaboration-domain" },
     { "path": "packages/memory-core" },
     { "path": "packages/context-core" },
+    { "path": "packages/index-core" },
+    { "path": "packages/db" },
     { "path": "apps/local-agent-bridge" },
+    { "path": "apps/api" },
     { "path": "apps/desktop-extension" }
   ]
 }

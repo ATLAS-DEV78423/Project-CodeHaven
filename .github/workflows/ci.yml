@@ -9,6 +9,33 @@ permissions: read-all
 jobs:
   check:
     runs-on: ubuntu-latest
+    # A real Postgres, because the adapters and the row-level-security policies are the largest body of
+    # code here whose correctness is asserted by review alone. Eight migrations and ten ports now run
+    # against it; before this job existed, none of them had ever executed.
+    #
+    # The role the suites connect as is provisioned separately below, and that detail is load-bearing:
+    # superusers and roles with BYPASSRLS ignore policies even under `force row level security`, so
+    # connecting as the bootstrap superuser would make every policy test pass while proving nothing.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # `codehaven` owns nothing until the migrations run as it, is not a superuser, and has no
+      # BYPASSRLS — so `force row level security` polices it exactly as it polices a real deployment.
+      # `createrole` is required by packages/db/test/policies.test.ts, which creates a throwaway caller
+      # role to prove policies apply to a role that owns nothing at all.
+      DATABASE_URL: postgres://codehaven:codehaven@localhost:5432/codehaven_test
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -18,21 +45,71 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
+      - name: Provision the test database and its non-superuser role
+        run: |
+          psql "postgres://postgres:postgres@localhost:5432/postgres" -v ON_ERROR_STOP=1 <<'SQL'
+          create role codehaven login password 'codehaven' nosuperuser nobypassrls createrole;
+          create database codehaven_test owner codehaven;
+          SQL
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
       - run: pnpm test
+      # A skipped suite and a passing one look identical in the summary line. Both files below skip only
+      # when DATABASE_URL is unset, so a SKIP here means the service or the role did not come up — and
+      # the whole point of this job is that those tests actually run.
+      #
+      # Only these two are re-run: each works inside a throwaway schema, so running it twice is safe.
+      # `packages/db/test/migrations.test.ts` applies its migrations to the database it connects to, so a
+      # second run in the same job would find them already applied and fail rather than pass. It is gated
+      # on the same variable, so it cannot skip for a reason these two would not also report.
+      - name: Assert the database-backed suites ran
+        run: |
+          status=0
+          for suite in \
+            apps/api/test/adapters/postgres-ports-live.test.ts \
+            packages/db/test/policies.test.ts
+          do
+            node --test --test-reporter=tap "$suite" > /tmp/suite.tap
+            if grep -q '# SKIP' /tmp/suite.tap; then
+              echo "::error::$suite skipped although DATABASE_URL is set"
+              grep '# SKIP' /tmp/suite.tap
+              status=1
+            fi
+          done
+          exit $status
+      # The Safe Parallel Change acceptance run:
+      # tests/integration/coordination/acceptance-run.test.ts proves the spec's
+      # nine-step scenario as one deterministic in-process run. This step globs
+      # tests/integration/**/*.test.ts, so it is the gate for that scenario.
       - run: pnpm test:integration
-      - run: pnpm test:e2e
       - run: pnpm build
       - name: Build the extension bundle
-        run: pnpm --filter @codehaven/desktop-extension build
+        run: pnpm --filter ./apps/desktop-extension build
+      # The bundle is the artifact users install; its hash is what makes
+      # "the artifact CI produced" verifiable against a downloaded copy.
+      # Whether the bundle loads at all is already asserted by
+      # apps/desktop-extension/test/bundle.test.ts in `pnpm test`.
+      - name: Hash the extension bundle
+        run: sha256sum apps/desktop-extension/dist/extension.cjs | tee apps/desktop-extension/dist/extension.cjs.sha256
+      # smoke.test.ts passes this path to @vscode/test-electron as cachePath;
+      # 3.1.0 honours no environment variable for it.
+      - name: Cache the VS Code test build
+        uses: actions/cache@v4
+        with:
+          path: ~/.vscode-test
+          key: vscode-test-${{ runner.os }}-1.143.0
+      # The editor-hosted smoke tests launch a real VS Code window; the runner
+      # has no display, so they run under xvfb.
+      - name: Editor-hosted smoke tests
+        run: xvfb-run -a --server-args="-screen 0 1280x1024x24" pnpm test:e2e
       - name: Retain the build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: codehaven-build-artifacts
           path: |
             apps/desktop-extension/dist/extension.cjs
+            apps/desktop-extension/dist/extension.cjs.sha256
             packages/contracts/dist/
           if-no-files-found: error

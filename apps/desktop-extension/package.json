@@ -1,6 +1,6 @@
 {
-  "name": "@codehaven/desktop-extension",
-  "displayName": "Codehaven",
+  "name": "desktop-extension",
+  "displayName": "CodeHaven",
   "description": "Collaborate with local coding agents in shared, Git-backed sessions.",
   "version": "0.1.0",
   "publisher": "codehaven",
@@ -43,6 +43,14 @@
         {
           "id": "codehaven.collaboration",
           "name": "Collaboration"
+        },
+        {
+          "id": "codehaven.missionControl",
+          "name": "Mission Control"
+        },
+        {
+          "id": "codehaven.contextPreview",
+          "name": "Context Preview"
         }
       ]
     },
@@ -63,9 +71,19 @@
         "icon": "$(sign-in)"
       },
       {
+        "command": "codehaven.signOut",
+        "title": "Sign Out",
+        "icon": "$(sign-out)"
+      },
+      {
         "command": "codehaven.openMissionControl",
         "title": "Open Mission Control",
         "icon": "$(dashboard)"
+      },
+      {
+        "command": "codehaven.openContextPreview",
+        "title": "Open Context Preview",
+        "icon": "$(eye)"
       }
     ],
     "configuration": {
@@ -75,6 +93,11 @@
           "type": "string",
           "default": "",
           "description": "Path to the local bridge session file. Empty uses the default per-user session directory."
+        },
+        "codehaven.api.baseUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Base URL of the CodeHaven API, for example http://127.0.0.1:8787. Empty means this build is not connected to a server, and sign-in is unavailable."
         }
       }
     },
@@ -95,7 +118,9 @@
   },
   "dependencies": {
     "@codehaven/collaboration-domain": "workspace:*",
-    "@codehaven/contracts": "workspace:*"
+    "@codehaven/context-core": "workspace:*",
+    "@codehaven/contracts": "workspace:*",
+    "@codehaven/index-core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "26.6.5",

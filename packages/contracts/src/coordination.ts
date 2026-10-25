@@ -14,7 +14,7 @@ import { isoTimestampSchema } from "./schemas.ts";
 export const COORDINATION_SCHEMA_VERSION = 1 as const;
 
 export const coordinationCheckResultSchema = z.enum(["passed", "failed", "skipped"]);
-export type CoordinationCheckResult = z.infer<typeof coordinationCheckResultSchema>;
+export const intentIdSchema = uuidSchema.brand<"IntentId">();
 export const claimIdSchema = uuidSchema.brand<"ClaimId">();
 export const handoffIdSchema = uuidSchema.brand<"HandoffId">();
 export const checkpointIdSchema = uuidSchema.brand<"CheckpointId">();
@@ -469,6 +469,16 @@ const claimReplacementGrantedPayloadSchema = z
   })
   .superRefine(validateClaimResourceKey);
 
+const handoffPublishedPayloadSchema = z.strictObject({
+  handoffId: handoffIdSchema,
+  laneId: laneIdSchema,
+  claimIds: z.array(claimIdSchema).min(1).max(200),
+  resourceKeys: coordinationResourceKeysSchema,
+  decisionCodes: z.array(coordinationCodeSchema).max(100),
+  checks: coordinationChecksSchema,
+  unresolvedCodes: z.array(coordinationCodeSchema).max(100),
+});
+
 // Memory coordination event schemas for Memory Fabric integration
 const memoryIntentPublishedPayloadSchema = z.strictObject({
   intentId: intentIdSchema,
@@ -605,6 +615,11 @@ export const coordinationEventSchema = z.discriminatedUnion("type", [
     ...coordinationEventBase,
     type: z.literal("claim.replacement-granted"),
     payload: claimReplacementGrantedPayloadSchema,
+  }),
+  z.strictObject({
+    ...coordinationEventBase,
+    type: z.literal("handoff.published"),
+    payload: handoffPublishedPayloadSchema,
   }),
   z.strictObject({
     ...coordinationEventBase,

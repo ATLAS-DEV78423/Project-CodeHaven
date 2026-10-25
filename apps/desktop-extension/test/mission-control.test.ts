@@ -1,0 +1,664 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { LaneId, PlanStepId, SessionId, UserId } from "@codehaven/contracts";
+import {
+  deriveMissionControl,
+  type MissionControlLane,
+  type MissionControlPlanStep,
+  type MissionControlPresentation,
+  type MissionControlSnapshot,
+  signedOutSnapshot,
+} from "../src/session/mission-control.ts";
+import { missionControlFromWire } from "../src/session/mission-control-wire.ts";
+
+const SESSION_ID = "11111111-1111-4111-8111-111111111111" as SessionId;
+const OTHER_SESSION = "22222222-2222-4222-8222-222222222222" as SessionId;
+const OWNER = "33333333-3333-4333-8333-333333333333" as UserId;
+const EDITOR = "44444444-4444-4444-8444-444444444444" as UserId;
+const GONE = "55555555-5555-4555-8555-555555555555" as UserId;
+const LANE = "66666666-6666-4666-8666-666666666666" as LaneId;
+const STEP_ONE = "77777777-7777-4777-8777-777777777777" as PlanStepId;
+const STEP_TWO = "88888888-8888-4888-8888-888888888888" as PlanStepId;
+
+const AT = "2026-10-24T15:00:00.000Z";
+const SOON = "2026-10-24T15:00:20.000Z";
+const PAST = "2026-10-24T14:59:00.000Z";
+const BASE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+/** A snapshot with everything settled, so each test can change one thing. */
+const baseSnapshot = (): MissionControlSnapshot => ({
+  access: "editor",
+  connection: "live",
+  at: AT,
+  session: {
+    sessionId: SESSION_ID,
+    goal: "Land the presence checkpoint",
+    state: "open",
+    baseCommit: BASE_COMMIT,
+  },
+  participants: [
+    { userId: OWNER, role: "owner", joinedAt: AT },
+    { userId: EDITOR, role: "editor", joinedAt: AT },
+  ],
+  lanes: [
+    {
+      laneId: LANE,
+      actorId: EDITOR,
+      providerId: "claude-code",
+      agentStatus: "working",
+      coordinationState: "active",
+    },
+  ],
+  plan: [
+    {
+      stepId: STEP_ONE,
+      ordinal: 1,
+      title: "Write the lease",
+      state: "done",
+      version: 3,
+      dependsOn: [],
+    },
+    {
+      stepId: STEP_TWO,
+      ordinal: 2,
+      title: "Wire the routes",
+      state: "pending",
+      version: 1,
+      dependsOn: [STEP_ONE],
+    },
+  ],
+  activity: [{ sequence: 1, type: "session.created", actorId: OWNER, at: AT }],
+  comments: [],
+  presence: [],
+});
+
+/** Every string the surface would paint, flattened. */
+const renderedText = (presentation: MissionControlPresentation): string[] => {
+  const texts: string[] = [presentation.title, presentation.subtitle, presentation.nextAction.text];
+  for (const section of presentation.sections) {
+    texts.push(section.title);
+    for (const row of section.rows) {
+      texts.push(row.id, row.label, row.description, row.tooltip);
+    }
+  }
+  return texts;
+};
+
+/** An object with fields the type does not have, which the model must not read. */
+const withExtras = <T>(base: T, extras: Record<string, unknown>): T =>
+  ({ ...base, ...extras }) as T;
+
+test("a signed-out editor is told to sign in, and nothing else", () => {
+  const presentation = deriveMissionControl(signedOutSnapshot(AT));
+  assert.equal(presentation.empty, true);
+  assert.equal(presentation.nextAction.id, "sign-in");
+  assert.equal(presentation.nextAction.commandId, "codehaven.signIn");
+  assert.deepEqual(presentation.sections, []);
+});
+
+test("a revoked member is told to ask a human, not to check a permission", () => {
+  const presentation = deriveMissionControl({ ...baseSnapshot(), access: "revoked" });
+  assert.equal(presentation.nextAction.id, "access-revoked");
+  assert.equal(presentation.nextAction.commandId, undefined);
+  const session = presentation.sections.find((section) => section.id === "session");
+  const access = session?.rows.find((row) => row.id === "session:access");
+  assert.equal(access?.severity, "warning");
+});
+
+test("an offline control plane names the connect command, and says what is stale", () => {
+  const presentation = deriveMissionControl({ ...baseSnapshot(), connection: "offline" });
+  assert.equal(presentation.nextAction.id, "connection-offline");
+  assert.equal(presentation.nextAction.commandId, "codehaven.connectBridge");
+  const connection = presentation.sections
+    .find((section) => section.id === "session")
+    ?.rows.find((row) => row.id === "session:connection");
+  assert.match(connection?.description ?? "", /last state the server confirmed/);
+});
+
+test("reconnecting is not offline: it says the state is the last confirmed one", () => {
+  const presentation = deriveMissionControl({ ...baseSnapshot(), connection: "reconnecting" });
+  assert.equal(presentation.nextAction.id, "connection-pending");
+  assert.match(presentation.nextAction.text, /Reconnecting/);
+});
+
+test("a blocked step outranks a stale comment", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    plan: [
+      {
+        stepId: STEP_ONE,
+        ordinal: 1,
+        title: "Write the lease",
+        state: "done",
+        version: 3,
+        dependsOn: [],
+      },
+      {
+        stepId: STEP_TWO,
+        ordinal: 2,
+        title: "Wire the routes",
+        state: "blocked",
+        version: 2,
+        dependsOn: [STEP_ONE],
+      },
+    ],
+    comments: [
+      {
+        commentId: "c1",
+        anchorState: "outdated",
+        authorId: OWNER,
+        body: "this line moved",
+        resolved: false,
+      },
+    ],
+  };
+  const presentation = deriveMissionControl(snapshot);
+  assert.equal(presentation.nextAction.id, "unblock-step");
+  assert.match(presentation.nextAction.text, /step 2/);
+  assert.match(presentation.nextAction.text, /Wire the routes/);
+});
+
+test("a stale comment outranks pending work, and the count is exact", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    comments: [
+      { commentId: "c1", anchorState: "outdated", authorId: OWNER, body: "moved", resolved: false },
+      { commentId: "c2", anchorState: "orphaned", authorId: OWNER, body: "gone", resolved: false },
+      { commentId: "c3", anchorState: "anchored", authorId: OWNER, body: "fine", resolved: false },
+    ],
+  };
+  const presentation = deriveMissionControl(snapshot);
+  assert.equal(presentation.nextAction.id, "reanchor-comments");
+  assert.match(presentation.nextAction.text, /^2 comments' anchors have moved/);
+});
+
+test("a closed session says so instead of offering plan work it would refuse", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    session: { sessionId: SESSION_ID, goal: "Ship it", state: "closed", baseCommit: BASE_COMMIT },
+    plan: [
+      {
+        stepId: STEP_ONE,
+        ordinal: 1,
+        title: "Write the lease",
+        state: "pending",
+        version: 1,
+        dependsOn: [],
+      },
+    ],
+  };
+  const presentation = deriveMissionControl(snapshot);
+  // The plan work is refused by the service once a session is closed, so advice
+  // to start the next step would be advice the user cannot take.
+  assert.equal(presentation.nextAction.id, "session-closed");
+  assert.match(presentation.nextAction.text, /closed/);
+});
+
+test("work in progress is named by ordinal, and pending work is what follows it", () => {
+  const running: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    plan: [
+      {
+        stepId: STEP_ONE,
+        ordinal: 1,
+        title: "Write the lease",
+        state: "done",
+        version: 1,
+        dependsOn: [],
+      },
+      {
+        stepId: STEP_TWO,
+        ordinal: 2,
+        title: "Wire the routes",
+        state: "in_progress",
+        version: 1,
+        dependsOn: [],
+      },
+    ],
+  };
+  assert.equal(deriveMissionControl(running).nextAction.id, "inspect-progress");
+  assert.match(deriveMissionControl(running).nextAction.text, /step 2/);
+
+  const pending = baseSnapshot();
+  assert.equal(deriveMissionControl(pending).nextAction.id, "start-next-step");
+  assert.match(deriveMissionControl(pending).nextAction.text, /step 2/);
+});
+
+test("a settled plan says so rather than inventing an action", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    plan: [
+      {
+        stepId: STEP_ONE,
+        ordinal: 1,
+        title: "Write the lease",
+        state: "done",
+        version: 1,
+        dependsOn: [],
+      },
+    ],
+  };
+  const presentation = deriveMissionControl(snapshot);
+  assert.equal(presentation.nextAction.id, "nothing-pending");
+  assert.match(presentation.nextAction.text, /Nothing needs attention/);
+});
+
+test("presence is a predicate: a lease stops counting when the clock passes it", () => {
+  const live: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    presence: [{ userId: EDITOR, path: "src/session/mission-control.ts", expiresAt: SOON }],
+  };
+  const people = deriveMissionControl(live).sections.find((section) => section.id === "people");
+  assert.equal(people?.title, "People (2, 1 here now)");
+  const editor = people?.rows.find((row) => row.id === `participant:${EDITOR}`);
+  assert.match(editor?.label ?? "", /here now/);
+  assert.match(editor?.description ?? "", /src\/session\/mission-control\.ts/);
+
+  // The same lease, read one second later, is not presence — and nothing in the
+  // snapshot changed except the clock.
+  const expired = deriveMissionControl({ ...live, at: "2026-10-24T15:00:30.000Z" });
+  const after = expired.sections.find((section) => section.id === "people");
+  assert.equal(after?.title, "People (2, 0 here now)");
+  assert.match(
+    after?.rows.find((row) => row.id === `participant:${EDITOR}`)?.label ?? "",
+    /^[0-9a-f]{8} · editor$/,
+  );
+});
+
+test("presence alone does not invent a participant", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    presence: [{ userId: GONE, expiresAt: SOON }],
+  };
+  const people = deriveMissionControl(snapshot).sections.find((section) => section.id === "people");
+  assert.equal(people?.rows.length, 2);
+});
+
+test("a removed participant is not shown, and a live lease does not bring them back", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    participants: [
+      { userId: OWNER, role: "owner", joinedAt: AT },
+      { userId: GONE, role: "editor", joinedAt: PAST, removedAt: PAST },
+    ],
+    presence: [{ userId: GONE, expiresAt: SOON }],
+  };
+  const people = deriveMissionControl(snapshot).sections.find((section) => section.id === "people");
+  assert.deepEqual(
+    people?.rows.map((row) => row.id),
+    [`participant:${OWNER}`],
+  );
+});
+
+test("the plan is read in ordinal order whatever order it arrives in", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    plan: [
+      {
+        stepId: STEP_TWO,
+        ordinal: 2,
+        title: "Second",
+        state: "pending",
+        version: 1,
+        dependsOn: [STEP_ONE],
+      },
+      { stepId: STEP_ONE, ordinal: 1, title: "First", state: "done", version: 1, dependsOn: [] },
+    ],
+  };
+  const plan = deriveMissionControl(snapshot).sections.find((section) => section.id === "plan");
+  assert.deepEqual(
+    plan?.rows.map((row) => row.id),
+    [`plan:${STEP_ONE}`, `plan:${STEP_TWO}`],
+  );
+  assert.match(plan?.rows[0]?.description ?? "", /no dependencies/);
+  assert.match(plan?.rows[1]?.description ?? "", /1 dependency · version 1/);
+});
+
+test("activity is newest first and bounded, and comments are bounded too", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    activity: Array.from({ length: 20 }, (_unused, index) => ({
+      sequence: index + 1,
+      type: "plan.step.updated",
+      actorId: OWNER,
+      at: AT,
+    })),
+    comments: Array.from({ length: 12 }, (_unused, index) => ({
+      commentId: `c${String(index).padStart(2, "0")}`,
+      anchorState: "anchored" as const,
+      authorId: OWNER,
+      body: "looks right",
+      resolved: false,
+    })),
+  };
+  const presentation = deriveMissionControl(snapshot);
+  const activity = presentation.sections.find((section) => section.id === "activity");
+  assert.equal(activity?.rows.length, 8);
+  assert.equal(activity?.rows[0]?.label, "#20 plan.step.updated");
+  const comments = presentation.sections.find((section) => section.id === "comments");
+  assert.equal(comments?.rows.length, 5);
+});
+
+test("a long comment body is bounded and stays one line", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    comments: [
+      {
+        commentId: "c1",
+        anchorState: "anchored",
+        authorId: OWNER,
+        body: "x".repeat(500),
+        resolved: false,
+      },
+    ],
+  };
+  const description =
+    deriveMissionControl(snapshot).sections.find((section) => section.id === "comments")?.rows[0]
+      ?.description ?? "";
+  assert.equal(description.length, 121);
+  assert.match(description, /…$/);
+});
+
+test("private agent content cannot reach the surface, because no field carries it", () => {
+  const SECRET = "PRIVATE_TRANSCRIPT_SENTINEL";
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    session: withExtras(
+      { sessionId: SESSION_ID, goal: "Land it", state: "open", baseCommit: BASE_COMMIT },
+      { transcript: SECRET, source: SECRET },
+    ),
+    lanes: [
+      withExtras(
+        {
+          laneId: LANE,
+          actorId: EDITOR,
+          providerId: "claude-code",
+          agentStatus: "working",
+          coordinationState: "active",
+        } satisfies MissionControlLane,
+        { transcript: SECRET, lastOutput: SECRET, diff: SECRET, prompt: SECRET },
+      ),
+    ],
+    activity: [
+      withExtras(
+        { sequence: 1, type: "lane.output", actorId: EDITOR, at: AT },
+        { payload: SECRET, output: SECRET },
+      ),
+    ],
+    plan: [
+      withExtras(
+        {
+          stepId: STEP_ONE,
+          ordinal: 1,
+          title: "Write the lease",
+          state: "pending",
+          version: 1,
+          dependsOn: [],
+        } satisfies MissionControlPlanStep,
+        { transcript: SECRET },
+      ),
+    ],
+  };
+  const texts = renderedText(deriveMissionControl(snapshot));
+  assert.equal(
+    texts.some((text) => text.includes(SECRET)),
+    false,
+    "a private field was rendered",
+  );
+});
+
+test("the same snapshot and the same clock produce the same surface", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    presence: [{ userId: OWNER, expiresAt: SOON }],
+  };
+  assert.deepEqual(deriveMissionControl(snapshot), deriveMissionControl(snapshot));
+});
+
+test("a session with nothing in it still explains itself", () => {
+  const snapshot: MissionControlSnapshot = {
+    access: "viewer",
+    connection: "live",
+    at: AT,
+    session: {
+      sessionId: OTHER_SESSION,
+      goal: "Read only",
+      state: "open",
+      baseCommit: BASE_COMMIT,
+    },
+    participants: [],
+    lanes: [],
+    plan: [],
+    activity: [],
+    comments: [],
+    presence: [],
+  };
+  const presentation = deriveMissionControl(snapshot);
+  assert.equal(presentation.empty, false);
+  assert.deepEqual(
+    presentation.sections.map((section) => section.id),
+    ["session"],
+  );
+  assert.equal(presentation.nextAction.id, "nothing-pending");
+});
+
+test("the wire adapter reads the shapes the routes actually serve", () => {
+  const result = missionControlFromWire({
+    access: "editor",
+    connection: "live",
+    at: AT,
+    session: {
+      session: {
+        sessionId: SESSION_ID,
+        workspaceId: "99999999-9999-4999-8999-999999999999",
+        goal: "Land the presence checkpoint",
+        baseCommit: BASE_COMMIT,
+        state: "open",
+        createdBy: OWNER,
+        createdAt: AT,
+      },
+      participants: [
+        { userId: OWNER, role: "owner", joinedAt: AT },
+        { userId: GONE, role: "editor", joinedAt: PAST, removedAt: PAST },
+      ],
+    },
+    lanes: {
+      lanes: [
+        {
+          laneId: LANE,
+          sessionId: SESSION_ID,
+          actorId: EDITOR,
+          providerId: "claude-code",
+          capabilities: ["structured-updates"],
+          agentStatus: "working",
+          coordinationState: "active",
+          joinedAt: AT,
+        },
+      ],
+    },
+    plan: {
+      steps: [
+        {
+          stepId: STEP_ONE,
+          sessionId: SESSION_ID,
+          ordinal: 1,
+          title: "Write the lease",
+          state: "done",
+          version: 3,
+          createdBy: OWNER,
+          createdAt: AT,
+          updatedAt: AT,
+        },
+        {
+          stepId: STEP_TWO,
+          sessionId: SESSION_ID,
+          ordinal: 2,
+          title: "Wire the routes",
+          state: "pending",
+          version: 1,
+          createdBy: OWNER,
+          createdAt: AT,
+          updatedAt: AT,
+        },
+      ],
+      dependencies: [{ stepId: STEP_TWO, dependsOnStepId: STEP_ONE, createdAt: AT }],
+    },
+    activity: {
+      events: [
+        {
+          eventId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          actorId: OWNER,
+          type: "session.created",
+          schemaVersion: 1,
+          workspaceSequence: 1,
+          payload: { anything: true },
+          occurredAt: AT,
+          recordedAt: AT,
+        },
+      ],
+      nextCursor: 1,
+      latest: 1,
+      caughtUp: true,
+    },
+    comments: {
+      comments: [
+        {
+          commentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          sessionId: SESSION_ID,
+          anchor: { kind: "path", path: "src/session/mission-control.ts" },
+          anchorState: "anchored",
+          body: "this reads well",
+          createdBy: OWNER,
+          createdAt: AT,
+        },
+      ],
+    },
+    presence: {
+      presence: [
+        { userId: EDITOR, path: "src/session/mission-control.ts", seenAt: AT, expiresAt: SOON },
+      ],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) {
+    return;
+  }
+  const snapshot = result.snapshot;
+  assert.equal(snapshot.session?.goal, "Land the presence checkpoint");
+  assert.equal(snapshot.participants.length, 2);
+  assert.equal(snapshot.participants[1]?.removedAt, PAST);
+  assert.deepEqual(snapshot.plan[1]?.dependsOn, [STEP_ONE]);
+  assert.equal(snapshot.activity[0]?.sequence, 1);
+  assert.equal(snapshot.comments[0]?.resolved, false);
+  assert.equal(snapshot.presence[0]?.path, "src/session/mission-control.ts");
+
+  const presentation = deriveMissionControl(snapshot);
+  assert.equal(presentation.nextAction.id, "start-next-step");
+  assert.equal(
+    presentation.sections.find((section) => section.id === "people")?.title,
+    "People (1, 1 here now)",
+  );
+});
+
+test("the wire adapter drops the activity payload, which is where content would be", () => {
+  const SECRET = "PRIVATE_TRANSCRIPT_SENTINEL";
+  const result = missionControlFromWire({
+    access: "editor",
+    connection: "live",
+    at: AT,
+    activity: {
+      events: [
+        {
+          eventId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          actorId: OWNER,
+          type: "lane.output",
+          schemaVersion: 1,
+          workspaceSequence: 4,
+          payload: { transcript: SECRET, source: SECRET },
+          occurredAt: AT,
+          recordedAt: AT,
+        },
+      ],
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) {
+    return;
+  }
+  assert.deepEqual(Object.keys(result.snapshot.activity[0] ?? {}).sort(), [
+    "actorId",
+    "at",
+    "sequence",
+    "type",
+  ]);
+  const texts = renderedText(deriveMissionControl(result.snapshot));
+  assert.equal(
+    texts.some((text) => text.includes(SECRET)),
+    false,
+  );
+});
+
+test("an unreadable body is refused rather than half-read", () => {
+  const cases: readonly unknown[] = [
+    // A session with no goal.
+    { session: { sessionId: SESSION_ID, state: "open", baseCommit: BASE_COMMIT } },
+    // A role this build has no words for.
+    {
+      session: {
+        session: { sessionId: SESSION_ID, goal: "x", state: "open", baseCommit: BASE_COMMIT },
+        participants: [{ userId: OWNER, role: "admin", joinedAt: AT }],
+      },
+    },
+    // A lane state this build cannot render.
+    {
+      lanes: {
+        lanes: [
+          {
+            laneId: LANE,
+            actorId: EDITOR,
+            providerId: "p",
+            agentStatus: "thinking",
+            coordinationState: "active",
+          },
+        ],
+      },
+    },
+    // Dependencies that are not a list.
+    { plan: { steps: [], dependencies: "none" } },
+    // A presence lease with no expiry.
+    { presence: { presence: [{ userId: OWNER }] } },
+  ];
+  for (const body of cases) {
+    const result = missionControlFromWire({
+      access: "editor",
+      connection: "live",
+      at: AT,
+      ...(body as Record<string, unknown>),
+    });
+    assert.equal(result.ok, false, `accepted ${JSON.stringify(body)}`);
+  }
+});
+
+test("a route that has not answered yet is an empty section, not a refusal", () => {
+  const result = missionControlFromWire({
+    access: "viewer",
+    connection: "live",
+    at: AT,
+    session: {
+      session: {
+        sessionId: SESSION_ID,
+        goal: "Only the session",
+        state: "open",
+        baseCommit: BASE_COMMIT,
+      },
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) {
+    return;
+  }
+  assert.deepEqual(result.snapshot.lanes, []);
+  assert.deepEqual(result.snapshot.plan, []);
+  assert.deepEqual(result.snapshot.participants, []);
+});

@@ -194,7 +194,7 @@ const sameJson = (left: unknown, right: unknown): boolean => {
 const isCurrentClaim = (claim: CoordinationClaim): boolean =>
   claim.state === "granted" || claim.state === "waiting" || claim.state === "paused";
 
-const hasPrivateKey = (value: unknown): boolean =>
+export const hasPrivateKey = (value: unknown): boolean =>
   value !== null &&
   typeof value === "object" &&
   ["prompt", "transcript", "stdout", "credential", "source"].some((key) => key in value);
@@ -1270,10 +1270,11 @@ export const createCoordinationEngine = (
         }
       } else {
         // A rejected or unresolved checkpoint keeps the audit marker but
-        // resumes the paused lane so it can repair. It never publishes a
-        // handoff here: the rejected/unresolved rule rejects private
-        // decision fields and the delay-first test wants the decision to
-        // finish without an extra handoff step.
+        // resumes the paused lane so it can repair. The spec requires that
+        // rejection "keeps the marker active and creates a new handoff
+        // describing what must be repaired", so the resumed lane is handed a
+        // repair instruction. The handoff is addressed to the lane's own
+        // actor: it tells the lane what to fix, it is not a review verdict.
         const pausedClaims = [...claims.values()].filter(
           (claim) => claim.laneId === checkpoint.laneId && claim.state === "paused",
         );
@@ -1290,6 +1291,45 @@ export const createCoordinationEngine = (
           claimEvent("claim.granted", resumed, emitted);
         }
         laneStates.set(checkpoint.laneId, "active");
+
+        const repairActor = laneActors.get(checkpoint.laneId);
+        if (repairActor !== undefined && pausedClaims.length > 0) {
+          const repairCandidate = {
+            schemaVersion: 1 as const,
+            workspaceId: options.workspaceId,
+            sessionId: options.sessionId,
+            laneId: checkpoint.laneId,
+            actorId: repairActor,
+            claimIds: pausedClaims.map((claim) => claim.claimId),
+            resourceKeys: pausedClaims.map((claim) => canonicalResourceKey(claim.resource)),
+            decisionCodes: ["repair-required"],
+            checks: input.checks.map((check: CoordinationCheck) => ({ ...check })),
+            unresolvedCodes: [checkpoint.reasonCode],
+            handoffId: options.nextId() as HandoffId,
+            createdAt: repairedAt,
+          };
+          const repairParsed = coordinationHandoffSchema.safeParse(repairCandidate);
+          if (repairParsed.success) {
+            const repair = repairParsed.data;
+            handoffs.set(repair.handoffId, repair);
+            emitted.push(
+              appendEvent(
+                "handoff.published",
+                repair.actorId,
+                {
+                  handoffId: repair.handoffId,
+                  laneId: repair.laneId,
+                  claimIds: [...repair.claimIds],
+                  resourceKeys: [...repair.resourceKeys],
+                  decisionCodes: [...repair.decisionCodes],
+                  checks: repair.checks.map((check: CoordinationCheck) => ({ ...check })),
+                  unresolvedCodes: [...repair.unresolvedCodes],
+                },
+                repairedAt,
+              ),
+            );
+          }
+        }
       }
       const record = parsedCheckpoint.data;
       checkpoints.set(record.checkpointId, record);
@@ -1737,14 +1777,6 @@ const applyEvents = (
   });
 };
 
-const apply = (event: CoordinationEvent): CoordinationResult<CoordinationSnapshot> => {
-  return applyEvents([event]);
-};
-
-const applyBatch = (events: readonly CoordinationEvent[]): CoordinationResult<CoordinationSnapshot> => {
-  return applyEvents(events);
-};
-
 return {
   publishIntent,
   requestResources,
@@ -1754,8 +1786,6 @@ return {
   pauseLane,
   decideCheckpoint,
   applyEvents,
-  apply,
-  applyBatch,
   snapshot: currentSnapshot,
   eventsAfter: (sequence: number) =>
     events.filter((event) => event.sequence > sequence).map(cloneEvent),

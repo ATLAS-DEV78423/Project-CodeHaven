@@ -7,6 +7,7 @@ import {
   type MemoryAnchor,
   type MemoryId,
   type MemoryItem,
+  type MemoryPolicy,
   memoryManifestEntrySchema,
   type SessionId,
   type UserId,
@@ -28,6 +29,23 @@ const OTHER_USER_ID = "22222222-2222-4222-8222-222222222222" as UserId;
 const WORKSPACE_ID = "44444444-4444-4444-8444-444444444444" as WorkspaceId;
 const SESSION_ID = "55555555-5555-4555-8555-555555555555" as SessionId;
 const LANE_ID = "66666666-6666-4666-8666-666666666666" as LaneId;
+
+/**
+ * A stub that permits everything, so these tests can be about SELECTION —
+ * budgets, ranking, exclusion reasons, the rendered prompt.
+ *
+ * It is not a rule and must not be read as one: the authorization rule lives in
+ * `createRoleMemoryPolicy` (`@codehaven/collaboration-domain`) and is tested
+ * there and in the cross-system integration suite. `scopePolicy` is a required
+ * field precisely so that no production caller can reach this path by omitting
+ * it, and the runtime fallback denies rather than permits.
+ */
+const ALLOW_ALL: MemoryPolicy = {
+  canRead: () => true,
+  canPropose: () => true,
+  canApprove: () => true,
+  canArchive: () => true,
+};
 const MEMORY_ID = "77777777-7777-4777-8777-777777777777" as MemoryId;
 const OTHER_MEMORY_ID = "88888888-8888-4888-8888-888888888888" as MemoryId;
 const OTHER_WORKSPACE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" as WorkspaceId;
@@ -87,7 +105,7 @@ const options = (overrides: Partial<MemoryContextOptions> = {}): MemoryContextOp
   sessionId: SESSION_ID,
   laneId: LANE_ID,
   userPrompt: "continue the context package work",
-  memoryPolicy: {},
+  memoryPolicy: { scopePolicy: ALLOW_ALL },
   memoryItems: [],
   freshness: [],
   localIndexHits: [],
@@ -224,18 +242,35 @@ test("stale memory is excluded with reason stale", () => {
   ]);
 });
 
-test("memory outside the actor scope is excluded with reason scope_denied", () => {
-  const { selection } = renderFor({
-    memoryItems: [
-      item({
-        scope: "user_private",
-        author: { actorId: OTHER_USER_ID, kind: "user", ownerUserId: OTHER_USER_ID },
-      }),
-    ],
+test("memory the policy denies is excluded with reason scope_denied", () => {
+  // A private memory has no workspace, session or lane to match, so `sameIdentity`
+  // cannot exclude it — ownership is the policy's decision. This asserts the
+  // selection records that decision rather than dropping the item, and that the
+  // SAME item is included under a permissive policy: the exclusion is the
+  // policy's, not identity's. The real ownership rule is tested in
+  // `@codehaven/collaboration-domain` ("no role reads another user's private
+  // memory").
+  const privateItem = item({
+    scope: "user_private",
+    author: { actorId: OTHER_USER_ID, kind: "user", ownerUserId: OTHER_USER_ID },
+  });
+
+  const denied = renderFor({
+    memoryItems: [privateItem],
+    freshness: [freshness(MEMORY_ID)],
+    memoryPolicy: {
+      scopePolicy: { ...ALLOW_ALL, canRead: (_actor, entry) => entry.scope !== "user_private" },
+    },
+  });
+
+  assert.deepEqual(denied.selection.excluded, [{ memoryId: MEMORY_ID, reason: "scope_denied" }]);
+
+  const permitted = renderFor({
+    memoryItems: [privateItem],
     freshness: [freshness(MEMORY_ID)],
   });
 
-  assert.deepEqual(selection.excluded, [{ memoryId: MEMORY_ID, reason: "scope_denied" }]);
+  assert.deepEqual(ids(permitted.selection.included), [MEMORY_ID]);
 });
 
 test("memory from another workspace is excluded with reason scope_denied", () => {
@@ -266,7 +301,7 @@ test("an anchored item with no freshness result is excluded as stale", () => {
 
 test("user private memory is excluded when the policy disallows it", () => {
   const { selection } = renderFor({
-    memoryPolicy: { includeUserPrivate: false },
+    memoryPolicy: { scopePolicy: ALLOW_ALL, includeUserPrivate: false },
     memoryItems: [item({ scope: "user_private" })],
     freshness: [freshness(MEMORY_ID)],
   });
@@ -305,7 +340,7 @@ test("the item cap excludes the lowest ranked entry with reason over_budget", ()
   const weak = item({ id: OTHER_MEMORY_ID, confidence: 0.2 });
 
   const { selection } = renderFor({
-    memoryPolicy: { maxItems: 1 },
+    memoryPolicy: { scopePolicy: ALLOW_ALL, maxItems: 1 },
     memoryItems: [weak, strong],
     freshness: [freshness(MEMORY_ID), freshness(OTHER_MEMORY_ID)],
   });
@@ -320,7 +355,7 @@ test("the byte cap excludes the lowest ranked entry with reason over_budget", ()
   const weak = item({ id: OTHER_MEMORY_ID, confidence: 0.2, statement });
 
   const { selection } = renderFor({
-    memoryPolicy: { maxBytes: 50 },
+    memoryPolicy: { scopePolicy: ALLOW_ALL, maxBytes: 50 },
     memoryItems: [weak, strong],
     freshness: [freshness(MEMORY_ID), freshness(OTHER_MEMORY_ID)],
   });

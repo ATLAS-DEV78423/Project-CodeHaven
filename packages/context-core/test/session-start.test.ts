@@ -7,6 +7,7 @@ import {
   type MemoryActorRef,
   type MemoryId,
   type MemoryItem,
+  type MemoryPolicy,
   type SessionId,
   type UserId,
   type WorkspaceId,
@@ -15,6 +16,18 @@ import type { FreshnessResult, FreshnessState } from "@codehaven/memory-core";
 import { applyPreviewRemovals, buildContextPreview } from "../src/context-preview.ts";
 import { MEMORY_PROMPT_VERSION, type MemoryContextOptions } from "../src/memory-context.ts";
 import { buildAgentStartMemoryPackage } from "../src/session-start.ts";
+
+/**
+ * A stub that permits everything: these tests are about the package this
+ * function builds, not about who may read what. The authorization rule is
+ * `createRoleMemoryPolicy` and is tested in `@codehaven/collaboration-domain`.
+ */
+const ALLOW_ALL: MemoryPolicy = {
+  canRead: () => true,
+  canPropose: () => true,
+  canApprove: () => true,
+  canArchive: () => true,
+};
 
 const USER_ID = "11111111-1111-4111-8111-111111111111" as UserId;
 const WORKSPACE_ID = "44444444-4444-4444-8444-444444444444" as WorkspaceId;
@@ -69,7 +82,7 @@ const options = (overrides: Partial<MemoryContextOptions> = {}): MemoryContextOp
   sessionId: SESSION_ID,
   laneId: LANE_ID,
   userPrompt: "continue the context package work",
-  memoryPolicy: {},
+  memoryPolicy: { scopePolicy: ALLOW_ALL },
   memoryItems: [],
   freshness: [],
   localIndexHits: [],

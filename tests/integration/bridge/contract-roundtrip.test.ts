@@ -16,7 +16,7 @@ import {
   parseContract,
   workspaceListResultSchema,
 } from "@codehaven/contracts";
-import { connectBridge } from "@codehaven/desktop-extension";
+import { connectBridge } from "desktop-extension";
 
 /** The bridge entry point, resolved through the workspace link. */
 const BRIDGE_ENTRY = fileURLToPath(

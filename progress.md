@@ -1,0 +1,2161 @@
+# Project progress — CodeHaven / Co-Session IDE
+
+**Last updated:** 2026-10-24
+**Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
+**Branch:** `main` (working tree carries uncommitted work; see §8.1)
+
+**What this file is.** The consolidated implementation record: what exists, how it is built, what has
+been verified, what is known to be broken, and where the work goes next. It replaces the scattered
+status narratives that had drifted apart across `AGENTS.md`, the handoff documents and the roadmap.
+
+**What we are building, in one line:** a VS Code-derived desktop IDE where people and their locally-run
+coding agents collaborate in shared, Git-backed sessions — and the backend never holds the source.
+Goals, the user loop, the MVP definition and the explicit non-goals are §2.
+
+**Reading order.**
+
+| File | Answers |
+|---|---|
+| **`progress.md`** (this file) | Where we are, how it got built, what is proven |
+| `docs/superpowers/plans/2026-10-24-cp2-proof-to-memory-persistence.md` | What happens next, in waves, with gates |
+| `docs/handoffs/2026-10-23-unified-status-and-plan.md` | What was decided, when, and why |
+| `docs/adr/` | The irreversible decisions, one file each |
+| `docs/evidence/` | One bundle per checkpoint gate: the command, the result, what it does not prove |
+| `references and planning/development-roadmap-and-checkpoints.md` | The checkpoint contract (gates and stop conditions) |
+
+**Standing rule, learned the hard way:** a status document is not evidence. Two consecutive sessions
+reported phases complete while the tree did not compile and 1,290 lines of "integration tests" had
+never run. Everything below distinguishes **proven** (a command ran) from **written** (code exists).
+
+---
+
+## 1. Status at a glance
+
+| Checkpoint | State | What is missing |
+|---|---|---|
+| **CP0** — product boundary, spikes, repository setup | **in progress** | Signed acceptance, supported editor/OS/Git-host matrix, the two spikes, the clickable prototype. The documents and ADRs exist. |
+| **CP1** — platform skeleton, local extension shell | **in progress** | CP1.1–CP1.4 done. CP1.5 written but never executed. |
+| **CP1.5** — editor seam, CI artifact, smoke tests | **written, never executed** | Four editor states are hosted tests; untrusted is a recorded limitation. No display on this machine, so CI is their first run. |
+| **CP2** — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command (`docs/evidence/2026-10-24-cp2-exit-gate.md`). **The port surface runs against a real PostgreSQL 16** (13 live tests) as a non-superuser role. Realtime clause split by ADR-0003. Carried forward: the CI job has never executed, and the direct RLS script needs `psql`, which this machine lacks. |
+| **CP3** — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 criteria met 2026-10-24** | Nine tables with policies (0010–0012); session/lane, plan, activity, comment and presence services authorizing every operation against the caller's live membership; twenty-two routes; **D1–D6 done 2026-10-24** — Postgres adapters write every table, and two servers over one database serve HTTP and SSE from it. **CP3.4a** (comments, anchored with a derived state), **CP3.4b** (presence as an expiring lease, never in the durable log) and **CP3.5** (Mission Control: a presentation model with one next action, a wire adapter that cannot carry a transcript, and a tree view behind the host seam) landed the same day. Met: create/join/participants/lanes/comments, plan conflict detection, replay after a disconnect, role enforcement, revocation closing a live socket, presence ephemeral and distinct from durable activity, and a Mission Control surface that explains the next action without exposing private content (`docs/evidence/2026-10-24-cp3-exit-gate.md`). **Caveat, not a gate item: CP3.5's own check — two desktop clients seeing shared state — now waits on one thing: the extension holds a credential (§6.32) but loads no session, so Mission Control has three states and no data.** The outbox still has no consumer, by decision. |
+| **CP4** — local index, context assembly | **in progress — F1–F5 done 2026-10-24** | `packages/index-core` scans a checkout safely (bounded walk, closed ignore list, path boundary, sha256) into a disposable SQLite cache, re-indexes incrementally against Git HEAD (§6.27–6.28), and now **retrieves**: FTS5 lexical and symbol search with four explainable reasons, bounded excerpts, and a deliberate decision about what text may be stored (§6.29). Real hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire (§6.30–6.31, `docs/evidence/2026-10-24-wave-f-cp4-index.md`). **The gate is not closed:** the preview has no screen, nothing in production calls the index, and the agent still does not receive excerpts. |
+| **CP5** — agent adapters | **not started** | — |
+| **CP6** — worktrees, snapshots, apply, conflicts | **not started** | — |
+| **CP7** — shared memory, overlap, notifications | **fabric complete (T7), CP7 surface not started** | **Wave E is complete (§6.24–6.26, `docs/evidence/2026-10-24-wave-e-memory-persistence.md`)**: three tables, a log-first store whose cache is a proven replay, five routes behind `createRoleMemoryPolicy`, and a two-server test showing an approved memory reaching another client's agent-start package. Drift (freshness from a real checkout) still waits on CP4's index. |
+| **CP8** — hardening, beta | **not started** | — |
+
+Two slices were built **ahead of the roadmap** and sit outside the ladder (ADR-0001):
+
+| Slice | State | Real blocker |
+|---|---|---|
+| **Memory Fabric** — `memory-core`, `context-core` | **durable** since wave E1–E3 — a log, a rebuilt projection, and a proven equality between them — with no HTTP surface yet | CP4 (freshness input), E4 (routes), CP5 (delivery) |
+| **Safe Parallel Change** — `collaboration-domain` | slice 1 complete, 272 package tests | CP2 (real authorization), CP6 (real Git transport) |
+
+---
+
+## 2. What we are building — goals, scope and the shape of the thing
+
+### 2.1 In one paragraph
+
+A VS Code-derived desktop IDE where people and locally-run coding agents collaborate in shared,
+Git-backed sessions. Each participant has a local clone and a per-lane worktree; agents run on their
+own machine under their own credentials. The backend coordinates people, plans, memory and review
+state — it never receives repository source, prompts, transcripts or provider credentials. Code moves
+through Git; coordination moves through durable events.
+
+### 2.2 The problem
+
+Coding agents now run well on a single machine. Working on them *together* is still improvised: paste a
+diff into chat, screenshot a terminal, ask "what are you on right now?", hope two agents did not edit
+the same file, and lose every decision the moment the session ends. The obvious fix — put the code in
+a cloud IDE — gives up the thing that makes local agents good: your machine, your checkout, your
+credentials, your privacy.
+
+The gap this product fills: **coordination for local agents, without the backend ever holding your
+source.**
+
+### 2.3 Goals
+
+Each goal is written so a checkpoint gate can test it.
+
+| # | Goal | What proves it |
+|---|---|---|
+| G1 | Two people and their agents work in one session without source leaving either machine | network instrumentation shows no repository content in backend traffic (CP4) |
+| G2 | Coordination is visible — who is on what, what is blocked, what just changed | Mission Control shows participants, lanes, plan, activity (CP3) |
+| G3 | Decisions survive the session as reviewable, anchored, freshness-aware records | approved memory is attributable, stale when its anchor moves, excluded when unverifiable (CP7) |
+| G4 | Code moves through Git, never through the backend | immutable snapshots, base-aware three-way merge, both sides preserved on conflict (CP6) |
+| G5 | Every integration states what it can actually do | capability manifest per adapter; unsupported actions visibly unavailable (CP5) |
+| G6 | The editor is still a normal editor when collaboration is offline | activation and editing work with no bridge, no network (CP1) |
+
+### 2.4 Who it is for, and the loop they run
+
+Small teams working on the same repository, each person running their own local agent. The first
+pilot target is deliberately two people — the smallest unit where coordination is real — and the loop
+they run is:
+
+1. sign in and join a workspace through a constrained, expiring invite;
+2. open the same session and coordinate a **human-approved** plan;
+3. run separate local OpenCode / Codex / Claude Code lanes in isolated worktrees;
+4. see attributable status, presence, comments and explicitly shared artifacts — never private
+   transcripts by default;
+5. inspect the bounded local context an agent will receive before it runs;
+6. publish an immutable Git snapshot for review;
+7. fetch, preview, apply or manually resolve incoming changes without losing either side;
+8. recover from disconnects, retries, provider failure and interrupted Git operations.
+
+### 2.5 The three decisions that make it different
+
+**Memory is evidence, not authority.** A memory item is a bounded statement with typed claims, anchors
+to files/symbols/commits, an author and a confidence — not a chat log. It is checked against the current
+checkout before it is relied on, and a stale anchor excludes it with a reason rather than silently
+feeding an agent something wrong. Nothing is ever overwritten: a conflict set names both sides and a
+resolution records which one was accepted.
+
+**Snapshots, not keystrokes.** Sharing happens through immutable Git commits with a recorded base and a
+three-way merge, reviewed before apply. There is no CRDT, no live co-editing, and no pretence that
+"shared" means "instant". A conflict preserves both versions and hands the user a choice.
+
+**Capability honesty.** Agents differ. An adapter declares what it can actually do — structured events,
+approvals, cancellation, resume, model selection, transcript export, memory delivery — and anything it
+cannot do is shown as unavailable rather than simulated. The same rule applies to the platform itself:
+`memoryContext: false` means the start package must be delivered as a visible first-turn message or
+reported unavailable, never claimed as hidden system-level injection.
+
+### 2.6 What "done" means for the MVP
+
+The MVP is complete when two people on supported computers can invite each other, open the same
+session, coordinate separate local agent lanes, see a human-approved shared plan and safe code-context
+results, publish and review Git-backed snapshots, apply clean changes, resolve conflicts without lost
+work, and recover after disconnects — **while the backend never receives repository source by default**.
+
+That is a gate at CP8, not a demo. Until then, "the screens exist" is not progress; the exit evidence
+is.
+
+### 2.7 Explicit non-goals
+
+Recorded so scope does not creep back in. Each of these is a deliberate exclusion, not a missing
+feature.
+
+- Server-hosted agents, shared provider keys, or any server-side agent execution.
+- A cloud code filesystem, automatic source upload, or cloud-first indexing/embeddings.
+- Full transcript synchronisation, or silently pooling private agent conversations.
+- CRDT / co-editing / same-file keystroke mirroring.
+- Universal Git-host, language, agent, OS or extension compatibility.
+- Automatic cross-lane task decomposition, or autonomous merging.
+- Chat-first chrome, an agent marketplace, animated avatars, elaborate dashboards.
+- Billing, public project discovery, custom Git hosting, browser or remote IDE clients.
+- Any claim of end-to-end encryption unless key custody makes it true and it is independently reviewed.
+
+### 2.8 The constraints that shape every decision
+
+These are non-negotiable and appear as stop conditions throughout the roadmap.
+
+1. **Source, prompts, transcripts and provider credentials never reach the backend or the logs.**
+   Logs carry IDs, timings, counts and result codes only.
+2. **Local execution by default.** The participant's own installation, account, credentials and
+   approval controls. The cloud never approves or runs anything.
+3. **No silent overwrite.** Immutable snapshots, known bases, preview, three-way merge, both sides
+   preserved on conflict.
+4. **Advisory, not locking.** Overlap warnings and leases help coordination; they are never a
+   correctness lock, and expiry can never lose work.
+5. **Persist before broadcast.** Realtime is a notification and presence path, never the record of
+   truth.
+6. **Every write and every channel is authenticated, workspace-scoped, authorized and idempotent**, and
+   covered by tenant-isolation tests.
+7. **Contracts validate at runtime on both ends.** `packages/contracts` owns every wire shape.
+8. **The editor fork stays close to upstream.** Product behaviour lives in the extension and the local
+   bridge; a core patch needs an approved ADR.
+
+---
+
+## 3. What exists, package by package
+
+### `packages/contracts` — the wire-shape authority (dependency leaf: `zod` only)
+
+Every request, response, event and domain record is a `zod` schema validated at runtime on both ends.
+237 tests. Includes:
+
+- identity/workspace/invitation/audit shapes;
+- coordination contracts: intents, claims, handoffs, checkpoints, ordered events, and a
+  `coordinationResourceKindSchema` that includes `"memory"`;
+- memory contracts: 5 scopes, 7 kinds, 8 statuses, 19 entity kinds, a closed 17-value relation
+  vocabulary, 5 anchor kinds (file/symbol anchors require a 64-hex content hash), a secret pattern
+  screening the one free-text field;
+- 12 memory event types with strict payloads and actor rules;
+- agent capability manifest, extended with `memoryContext` and `structuredMemoryProposals`, both
+  defaulting to `false`;
+- the repository identity proposal: `canonicalizeRemoteUrl` (one notion of "the same repository"),
+  `proposeRepositoryIdentity` (six states, each of which is the person's next action), and the
+  `git.identity` bridge command.
+
+### `packages/db` — plain-SQL migrations, injected executor, **no `pg`**
+
+Ten migrations, 47 tests. The runner takes an injected executor and keeps a `schema_migrations`
+ledger, so the package has no database driver of its own — `apps/api` owns `pg`.
+
+| Migration | Adds |
+|---|---|
+| `0001_identity_workspace` | users, devices (registry shape), workspaces, memberships |
+| `0002_repository_invitations_audit` | repository_links, invitations, audit_events |
+| `0003_device_tokens` | turns devices into sessions: workspace_id, role, hashed token pair, expiries |
+| `0004_credentials_and_challenges` | account_credentials, email_challenges (both account-scoped) |
+| `0005_row_level_security` | RLS on memberships, invitations, audit_events, repository_links |
+| `0006_account_and_session_shape` | users.email_verified_at, nullable display_name, nullable device workspace/role |
+| `0007_pre_membership_lookup` | three narrow policies for reads that happen before membership exists |
+| `0008_context_setting_null_safety` | replaces the uuid casts in six policies with `nullif(..., '')::uuid` |
+| `0009_repository_confirmation` | repository_links gains confirmed_by, confirmed_at, confirmed_head |
+| `0010_durable_control_plane` | sessions, session_participants, lanes, plan_steps, step_dependencies, activity_events, outbox_events — RLS on all seven; the log carries a per-workspace AND a per-session sequence (§6.13) |
+
+### `packages/collaboration-domain` — the pure coordination engine
+
+288 tests. Intents, claims, FIFO queueing, approvals, handoffs, pause/checkpoint, transfer, ordered
+replay. Plus the Safe Parallel Change slice: `session.ts` (one goal, one base commit, pre-authorized
+principals), `lanes.ts` (lane registry — writes no engine state, emits no events), `context-package.ts`
+(shared session context), `delivery.ts` (durable-first bus and client cursor).
+
+It also owns the **authorization seam**: `identity/authorize.ts` (role × action × resource, fails
+closed), `identity/memory-scope.ts` (which role may read or write which memory scope) and
+`identity/memory-policy.ts` (`createRoleMemoryPolicy` — the only implementation of the `MemoryPolicy`
+interface, composing the two rules above).
+
+`engine.ts` is the single coordination authority and the only event producer. The delivery bus fans out
+exactly `CoordinationResult.events`, so "broadcast only after commit" holds by construction.
+
+### `packages/memory-core` — memory projection and freshness
+
+66 tests. Deterministic event-sourced projection (`apply`, `applyBatch`, `snapshot`, `eventsAfter`,
+`rebuild`), anchor freshness resolver, conflict sets, graph projection (recomputed, never persisted),
+and MemPalace import/export.
+
+It has **no default authorization policy**. `MemoryPolicy` is re-exported from `packages/contracts` for
+compatibility, and the only implementation is `createRoleMemoryPolicy` in
+`collaboration-domain` — see §5.3.
+
+Guarantees: every id is `sha256(namespace|fields)` truncated and formatted as a UUID; every collection
+is sorted before it leaves; replaying a stream rebuilds an identical snapshot; a repeated `eventId`
+with an identical payload is a no-op, a reused id with different content is rejected.
+
+### `packages/context-core` — the agent-start prompt package
+
+31 tests. `buildAgentStartMemoryPackage` produces the `memory-operating-v1` prompt (six sections, frozen
+prose), the approved-memory manifest, the context manifest, and a `promptHash`. Budgets: 50 items,
+32,000 approximate bytes; free text truncated at 1,000 characters. Every exclusion is recorded with a
+reason code (`not_approved`, `stale`, `rejected`, `archived`, `superseded`, `scope_denied`,
+`over_budget`) — nothing is silently dropped.
+
+`scopePolicy` on `MemoryContextPolicy` is **required**, and the runtime fallback denies everything.
+Selection applies two gates: `sameIdentity` (addressing — workspace, session, lane) and the policy
+(authorization). Only the second is the caller's to supply.
+
+### `apps/api` — the API
+
+422 tests: **422 pass with `DATABASE_URL`**, 374 pass / 48 skip without it. `node:http`, no framework.
+
+- **Auth:** nine routes — register, email/verify, sign-in, OTP request/verify, password reset
+  request/complete, refresh, sign-out. Plus a `fixture-session` seam gated behind
+  `CODEHAVEN_ALLOW_IDENTITY_HEADERS`, answering `unsupported` without it.
+- **Passwords:** Argon2id at OWASP parameters via `@node-rs/argon2` (prebuilt bindings, no node-gyp).
+- **OTP:** six-digit codes stored as an **HMAC-SHA256 keyed hash**, never a plain digest — 10⁶
+  possibilities would be reversible from a leaked table. Compared with `timingSafeEqual`; consume is
+  atomic; a successful sign-in resets the failure counter.
+- **Devices:** opaque bearer tokens, sha256-hashed at rest, single-use refresh rotation as a
+  compare-and-swap on the presented refresh hash. A device whose membership was removed is refused even
+  before its token expires — which is a second read, not a join (§6.19).
+- **Workspaces:** create (caller becomes the single owner), list, member add/remove. A membership may
+  never carry `role: "owner"` — `workspaces.owner_user_id` is the one owner.
+- **Invitations:** 32-byte base64url tokens, hash-only storage, atomic accept (decide-and-increment in
+  one guarded `update`), uniform failures for unknown/expired/revoked/exhausted, revoke and regenerate,
+  rate limits, audit events.
+- **Presence:** two routes — a heartbeat (`POST /presence`, an upsert, answered `200`) and a live list
+  (`GET /presence`, optionally narrowed to a session). It is a lease with an expiry, never an event,
+  and the service has no `ActivityPort` to write to.
+- **Comments:** three routes on a session — create, list (filterable by step, resolved hidden by
+  default), resolve. The anchor is a plan step at a version, an activity event, or a repository-relative
+  path at a commit; the state is computed from the target's current shape, never stored.
+- **Sessions, lanes, plans, activity:** seventeen routes. A session create is two rows in one
+  transaction; a plan step write is a compare-and-set whose conflict carries the row that won; the
+  activity cursor reports `nextCursor`, `latest` and `caughtUp` rather than making the client subtract;
+  a dependency that would close a cycle is refused inside the inserting transaction.
+- **Realtime:** `POST /v1/realtime/ticket` mints an HMAC-signed, 2-minute, workspace-scoped ticket after
+  a live membership re-check, carrying no role, and `GET /v1/workspaces/:id/events` is the SSE stream
+  that consumes it — re-reading the membership every 5 s and closing itself, after one `revoked` frame,
+  when that membership is removed.
+- **Persistence:** fourteen ports, every one backed by Postgres (`apps/api/src/adapters/postgres*.ts`)
+  and by a memory twin used as the executable statement of the port contract.
+- **Audit:** append-only, six actions (`invite.create/accept/revoke`, `member.add/remove`,
+  `workspace.create`, `session.create/end`, `session.participant.add/remove`), metadata limited to
+  identifiers, roles and counts.
+
+### `apps/local-agent-bridge` — the local companion
+
+63 tests: 36 pass, 26 fail **on Windows only** (see §7), 1 skipped by platform. Authenticated IPC over
+a Unix domain socket, process launch by argument array (never a shell string), local Git operations, and
+`workspace-state.ts` — the **only** producer of `LocalWorkspaceState` (`headCommit`, `fileHashes`,
+`changedPaths`), which is the input the memory freshness resolver consumes.
+
+### `apps/desktop-extension` — the editor shell
+
+95 tests passing, 11 failing on Windows. Activation, workspace detection, the collaboration view,
+status bar, the coordination presentation model, and the bridge client.
+
+### `tests/integration` and `tests/e2e`
+
+- `tests/integration` — 57 tests (43 pass, 14 fail on Windows): bridge round-trip, coordination
+  two-lane, protocol gate, the memory↔coordination cross-system suite, and the Safe Parallel Change
+  nine-step acceptance run.
+- `tests/e2e/extension-shell` — four editor-hosted states: normal workspace, empty window, multi-root,
+  and offline (no bridge running). Untrusted is a recorded limitation rather than a hosted test, because
+  the launcher cannot put stock VS Code into an untrusted workspace. **Written, never executed** — no
+  display on this machine, so CI under xvfb is their first run.
+
+---
+
+## 4. How CP2 is implemented
+
+### 4.1 Identity is first-party
+
+CodeHaven owns the identity. Email + password (Argon2id) + email OTP. The authority is
+`docs/superpowers/specs/2026-10-24-first-party-auth-and-workspace-join.md`, which reversed an earlier
+cloud-IdP decision. A device session is **user-scoped until a workspace is selected**; `authorize()`
+fails closed on a workspace mismatch, so an unselected session is denied every workspace-scoped action.
+
+### 4.2 Roles are four
+
+`owner | editor | commenter | viewer`. The backend blueprint's three-role shorthand loses to the
+roadmap and the contracts. `authorize(actor, action, resource)` is the single decision point and fails
+closed on an unknown action or resource.
+
+`authorize()` is wired into API routes — **but not** on invite accept/preview or `POST /v1/workspaces`.
+Those three have no prior membership to authorize against: the acceptor is not yet a member, and
+creating a workspace is what makes the caller its owner. Token possession is the only gate there.
+
+### 4.3 The tenant boundary is row-level security
+
+`0005` puts `memberships`, `invitations`, `audit_events` and `repository_links` under RLS with
+`force row level security`, keyed on `codehaven.workspace_id`. Every policy reads
+`current_setting('codehaven.workspace_id', true)`, which returns NULL when unset — and a comparison
+against NULL is never true. So **a connection with no context matches no rows**: forgetting to set it
+denies access rather than granting it.
+
+`audit_events` gets one policy per command (`select`, `insert`) instead of `for all`, so UPDATE and
+DELETE affect zero rows: an audit trail cannot be rewritten or erased through the application's
+connection.
+
+`workspaces` is deliberately unpoliced: a policy that asks `memberships` whether the caller belongs
+would recurse ("infinite recursion detected in policy"). `users`, `devices`, `account_credentials` and
+`email_challenges` are unpoliced because they are the authentication path — sign-in reads them before
+any workspace exists.
+
+### 4.4 Two reads happen before membership exists — ADR-0002
+
+The workspace list spans workspaces, and invite preview/accept run before the invitee is a member.
+Neither can supply one workspace context. `0007` adds three narrow policies:
+
+| Policy | Table | Command | Keyed on |
+|---|---|---|---|
+| `memberships_self_read` | memberships | select | `codehaven.user_id` |
+| `invitations_token_read` | invitations | select | `codehaven.invitation_token_hash` |
+| `invitations_token_accept` | invitations | update (using + with check) | `codehaven.invitation_token_hash` |
+
+**A `security definer` function would not have worked.** `force row level security` applies to the
+table *owner*; only a superuser or a `BYPASSRLS` role escapes. The API connects as the role that owns
+the tables and no second role is provisioned, so a definer function would be policed exactly like its
+caller — an exemption that enforces nothing. Making it real needs a `BYPASSRLS` owner plus a second
+connection identity, which is a deployment change nobody has taken.
+
+### 4.5 Persistence is behind sixteen ports
+
+`apps/api/src/ports.ts` defines sixteen ports, each mapped to the statements an adapter can run —
+mostly one, and the four control-plane ports where the transaction is the point:
+
+| Port | Store | Notable invariant |
+|---|---|---|
+| `TokenPort` | devices | rotation is a CAS on the presented refresh hash; `removedAt` is read from `memberships` in a second lookup, because that table is policed and a join outside a tenant context returns nothing |
+| `MembershipPort` | memberships | unknown workspace and non-member are indistinguishable |
+| `MembershipWritePort` | memberships | re-adding a removed member reactivates the one row |
+| `WorkspacePort` | workspaces | the list joins live memberships only |
+| `InvitationPort` | invitations | **accept is atomic in the port, not the service** |
+| `AuditPort` | audit_events | insert only; no read, update or delete |
+| `RepositoryLinkPort` | repository_links | one deterministic row per workspace |
+| `AccountPort` | users | one address, case-insensitive uniqueness |
+| `CredentialPort` | account_credentials | reset clears the counter and the lock |
+| `ChallengePort` | email_challenges | consume is one guarded update |
+| `SessionPort` | sessions, session_participants | **create writes both rows or neither**; close and removal keep the first timestamp |
+| `LanePort` | lanes | a heartbeat moves `agent_status` only, never `coordination_state`, and never a lane that left |
+| `PlanPort` | plan_steps, step_dependencies | `replaceStep` is a CAS on `version`; **`addDependency` evaluates the cycle rule inside its own transaction** |
+| `ActivityPort` | activity_events, outbox_events | **`append` allocates one sequence and validates the other in one locked step**, and writes the queue row with the event |
+| `CommentPort` | comments | **the anchor is a record, not a pointer**: it stores the version it was written against, and `anchored`/`outdated`/`orphaned` is derived on read |
+| `PresencePort` | presence | **a lease, not a record**: `touch` upserts one row per person per channel, and `list` decides liveness by comparing `expiresAt` with the reader's clock |
+
+`acceptInvitation` living in the port is the load-bearing decision: a read-then-write accept in the
+service would let two concurrent submissions of one token both read `use_count = 0` and both write `1`,
+burning two uses on a single-use invite. The adapter makes the decision and the increment one
+statement, and zero rows collapses unknown/expired/revoked/exhausted into one `undefined`.
+
+The four control-plane ports follow the same principle for a different reason: what they need is not one
+statement but one *transaction*, and a service cannot express that without a unit of work every caller
+could misuse. ADR-0005 records the four decisions and what each one costs.
+
+---
+
+### 4.6 CP2.5 — repository identity comes from the checkout, and a person confirms it
+
+The workspace has to know which repository it is for, and the only trustworthy source is somebody's
+local checkout. So the identity is derived locally, shown, and recorded only after a person confirms
+it — nothing about the repository is uploaded, and no fetch is performed.
+
+**One notion of "the same repository".** `canonicalizeRemoteUrl` in `packages/contracts` folds
+`git@github.com:org/repo.git`, `https://github.com/org/repo.git` and `ssh://git@github.com/22/org/repo`
+into `github.com/org/repo`. Two people who cloned over different transports can therefore link one
+workspace. It lives in `contracts` because the bridge proposes and the API compares: a second copy in
+either app would drift, and a drifted normalizer links a workspace to a repository nobody chose.
+
+**A credential cannot survive it.** An HTTPS remote can carry a personal access token
+(`https://user:ghp_xxx@host/repo.git`). The canonical form has nowhere to put one, and the wire schema
+refuses any value that is not already canonical — so the token cannot reach the API, the audit row or
+a log even if a caller forgets to strip it. That is the single most important test in the slice.
+
+**Six states, each of which is the next action:**
+
+| state | what the person has to do |
+|---|---|
+| `ready` | confirm the identity shown |
+| `no_repository` | open a repository |
+| `no_remote` | add a remote |
+| `unsupported_remote` | replace the remote with one we can read |
+| `multiple_remotes` | choose which remote identifies the workspace |
+| `detached_head` | check out a branch |
+
+`origin` wins when several remotes exist — the convention git itself uses — and the proposal still
+carries every remote so another can be confirmed instead. With no `origin` there is no convention to
+lean on, so the person is asked rather than handed the first entry of a list whose order means nothing.
+
+**Confirmation is an approval, and changing it is a decision.** `POST /v1/workspaces/:id/repository`
+requires `workspace.update` (owner-only; the matrix already has an action for changing the workspace
+record, so no new action was invented). Re-confirming the same identity is idempotent. A *different*
+identity is refused with `409 conflict` unless the caller sets `replace` — never silently overwritten —
+and the stored identity is left untouched by the refusal.
+
+**Provenance is recorded** (migration 0009): `confirmed_by`, `confirmed_at`, and `confirmed_head`, the
+commit the person was looking at. That is what makes the record checkable later without storing a byte
+of source.
+
+## 5. The memory fabric and the coordination engine
+
+### 5.1 The one real seam
+
+A memory item is a coordination resource:
+
+```ts
+coordinationResourceKindSchema = z.enum(["file", "directory", "memory", /* … */ "git"])
+```
+
+Its key is the memory id, and `resourcesOverlap` treats it as overlapping **only** on an identical key.
+Everything else follows from the ordinary claim machinery: exclusive memory writes queue behind one
+lane, shared reads run concurrently, a write against a held read waits. There is no memory-specific
+branch in the engine.
+
+Four durable event types exist for memory-shaped coordination (`memory.intent.published`,
+`memory.claim.requested`, `memory.claim.approved`, `memory.checkpoint.decided`). They validate; nothing
+emits them.
+
+### 5.2 What is *not* wired
+
+| Claimed flow | Reality |
+|---|---|
+| Creating a memory item creates a coordination intent | No — `memory-core` has no dependency on `collaboration-domain` |
+| A coordination decision drives memory lifecycle | No — `decideCheckpoint` never touches memory |
+| A unified conflict resolver spans both systems | No — memory has conflict *sets*, the engine has resource *overlap*; never reconciled |
+
+The cross-system suite composes both systems **in the test**. That is a legitimate test of the seam; it
+is not evidence of automatic wiring.
+
+### 5.3 The duplicated authorization rule — fixed 2026-10-24
+
+This was the defect that mattered: "who may read, propose, approve or archive a memory in scope X"
+existed twice, and the copy in the path was the wrong one.
+
+| Implementation | Shape | Consumers |
+|---|---|---|
+| `authorizeMemoryScope` — `collaboration-domain/src/identity/memory-scope.ts` | role-ranked, owner-aware, denies removed actors | **none** outside its own test |
+| `createDefaultMemoryPolicy` — `memory-core/src/policy.ts` | scope-aware but role-blind; `canPropose` always true, `canApprove` accepted any user/system | the fallback inside `selectMemoryForContext` |
+
+The permissive one was in the path, and the cross-system suite passed `memoryPolicy: {}`, so it never
+exercised the role rule either. A viewer approving workspace memory passed every test in this
+repository.
+
+Now there is one implementation and no default:
+
+| Piece | Where |
+|---|---|
+| `MemoryPolicy` (the interface) | `packages/contracts/src/memory-policy.ts` — the leaf both sides already depend on, so no new package edge |
+| the scope rule | `authorizeMemoryScope` |
+| the approval rule | `WORKSPACE_ACTION_MATRIX` (`memory.approve`, `memory.archive`) |
+| **the only implementation** | `createRoleMemoryPolicy` — composes the two, plus "only a human settles" |
+| the consumer | `selectMemoryForContext` — `scopePolicy` is **required**; the runtime fallback denies |
+
+`createDefaultMemoryPolicy` is deleted, not deprecated: leaving a second implementation around,
+even named as a fixture, is how the first one survived.
+
+**Two rules disagreed, and the stricter one won.** Wiring this made a latent conflict executable for
+the first time:
+
+```
+authorize(editor, "memory.approve", memory)                 -> denied   (matrix: owner-only)
+authorizeMemoryScope(editor, "workspace_shared", "write")   -> allowed
+```
+
+`authorizeMemoryScope` has only `read` and `write`, so its "write" covers both *proposing content* and
+*settling it* — two acts the matrix keeps apart (`memory.propose` is not-viewer, `memory.approve` is
+owner). Settling a shared memory therefore goes through the matrix; proposing stays on the scope rule,
+which is stricter there anyway (editor for workspace memory, commenter for session memory). Private
+scopes are decided by ownership alone — a commenter's own note is not a workspace approval. A test
+pins the *agreement* between the two authorities rather than restating either.
+
+**What the policy does not do.** It answers authorization, not addressing. Whether an item belongs to
+the caller's workspace, session or lane is `sameIdentity` in `context-core`, applied first. Both gates
+must pass — a fact that was previously invisible because the permissive default made the second gate
+look like the only one.
+
+---
+
+## 6. This session's work (2026-10-24)
+
+### 6.1 Postgres adapters for every remaining port
+
+Before this session only `devices` and `memberships` had a Postgres implementation. Now all ten do:
+
+| File | Lines | Ports |
+|---|---|---|
+| `adapters/postgres.ts` | 271 | devices, memberships, composition |
+| `adapters/postgres-context.ts` | 115 | the context helpers (no ports) |
+| `adapters/postgres-workspaces.ts` | 97 | workspaces |
+| `adapters/postgres-invitations.ts` | 280 | invitations, membership writes, audit, repository links |
+| `adapters/postgres-credentials.ts` | 356 | accounts, credentials, challenges |
+
+`createPostgresPorts` returns a `PostgresPorts` with all ten, and `createPostgresPortsFromUrl` builds
+one from a connection string.
+
+**The context discipline is the design.** `set_config(..., true)` is transaction-local, so it must
+travel in the same transaction as the statement that needs it — two autocommit calls on a pooled
+connection are not guaranteed to reach the same backend, and a session-scoped setting would leak to
+whichever caller borrows that connection next. Every policy-gated statement goes through one helper:
+
+| Helper | Setting | Used by |
+|---|---|---|
+| `inWorkspace` | `codehaven.workspace_id` | every workspace-scoped read/write |
+| `asUser` | `codehaven.user_id` | the cross-workspace membership list |
+| `withInvitationToken` | `codehaven.invitation_token_hash` | preview and atomic accept |
+| `inTransaction` | none | challenge issue (delete + insert) |
+
+The setting **name** is interpolated from a closed union and only the value is bound, so the emitted
+statement stays human-readable and the recorded-statement tests can match it; nothing caller-supplied
+can reach the SQL text.
+
+### 6.2 Schema corrections — migration 0006
+
+Three places where the schema could not store what the ports already described. None was reachable
+before, because no adapter wrote these rows.
+
+1. `users` had no `email_verified_at`. `markEmailVerified` is one `update`, and sign-in refuses an
+   unverified account, so the column is load-bearing.
+2. `users.display_name` was `NOT NULL` against an optional port field.
+3. `devices.workspace_id` and `devices.role` were `NOT NULL`, but `TokenPort.issue` deliberately
+   supports a **user-scoped** device — creating a workspace requires a session, so a device that had to
+   name a workspace at birth could never bootstrap one. `saveDevice` would have raised 23502 on the
+   first such session. **This was a live bug**, not a hypothetical.
+
+**A `normalized_email` column was planned and then dropped.** `findByNormalizedEmail` needs an indexed
+equality lookup, and `0001` already created exactly that: `users_email_lower_key on users (lower(email))`.
+`normalizeEmail` is `trim().toLowerCase()`, the service applies it before every call, and
+`createAccount` stores that form. So `where lower(email) = $1` is an index scan on an existing index,
+and it enforces case-insensitive uniqueness on the way in. A second column would mirror it for no extra
+guarantee — and a `NOT NULL` one with no default would have broken every fixture that inserts
+`(id, email, display_name)`, including the RLS integration test.
+
+### 6.3 `revokeInvitation` gained the workspace id
+
+The port was `(invitationId, at)`. Under RLS that update matches zero rows — there is no tenant context
+to set — so revocation would have reported success having changed nothing. The port is now
+`(workspaceId, invitationId, at)`, and the memory adapter checks the workspace too, so both adapters
+answer an id from another workspace the same way.
+
+### 6.4 ADR-0002 — pre-membership lookups
+
+Written to record why `security definer` cannot work here and what replaced it (§4.4). Also records
+what the decision does *not* do: it does not make the database enforce the role matrix, and a
+superuser or `BYPASSRLS` CI role would make every policy test vacuous.
+
+### 6.5 Tests
+
+| Suite | Tests | Runs here |
+|---|---|---|
+| `apps/api/test/adapters/postgres-ports.test.ts` | 30 | **yes**, all pass |
+| `apps/api/test/adapters/postgres-ports-live.test.ts` | 10 | **no** — needs `DATABASE_URL` |
+| `packages/db/test/policies.test.ts` (extended) | 5 new | **yes**, all pass |
+
+The 30 fake-pool tests pin, for every method: the statement, the parameter order, and **which context
+setting it runs under**. An edit that drops a setting, swaps two parameters, or moves a guard out of a
+WHERE clause fails there instead of silently returning zero rows in production.
+
+The 10 live tests cover the full surface against a real Postgres: workspace create/find/list, removed
+membership leaving the list, reactivation not inserting a second row, preview and accept by token hash
+alone, revoked and expired invites refused, audit append-only, account create/find/verify, credential
+throttle and reset, and a one-time code spent exactly once. They seed policed tables **through** the
+workspace context, so they stay valid under a non-superuser CI role instead of passing vacuously.
+
+`policies.test.ts` now parses every migration, not just `0005`, and holds the three exemptions in an
+explicit allow-list with their exact predicates. A fourth exemption, or a changed predicate, fails the
+suite.
+
+### 6.6 ADR-0003 — the CP2 realtime clause
+
+CP2's exit gate required that a revoked member "cannot continue receiving authorized realtime data".
+That needs a live channel, and none exists — the ticket route mints a credential nothing consumes.
+Building a throwaway transport would certify code scheduled for replacement at CP3.4.
+
+The criterion is **split, not dropped**: CP2 keeps the provable half (the ticket route re-reads live
+membership at mint time, refuses a removed member and a user-scoped session, carries no role, expires in
+two minutes), and CP3.4 plus CP3's exit gate carry the socket-close half verbatim. The risk window is
+bounded by construction — nothing leaks through a channel that does not exist — and the deferral binds
+on any transport that ships early.
+
+### 6.7 The planning pass
+
+Reconciled six planning documents against the code. Produced
+`docs/superpowers/plans/2026-10-24-cp2-proof-to-memory-persistence.md` (waves A–F) and found the
+duplicated authorization rule (§5.3). Fixed five stale status claims:
+
+| Document | Said | Now |
+|---|---|---|
+| roadmap checkpoint table | CP2 "not started" | in progress; CP2.1–CP2.4 built |
+| `implementation-plan.md` | Phase 0 not started, `docs/architecture/` does not exist | in progress; seven documents exist |
+| `implementation-plan.md` | Phases 2–3 not started | Phase 2 in progress, Phase 3 modelled only |
+| handoff §2.2 | `packages/db` has three migrations | seven |
+| `shared-memory-fabric.md` §6 | T7 blocked by CP2 identity | blocked by CP3's event store + three missing memory tables |
+
+Also corrected "eight auth routes" to nine, and retired the ADR number reservation that had already
+collided once.
+
+### 6.8 The first real database run — and the bug it found immediately
+
+Docker's daemon is not available on this machine, so a PostgreSQL 16 cluster was started from the
+`@embedded-postgres/windows-x64` binaries (installed outside the repository, in a scratch harness) and
+provisioned exactly as CI does: `codehaven` with `nosuperuser nobypassrls createrole`, owner of
+`codehaven_test`. This is the same role shape the CI job creates, so a superuser cannot make a policy
+test pass vacuously here either.
+
+**The ten live port tests had never executed. On first contact, seven failed — and six of them for one
+reason that no in-process test could have seen.**
+
+```
+set_config('codehaven.workspace_id', <uuid>, true)   -- transaction-local
+commit
+current_setting('codehaven.workspace_id', true)      -->  ''      (not NULL)
+current_setting('codehaven.workspace_id', true)::uuid
+  ERROR: invalid input syntax for type uuid: ""
+```
+
+The transaction-local setting is undone at commit, but the **placeholder it defines is not**: Postgres
+resets a custom GUC to the empty string rather than removing it. So from the second transaction onward
+on any pooled connection, `current_setting(name, true)` stops returning NULL — and a bare `::uuid` cast
+raises 22P02. The documented fail-closed property ("no setting, no rows") therefore held only for a
+connection that had never carried a context, which after the first workspace-scoped transaction is no
+connection at all.
+
+It is the opposite of a leak — the query errors instead of returning rows — but it is the opposite of
+the invariant too: forgetting the context became a 500 rather than a denial, and every pooled
+connection was permanently in that state.
+
+**Fix — migration `0008_context_setting_null_safety.sql`.** Six policies dropped and recreated with
+`nullif(current_setting(name, true), '')::uuid`, so both "never set" and "reset" cast to NULL and the
+comparison filters. The two token policies from 0007 are untouched: they compare as text, `''` never
+equals a 64-hex digest, and they already failed closed. A regression test in the live suite asserts the
+property directly, and `policies.test.ts` gained a mechanical guard: no policy may cast a context
+setting without `nullif`.
+
+`policies.test.ts` also had to learn to **replay** migrations rather than read each file in isolation —
+0008 drops and recreates policies by name, so the union of the files is not the effective schema. It
+now applies `create`/`drop` in version order and asserts against the surviving definition, and the
+isolation script sets the setting to `''` explicitly to assert the fix end-to-end.
+
+### 6.9 Two test defects the live run exposed
+
+- **The reactivation test counted rows without a tenant context.** `select count(*) from memberships`
+  on the bare pool sees zero rows under RLS, so the assertion would have passed for the wrong reason on
+  any database — it now runs inside `inWorkspace`.
+- **The account test asserted a lookup the design does not offer.** It claimed a mixed-case address
+  reaches the row, but both adapters do an exact equality on the *normalized* form and the service
+  normalizes before every call (`normalizeEmail` is the single normalization point). The test now
+  asserts what is true and what actually protects the invariant: a normalized lookup finds the row, a
+  non-normalized argument finds nothing, and a second registration differing only by case is refused by
+  `users_email_lower_key`. Correcting the test preserved the invariant rather than weakening it.
+
+### 6.10 Wave C — one authorization rule for memory
+
+`MemoryPolicy` moved to `packages/contracts` (type-only, no new runtime dependency, no ADR).
+`createRoleMemoryPolicy` is the only implementation; `createDefaultMemoryPolicy` is deleted rather than
+deprecated. `scopePolicy` is required on `MemoryContextPolicy` and the runtime fallback denies. The
+cross-system suite now builds the policy from a real workspace role and asserts that viewer, commenter
+and editor are all refused workspace-memory approval while the owner is allowed.
+
+Wiring it exposed a conflict between two rules that had never been executable together — §5.3 records
+it, and the stricter rule won. Verified: 16 new policy tests, all four roles, plus agreement assertions
+against both underlying authorities.
+
+---
+
+### 6.11 Wave B1 — CP2.5, repository identity confirmation
+
+Built contract-first, in four pieces, each with fixtures before the next (detail in §4.6):
+
+| Piece | Tests | What they prove |
+|---|---|---|
+| `packages/contracts/src/repository.ts` | 19 | three transports collapse to one identity; a credential cannot survive canonicalization; the canonical form is idempotent; a relative path is refused; every proposal state is a legal wire shape |
+| `apps/local-agent-bridge/src/commands/git.ts` — `git.identity` | 9 | real throwaway repositories: one remote, no remote, no repository, origin over another remote, two remotes without origin, detached HEAD, an unborn branch, an unreadable remote |
+| `apps/api/test/repository-identity.test.ts` | 12 | owner confirms and reads back; editor reads but cannot confirm; a stranger is refused; re-confirmation is idempotent; a changed identity is a 409 until `replace`; a raw or credential-bearing URL is refused and stores nothing; a malformed body is refused rather than defaulted |
+| live Postgres | 2 | the replacement really replaces (one row, not two), and a confirmation in one workspace is invisible from another |
+
+Three canonicalization bugs were found by the tests rather than by reading:
+
+1. the file-path cleaner stripped the leading slash, so `/srv/git/haven` became `file:srv/git/haven`
+   and re-canonicalized as a host called `file` — the function was not idempotent;
+2. `host:port/path` is the same shape scp uses for `host:path`, so a non-default port made the form
+   ambiguous. Resolved by keeping the scheme when the port is non-default — an explicit rule beats a
+   heuristic that could silently merge two different servers;
+3. a relative path reached the `host/path` branch and produced the identity `../haven`. A hostname
+   shape check (dot-separated labels) is what refuses it.
+
+Also updated: the contracts barrel test, which pins the exact export list — it caught the new exports
+before anything else did.
+
+### 6.12 Wave B3 — the CP2 evidence bundle
+
+`docs/evidence/2026-10-24-cp2-exit-gate.md`. One row per exit-gate criterion: the criterion verbatim,
+the command, the result that command actually produced, and the tests that carry the claim. Every
+number in it came from a run on that date, not from a status table.
+
+| Criterion | Command(s) | Result |
+|---|---|---|
+| workspace + constrained expiring invite | `workspaces`, `invitation-routes` | 30 pass |
+| second user previews, accepts, role-scoped actions | `invitation-routes`, `authorize` | 20 + 100 pass |
+| reuse / expiry / revocation / brute force | `invitation-routes`, `invitations`, `ratelimit`, `credentials/accounts` | 54 pass |
+| cross-workspace IDs reveal nothing | `workspaces`, `invitations`, `auth-routes`, live Postgres | 35 + 13 pass |
+| revoked members lose access; ticket minting | `realtime`, `invitation-routes` | 13 + 20 pass |
+| audit without raw secrets | `audit`, `invitation-routes`, `workspaces`, `auth-routes` | 46 pass |
+
+The bundle also records the five stop conditions (none triggered) and five things it does **not**
+prove — the unrun CI job, the `psql`-gated RLS script, the editor smoke tests, anything about source
+privacy (that is CP4's), and anything about realtime delivery (ADR-0003).
+
+**Two findings the bundle forced into the open rather than smoothing over:**
+
+1. `packages/db/test/policies.test.ts` **fails locally with `DATABASE_URL` set**, because it drives
+   `psql` and this machine has no `psql` binary. It is not counted as passing evidence; the criterion
+   stands on the twelve assertions that did run. This is the same class of problem as a silently
+   skipped suite, and the answer is the same: name it, do not let it read as green.
+2. The CP2 gate is satisfied but the **CI job that reproduces the database half has never executed**.
+   That is a reproducibility gap, not an evidence gap — the evidence is real, it just is not yet
+   repeatable by a machine that is not this one.
+
+### 6.13 Wave D1 — the durable control plane's schema
+
+`packages/db/migrations/0010_durable_control_plane.sql`. Seven tables, derived from types that already
+existed rather than invented for the store: `sessions` and `session_participants` from `SessionRecord`,
+`lanes` from `LaneRecord`, `plan_steps` and `step_dependencies`, `activity_events`, `outbox_events`.
+All seven are workspace-owned, so all seven carry `workspace_id` and take the 0005 tenant policy with
+0008's null-safe cast. No pre-membership exemption was added — none of these is reachable before
+membership exists.
+
+**The one design decision that was not mechanical: the activity log needs TWO sequences.**
+
+The plan's D4 says "sequence per workspace". The engine says something else. `engine.ts` stamps
+`sequence: events.length + 1` on a log scoped to one session, and `applyEvents` throws
+`event-sequence-not-monotonic` for any event that is not exactly the next number in *that session's*
+log. Both numbers are real:
+
+| Column | Scope | Who needs it |
+|---|---|---|
+| `workspace_sequence` | gapless per workspace | a reconnecting client's cursor — "everything since N", across every session |
+| `session_sequence` | gapless per session | the engine's replay — `applyEvents` refuses anything else |
+
+Neither derives from the other. A per-workspace number cannot replay into a per-session engine (the
+second session's first event is N+1, not 1); a per-session number cannot answer "what did I miss in
+this workspace" without a join and a sort. So the table carries both, each unique in its own scope,
+with a paired check that `session_sequence` is present exactly when `session_id` is. Collapsing them
+later would silently break replay, which is why the reasoning is in the migration header, in
+`docs/adr/ADR-0004-two-sequences-in-the-activity-log.md`, and here.
+
+**Four smaller decisions worth naming:**
+
+- **`lanes` has two state columns.** `agent_status` belongs to the lane registry (what the agent
+  process is doing); `coordination_state` belongs to the engine (what the coordination record permits).
+  One column would let a bridge heartbeat move a paused lane and release another lane's claim — the
+  seam violation the domain's tests exist to prevent.
+- **`session_participants.joined_as_role`, not `role`.** It is a snapshot of the role held at join,
+  not the live authority; `authorize()` reads `memberships`. The column name is the documentation.
+  Unlike `memberships`, it may carry `owner` — it claims nothing.
+- **`plan_steps.version` is the D3 CAS token**, non-null, default 1, `check (version > 0)`. The write
+  is `where id = $1 and version = $2`; zero rows means someone else wrote first, reported as a
+  conflict. Verified: a stale write matches 0 rows, never overwrites.
+- **`activity_events` is append-only at the command level**, like `audit_events` — `for select` and
+  `for insert` policies only, so UPDATE and DELETE affect zero rows. A log whose rows can be rewritten
+  lets a writer change what a peer has already been told happened. `outbox_events` is the one table
+  here that legitimately mutates, so it takes `for all`.
+
+`activity_events.type` and `lanes.provider_id` deliberately get **no** check constraint: their
+authority is `coordinationEventTypeSchema` and `providerIdSchema` in `packages/contracts`, and both
+sets grow (the event union already gained four memory types; CP5 adds providers). A check there would
+be a second list to update, wrong in exactly the direction nobody tests. The state machines that a
+`switch` branches on — session state, both lane states, plan-step state, outbox status — do get checks.
+
+**Verified, and how:**
+
+| Claim | Proof |
+|---|---|
+| all ten migrations apply to a real engine | applied in order through `applyMigrations` against **PostgreSQL 16** as `codehaven` (`nosuperuser nobypassrls`) |
+| the checks and uniques refuse what they claim | 20 refusals exercised against that database: over-long goal, symbolic base commit, closed session without a closing time, duplicate participant, out-of-set lane states, `version = 0`, self-dependency, both duplicate sequence numbers, replayed event id, session event without a session sequence, second outbox row per event, delivered without a delivery time |
+| the tenant boundary covers the new tables | workspace B's session invisible from A's context; a session naming B refused `42501`; an empty-string context sees zero rows and does not raise `22P02` |
+| the append-only pair holds | UPDATE and DELETE on `activity_events` affect 0 rows |
+| the D3 write shape works | `where version = 1` matched one row then zero after the increment |
+
+That run was a throwaway probe driving `pg` from inside `apps/api` (the only place `pg` resolves). It
+was deleted afterwards; its assertions were then made permanent as a `DATABASE_URL`-gated test in
+`packages/db/test/migrations.test.ts`. **That permanent test skips on this machine** for the same
+reason `policies.test.ts` does — it drives `psql`, which is not installed here. So the SQL is proven
+here and the regression guard runs in CI; neither half covers the other's absence.
+
+Also added: ten static schema assertions and one policy assertion, so a future edit that drops a
+constraint, renames `joined_as_role` back to `role`, collapses the two lane states, or adds a fourth
+pre-membership exemption fails a test rather than a review.
+
+**Not proven, and not claimed:** nothing is wired yet. No adapter writes these tables (D6), no service
+enforces `authorize()` on them (D2), no route exposes them, no transport streams them (D5), and the CI
+job that would run the gated half has still never executed.
+
+### 6.14 Wave D2 — the session and lane service
+
+`apps/api/src/collaboration-sessions.ts`, with `SessionPort`/`LanePort` in `ports.ts` and memory
+adapters in `adapters/memory-sessions.ts`. 26 tests. Named `collaboration-sessions` because
+`apps/api/src/auth/sessions.ts` already exists and means something else entirely — a device session.
+Two different things called "session" in one app is how a reader ends up in the wrong file, and the
+collision was real rather than theoretical: the factory had to become
+`createCollaborationSessionService` because `createSessionService` was already taken, and
+`src/index.ts` already carried a comment warning about exactly that class of clash.
+
+**The finding: `authenticate` hands the service a role that is a snapshot.**
+
+The actor CP2 routes authorize from is built out of the device row. Its `role` was written when the
+device was bound to the workspace; only `removedAt` is joined live from `memberships`. So a member
+demoted from editor to viewer would keep creating sessions until they signed in again.
+
+This service therefore does not trust it. Every operation resolves the caller's **live membership**
+and authorizes against that role, and the input type has no role field at all:
+
+| Rule | How it is enforced |
+|---|---|
+| session membership can never exceed workspace permission | the participant's `joinedAsRole` is read from `membership.role`; `AddParticipantInput` has no role field, so there is no shape a caller could use to send a larger one |
+| a demotion or revocation takes effect on the next mutation | the role comes from `MembershipPort.findMembership` on every call, not from the token |
+| a lane needs workspace permission **and** session membership | `authorize` first, then a live participant lookup — an editor in the workspace who was never added to the session is `not_a_participant` |
+
+The first row is a structural guarantee rather than a comparison: a test casts a `role: "owner"` onto
+the input to prove the value is ignored, but the type is what makes the mistake unrepresentable.
+
+**Authorization lives in the service, not the route — a deliberate departure from CP2.** CP2 put
+`authorize` in each handler, which holds while the route is the only way in. D5 adds a second way in
+(the SSE subscription) and the bridge will add a third, and a check repeated at each entry point is
+one omission away from a silent hole that no test of the other entry point would catch. A route that
+calls this service authenticates and shapes the response; it does not authorize again.
+
+**The engine's column is read-only here.** `setLaneAgentStatus` writes `agent_status` and never
+`coordination_state` — a test drives all four statuses and asserts `coordination_state` stays `active`.
+This is the same separation migration 0010 keeps in two columns, now enforced at the seam: a heartbeat
+that could move `coordination_state` would be able to release another lane's claim.
+
+**Four smaller decisions:**
+
+- **`leaveLane` requires the lane's own actor.** An owner stopping someone else's agent is a pause —
+  a checkpoint with a decision and a repair handoff, which the engine owns — not a release performed
+  by a second authority.
+- **A closed session accepts no participant and no lane**, but is still readable: ending is not
+  deleting. Ending is idempotent and keeps the first closing time, matching the domain's
+  `closeSession`.
+- **Lane activity is not audited.** Session create/end and participant add/remove are; lane joins,
+  leaves and status changes are not, because they are activity destined for `activity_events` (D4).
+  Putting them in both append-only tables would give one fact two retention stories.
+- **The audit metadata carries ids and roles, never the goal.** The goal is a caller's sentence; the
+  no-token-in-logs rule generalises to "no free text in an audit row".
+
+**Not proven, and not claimed: none of this is reachable.** There are no routes yet, so no HTTP
+surface, and the memory adapter is not the store. `SessionPorts` is defined and unwired. D2 is the
+half of the task that decides *what may happen*; D2.5 is the half that exposes it.
+
+### 6.15 Wave D2.5 — the session HTTP surface
+
+Ten routes in `apps/api/src/server.ts`, wired through a new optional `sessionPorts` group. 18 tests in
+`test/collaboration-session-routes.test.ts`. Sessions are now reachable over HTTP for the first time.
+
+| Route | Action |
+|---|---|
+| `POST /v1/workspaces/:id/sessions` | create (201) |
+| `GET /v1/workspaces/:id/sessions` | list |
+| `GET /v1/workspaces/:id/sessions/:sessionId` | read with participants |
+| `POST …/sessions/:sessionId/end` | end, idempotent |
+| `POST …/sessions/:sessionId/participants` | add `{ userId }` |
+| `POST …/sessions/:sessionId/participants/:userId/remove` | remove |
+| `GET …/sessions/:sessionId/lanes` | list lanes |
+| `POST …/sessions/:sessionId/lanes` | join `{ laneId, providerId, capabilities }` |
+| `POST …/sessions/:sessionId/lanes/:laneId/leave` | leave |
+| `POST …/sessions/:sessionId/lanes/:laneId/status` | report `{ status }` |
+
+**The addressing decision: nested under the workspace.** `/v1/workspaces/:id/sessions/:sessionId`
+rather than `/v1/sessions/:sessionId`. The flat form is shorter and was tempting, but it would take the
+workspace from the caller's device row — so a session id belonging to another workspace would be a
+silent mismatch instead of a clean refusal. Nested, the workspace is what the caller claims to be
+acting in, and the tenant check happens before the store is asked whether the session exists. The
+router therefore learned a third thing: `params`, because a session route names two or three objects
+and the switch should read them by name rather than slice a path it already turned into a key.
+
+**A defect the route test found immediately: a duplicate id was a 500.**
+
+`SessionPort.createSession` threw on a taken id, and the service did not catch it — so the route would
+have answered `internal`. The fix is not a try/catch. `createSession`, `addParticipant` and `saveLane`
+now return `boolean`, `false` meaning the write was refused by a uniqueness rule, and the service maps
+that to a conflict. That keeps the decision where the constraint enforces it: a service that read first
+and inserted second would let two concurrent creates both pass the read, and one would still fail — as
+an unhandled error rather than something the caller can act on. `rotateDevice` already worked this way.
+
+That change also forced a distinction worth keeping: `already_exists` (the id is taken — pick another)
+is now separate from `conflict` (the session state refuses this — re-read, do not retry). Both are 409,
+with different messages, because a client should do different things.
+
+**Two smaller decisions:**
+
+- **The shared preamble does not authorize.** `sessionCaller` checks the surface is wired, authenticates,
+  and validates the workspace id, then hands the narrowed service to the case. Authorization stays in
+  the service — a second check here would read the device row's snapshot role while the service reads
+  the live membership, and the two would drift.
+- **Bodies are exact.** `{ userId, role: "owner" }` on the participant route is `400`, not a silently
+  ignored field. That is the wire half of "a session role cannot exceed the workspace role": there is
+  no channel to send one, and an attempt is a malformed request rather than a no-op.
+
+**Proven end to end:** create → list → read, a repeated create as `409`, a viewer refused `403` on
+every mutation, another workspace's session unreachable, participants added/removed with `role` read
+from the membership, a lane joined/status-reported/left with `coordinationState` never moving, a stale
+heartbeat after leave as `409`, an idempotent end, a prompt in a lane body refused `400`, and an
+unwired server answering `501`.
+
+**Still not proven:** the memory adapters are not a store, so nothing survives a restart — D6. And no
+plan steps or activity exist yet — D3 and D4.
+
+### 6.16 Wave D3 — plan steps, optimistic concurrency, and the conflict response
+
+`apps/api/src/collaboration-plan.ts`, `PlanPort` in `ports.ts`, `adapters/memory-plan.ts`, five routes,
+26 tests (16 service, 10 route).
+
+**The decision this task existed for: what a conflict response carries.**
+
+A plan step has a `version`. Every update sends the version it read; the write is a compare-and-set at
+the port (`where id = $1 and version = $2`), and a lost race comes back as `version_conflict`. The
+product rule is "no silent overwrite; conflicts preserve both sides", and a bare 409 does not preserve
+anything — the losing client would have to re-read and guess what changed.
+
+So the 409 carries the row that won:
+
+```json
+{ "code": "conflict", "message": "the plan step was changed by someone else",
+  "details": { "currentVersion": 2, "step": { "title": "…", "state": "…", "version": 2 } } }
+```
+
+No contract change was needed: `errorEnvelopeSchema` already had an optional `details` with a 32-key and
+4 KiB cap, and `apiError` now takes it as a third argument. Two failures of the same code with no
+details stay byte-identical, so the "an unknown workspace and a foreign one are indistinguishable"
+property is untouched.
+
+**Cycle rejection lives in the service, and the race is named.** `step_dependencies` refuses a
+self-edge at the constraint level but not a cycle: detecting one needs a walk of the whole graph, and a
+trigger doing that under row-level security is the recursion trap 0005 records for `workspaces`. So the
+service reads the session's edges and walks from `dependsOn` to see whether it already depends on
+`step`. Direct, transitive and self cycles are all refused, each with a test.
+
+That check is a read followed by an insert, so it is **not atomic**: two concurrent requests adding
+opposite edges could each pass the walk. The consequence is a cycle in a plan, not an authorization
+bypass, but it is real and it is D6's to close — one transaction, with a lock on the session's steps.
+
+**Four smaller decisions:**
+
+- **No delete.** A step is retired by setting `state: "abandoned"`. The state enum has that value so a
+  plan can record what was intended and then not done; deleting the row would erase the intent, which
+  is the part worth keeping.
+- **No audit trail.** Session create/end and participant changes are audited because they decide who
+  may do what. A plan edit is content and belongs in `activity_events` (D4) with every other change a
+  peer needs to see. Writing it to both would put one fact in two append-only tables with different
+  retention.
+- **An update that changes nothing is refused**, not accepted as a no-op: it would still bump the
+  version and invalidate every other client's token for no change at all.
+- **Steps are addressed by `(ordinal, id)`**, so duplicate ordinals are allowed and the order stays
+  total. A unique ordinal would force a renumber dance on every reorder.
+
+**One refactor this needed: `apps/api/src/authorization.ts`.** The plan service needs the same
+"resolve the caller's live membership, then authorize" pair the session service had. Copying it would
+have produced exactly the defect this repository already fixed once for memory — two copies of an
+authorization rule, one of them permissive. Both services now go through `resolveLiveActor` and
+`allowedFor`, and the 44 existing session tests passed unchanged, which is what made the extraction
+safe to do.
+
+**Proven:** a stale write is refused *and* told what won; a no-op update is refused; a viewer and a
+commenter read but cannot write; a removed member is refused; steps append in order; duplicate ids
+conflict; a closed session refuses plan edits but stays readable; direct, transitive and self cycles are
+refused with the edge not stored; a dependency naming another session's step is `not_found`; dependency
+removal is idempotent; abandoning a step keeps the row.
+
+**Still not proven:** the memory adapter is not a store (D6), the cycle check is not atomic (D6), and
+nothing is streamed to a peer (D5).
+
+### 6.17 Wave D4 — the durable activity log
+
+`apps/api/src/collaboration-activity.ts`, `ActivityPort` in `ports.ts`, `adapters/memory-activity.ts`,
+one route (`GET /v1/workspaces/:id/activity`), 22 tests (13 service, 9 route).
+
+**There is no append route, on purpose.** A durable log a client can write is a log a client can forge —
+it could record that a claim was granted or a checkpoint decided. Events are appended by the service
+that performed the mutation; the public half is the read-only replay.
+
+**The two sequences are handled differently, and that is the whole design.**
+
+| | Who owns it | Why |
+|---|---|---|
+| `workspaceSequence` | the log assigns it | it is the server's ordering of everything in a workspace — the cursor |
+| `sessionSequence` | the producer's number, **validated** | the engine stamps `events.length + 1` and its replay refuses anything else; a renumbered event could not feed the engine that produced it (ADR-0004) |
+
+The tests use the real coordination engine as the producer rather than hand-built events, which is what
+makes that contract proven instead of asserted: a second session in the same workspace gets
+`workspaceSequence: 2` and `sessionSequence: 1`, because the cursor keeps counting and the engine's
+number starts again.
+
+**Append is one operation, and the port is shaped to make that unavoidable.** `append` takes the event
+and the outbox id together, so there is no way to write an event without queueing it — an event that
+commits without a queue row is permanently undelivered. It also owns the two decisions that cannot be
+made outside a transaction: allocating the workspace sequence, and checking the session sequence against
+that session's highest. In the memory adapter every read, decision and write runs with **no `await`
+between them**; that is the in-memory form of `begin`/`commit`, and a test that passes here but fails
+against Postgres is a missing transaction, not a different implementation.
+
+**Three refusals beyond success, each a different thing to do:**
+
+- `duplicate` — this exact event is stored. Idempotent **success**: a producer that retried after a
+  dropped response did not do anything twice.
+- `event-id-reused` — the id exists with different content. Not a retry; a collision or an overwrite
+  attempt. The engine calls the same situation `event-id-already-used`.
+- `session-sequence` — the producer is not at the next number, and the response says which one was
+  expected. The engine throws for this; a durable append reports it, because a caller that has fallen
+  behind needs to know how far.
+
+**Two invariants that keep the log evidence rather than testimony:**
+
+- **The event's actor must be the caller.** Otherwise a caller can attribute an action to someone else,
+  and the log stops being a record of who did what.
+- **The action is derived from the event type.** Coordination events need `session.update`; the memory
+  variants need `memory.propose` or `memory.approve`, which is owner-only. Mapping everything to
+  `session.update` would let an editor append a memory approval the memory policy would have refused —
+  minting the decision instead of recording it. A test asserts an editor is refused.
+
+**Replay is a page plus three facts.** `nextCursor`, `latest`, and `caughtUp`, computed server-side
+because "am I done" is asked on every poll and answered wrong eventually by hand. A cursor past the end
+is an empty page, not an error — that is what a gap looks like from the server's side, and gaplessness is
+a contract rather than a constraint (a rolled-back transaction can leave a hole). The client judges with
+`createEventCursor`'s existing vocabulary rather than a fifth status invented here.
+
+**The outbox is built but not drained.** One row per event, `markDelivered` idempotent (a second call
+changes nothing and the first stamp stands), `markFailed` bumps the attempt count and reschedules to a
+time the caller computes from `retryDelayMs`. The drain is D5's.
+
+**Still not proven:** nothing is delivered to a client (D5), and the memory adapter is not a store —
+`activity_events` has never been written by Postgres (D6).
+
+### 6.18 Wave D5 — the SSE transport, and ADR-0003 discharged
+
+`apps/api/src/realtime-stream.ts`, one route (`GET /v1/workspaces/:id/events`), 9 tests.
+
+**ADR-0003's deferral came due and is now discharged.** That ADR split CP2's realtime revocation
+criterion and recorded the condition that would reopen it: *if any transport ships before CP3.4, the
+deferred criterion becomes immediately binding on whatever shipped.* D5 ships the transport, so the
+criterion bound on it. It is met, and the ADR now says so in a "Discharge" section rather than leaving
+a future reader to think the gate is still deferred.
+
+| The criterion | How it is met |
+|---|---|
+| a removed member stops receiving authorized data within the configured short refresh boundary | every `recheckMs` (default 5 s) the stream re-reads the membership row — that interval *is* the boundary |
+| the socket is reauthorized or **closed**, not merely left to expire | on removal the stream writes one `revoked` frame, then ends the response |
+| the credential carries no role | the ticket names workspace/user/device/expiry; authority to receive is the membership row |
+
+The test asserts the frame **and** the close within 500 ms against a 30 ms recheck interval — two orders
+of magnitude below the two-minute ticket lifetime, which is exactly the distinction the criterion is
+about. Both waits are guarded so a stream that never closes fails instead of hanging.
+
+**The stream reads the log, and does not drain the outbox — a correction to what I said in D4.**
+
+An outbox row is unique per event, so "delivered" cannot mean "delivered to each of N subscribers". A
+stream that marked a row delivered would be claiming a fan-out it did not perform, and with two clients
+connected it would be a lie about one of them. So each subscriber keeps its own cursor over
+`activity_events`, and `outbox_events`' consumer is a separate delivery channel — a push worker for
+clients that were not connected — which is CP7's, not this checkpoint's. The rows accumulate until
+then; that is visible and bounded, which is better than a false delivery record.
+
+**Four decisions worth naming:**
+
+- **The ticket is the only credential, and it travels in the query string.** `EventSource` cannot set a
+  header. That is precisely why the ticket exists and is two minutes long rather than being the access
+  token — and it is never logged.
+- **`Last-Event-ID` outranks the `after` query parameter.** A reconnecting `EventSource` sends the
+  header and nothing else; trusting a stale `after` would replay events the client already applied.
+- **The backlog is flushed immediately**, not on the first tick. A client that reconnects with a cursor
+  should not wait an interval to be caught up.
+- **Only removal closes the stream.** A demotion does not: a viewer may read the activity log, so a
+  demoted member is still entitled to what the stream sends. The demotion takes effect on the next
+  write, which goes through the services.
+
+**Proven:** a subscriber receives events with `id:` set for resume; the backlog arrives on connect; a
+reconnecting client resumes from `Last-Event-ID`; a member removed mid-connection gets `revoked` and the
+socket closes; a removed member is refused at subscribe; a missing, tampered or cross-workspace ticket
+is refused; a malformed cursor is `400`; no secret means `501`; a client disconnect leaves no poll
+running.
+
+**Still not proven at that point:** the log and the stream sat on memory adapters, so a restart lost
+both — closed by §6.19. And nothing pushes to a client that was not connected.
+
+### 6.19 Wave D6 — the Postgres adapters, and the four debts
+
+Three new adapter files and the composition that exposes them:
+`postgres-sessions.ts` (SessionPort, LanePort), `postgres-plan.ts` (PlanPort), `postgres-activity.ts`
+(ActivityPort). `createPostgresPorts` now returns `sessions`, `lanes`, `plan`, `activity` and a
+`collaboration` group shaped exactly for `createApiServer`'s `sessionPorts` — the same instances, not a
+second set, and a test asserts the identity because two ports over one pool would still read the same
+rows.
+
+**Two port contracts changed, because the old ones could not express the atomicity.**
+
+- `createSession(session, creator)` replaces `createSession(session)` + `addParticipant(...)`. A session
+  committed without its creator is invisible to every list that starts from `session_participants` and
+  cannot be ended by the person who made it; the port no longer offers the first write alone.
+- `addDependency(edge, createsCycle)` replaces `addDependency(edge)`. The cycle rule needs the whole
+  edge set, and a read followed by an insert lets two opposite edges each pass. The adapter now locks
+  the session's `plan_steps` rows, reads, calls the predicate and inserts in one transaction. The rule
+  stays in `collaboration-plan.ts` — a recursive CTE would have been a second definition of "cycle",
+  and two definitions of one rule is how they disagree.
+
+Both memory adapters were reshaped to match, so the reference implementation still says what the port
+means. `ADR-0005` records the four decisions and the rejected alternatives.
+
+**The four debts, discharged:**
+
+| Debt | How |
+|---|---|
+| `append` must be one transaction | `pg_advisory_xact_lock(hashtextextended(workspace_id, 0))` before any read; allocation and the `session_sequence` check inside it. Five concurrent appends produce exactly `[1..5]` — no 23505, no gap |
+| a session create writes two rows | one transaction, two inserts; a refused id writes no participant |
+| the cycle check is read-then-insert | the lock above, taken on the session's steps, so an edge write serializes against every other edge write in that session |
+| the outbox has no claim protocol | **named, not installed.** `for update skip locked` is what a second process needs; writing it now would be a protocol no test could tell from a plain read |
+
+**One deliberate asymmetry: the duplicate comparison is in SQL.** `payload` is `jsonb`, which does not
+preserve key order, so `JSON.stringify(existing.payload) === JSON.stringify(input.payload)` — the
+memory adapter's rule — would call every retry a collision. The adapter asks the store instead:
+`payload = $7::jsonb` is jsonb's own equality. The live test retries an event with its payload written
+in a different key order and asserts `duplicate`, then reuses the id with different content and
+asserts `event-id-reused`.
+
+**Proven, against PostgreSQL 16.14 as a `nosuperuser nobypassrls` role:** a session survives a new
+pool (a restart in test form); a refused create writes neither row; ending is idempotent and keeps the
+first closing time; a removed participant is reactivated in place, never a second row; a session in
+another workspace is invisible; a lane's heartbeat cannot move `coordination_state` or revive a lane
+that left; `replaceStep` refuses the loser of a version race; two steps may share an ordinal; a cycle
+is refused inside the insert's transaction; five concurrent appends allocate gaplessly; the session
+sequence is validated rather than assigned; a cursor reads forward without filling gaps; the outbox
+moves forward and refuses to move a delivered row.
+
+**The CP3 exit gate's missing words now exist.** `postgres-two-clients-live.test.ts` builds two clients
+that share nothing but a database — separate pools, separate adapter sets, separate services. A creates
+a session, B reads it, B joins, A wins the version, B's stale write is refused *carrying the row that
+won*, B appends an event, A replays it from cursor 0, A's pool is ended, and a fresh client rebuilds
+the session, both participants, the step at version 2 and the log. Nothing is drained from the outbox,
+which is D5's correction and still true.
+
+**A defect D6 did not write, found by running the gate.** `StoredDevice.removedAt` is the only thing
+that kills an access token when a membership is removed. The device adapter read it with a
+`left join memberships` on the pool — outside any tenant context — so under `force row level security`
+the join matched nothing and `removed_at` was always `null`. **A removed member's token stayed valid
+until it expired.** It had never been seen because `postgres.test.ts` had never run against a database;
+its fixture also inserted `memberships` on the pool, which a non-superuser refuses with `42501`. Both
+are fixed: the fixture seeds inside the workspace context, and the adapter reads the device and then
+its membership under `codehaven.user_id` (`memberships_self_read`, 0007). `ports.ts` claimed every
+device method was one statement with no second lookup; that was never true and the doc now says so.
+
+**Not proven at that point, and named in the evidence bundle:** no process constructed
+`createApiServer` from a database, so no HTTP request had been served from Postgres — closed by §6.20;
+the outbox has no consumer; CI has still never run.
+`docs/evidence/2026-10-24-cp3-d6-postgres-adapters.md` is the bundle.
+
+### 6.20 The CP3 exit gate — run over HTTP against the database, and honestly not closed
+
+`apps/api/test/cp3-exit-gate-live.test.ts`, four tests. It starts **two real servers**, each with its own
+pool and its own adapter set, over **one** database, and drives them with two bearer tokens and a live
+SSE subscription read through `fetch` + a body reader rather than `EventSource` — because a test that
+wants to see the server *close* a socket cannot use a client that silently reopens it.
+
+Two servers rather than one because "two clients" is the gate's subject and two clients of one
+in-process server still share a process. This is the first time any HTTP request in this repository was
+served from PostgreSQL.
+
+**What it proves:**
+
+- A creates a session on process one, **B reads it on process two**; B joins (201, two participants);
+  B joins a lane and A's lane list shows it; A wins version 1→2; **B's stale write is 409 with
+  `details.currentVersion: 2` and the winning row in `details.step`**.
+- An event appended through **process two's** port reaches a stream held by **process one**, carrying
+  `id: 1`. The client drops; two more events happen; on reconnect with `Last-Event-ID: 1` it receives
+  exactly `[2, 3]` — the header outranks a stale `after=0`.
+- The replay route reports `nextCursor`, `latest` and `caughtUp`: one page of three is `caughtUp:
+  false`, the rest is `true`. A gap is reported, never filled.
+- A membership removed **through the other process** produces one `event: revoked` frame and then
+  **ends the response**. The removed member's next request is `401`, and a new ticket is `401`.
+- A viewer and a commenter read the plan and are refused a step write (`403`); an editor writes it; a
+  non-member cannot mint a device at all.
+
+That `401` is evidence rather than incidental: `isInactive` collapses revoked and removed into one
+predicate, and it can only fire if the device read surfaces `removedAt` — which it did not until §6.19
+fixed a `left join memberships` that silently returned `null` under row-level security. Before that fix
+this assertion would have been `200`.
+
+**What it does not prove, and this is the correction:** the gate has six criteria and **two of them are
+not about the control plane at all.** Comments and presence are CP3.4; Mission Control is CP3.5; at this
+point none of the three existed. So the gate stood at **4 of 6 met** — criterion 1 except its comment
+clause, criterion 2, criterion 5, criterion 6 — and **2 blocked on work never started**, not failed by
+D1–D6. The comment clause was closed later the same day by §6.21; presence and Mission Control were not.
+
+`progress.md` previously said D6 would make the exit gate "reachable". That was wrong in a way worth
+recording: adapter work cannot satisfy a criterion about presence. The gate needs CP3.4 and CP3.5, and
+`docs/evidence/2026-10-24-cp3-exit-gate.md` lists each criterion with what is missing and who owns it.
+
+### 6.21 CP3.4a — comments, and the anchor that does not follow its target
+
+One migration (0011), one contract module, one port with two adapters, one service, three routes,
+**31 new tests** (8 contract, 19 service, 5 route, 3 live) plus the gate test's comment half.
+
+**The design decision is that an anchor is a RECORD, not a pointer.**
+
+A comment is what somebody said about something at a moment. So the anchor stores the version it was
+written against — `stepVersion` for a plan step, `commit` for a path — and the anchor is never updated.
+What changes is `anchorState`, derived on read:
+
+| State | When |
+|---|---|
+| `anchored` | the target is there and still the version that was commented on |
+| `outdated` | the target moved on — a newer step version, a newer confirmed commit |
+| `orphaned` | the target is gone |
+
+That is the difference between "this step is wrong" and "this step was wrong three versions ago", and
+it is why the state is **not a column**: a stored state is wrong the moment the target moves, and
+moving is the event a comment exists to survive.
+
+**The anchor columns carry no foreign key, deliberately.** `on delete cascade` would delete the review
+along with the step; `on delete set null` would leave a remark about nothing. Both destroy the record,
+so a missing target reads as `orphaned` and the comment outlives the thing it described. A per-kind
+`check` enforces that exactly one anchor shape is filled, which is what lets the adapter map columns
+straight onto a discriminated union — and a live test inserts a two-shaped row and asserts the table
+refuses it.
+
+**Where the state comes from, per kind.** A plan-step anchor is compared against the session's steps,
+read once per list. An activity anchor only needs the event to exist — an event is immutable, so it can
+never be `outdated`. A path anchor is compared against the workspace's **confirmed head commit**, which
+is the only signal this service has that a file may have changed; a workspace with no confirmed link
+reports `anchored` rather than claiming staleness it cannot support.
+
+**Three smaller calls:**
+
+- **Resolving uses `comment.create`.** The matrix already has `comment.create` (owner/editor/commenter)
+  and `comment.read` (everyone), and settling a remark is a write — so a viewer cannot resolve one. No
+  new action: the vocabulary is closed and the matrix already draws this line.
+- **A comment is never edited or deleted.** Editing would let the record disagree with the
+  conversation; deleting would remove the evidence that a concern was raised. It is retired by
+  resolving it, the same way a plan step is retired by abandoning it.
+- **Comments are allowed after a session ends.** Ending a session stops new plan work; a remark about
+  what was done is exactly what a review produces.
+
+**Not built, and named:** a diff-shaped anchor. The three kinds cover a step, an event and a path at a
+commit; anchoring to a hunk is CP6's, and `commentAnchorSchema` refuses one rather than storing it.
+
+**Proven:** all three anchor kinds round-trip through Postgres; `anchored` → `outdated` when the step
+moves; `orphaned` when the step is gone, with the comment still there; an anchor from another session
+is `not_found`; a viewer reads and cannot write; a commenter can; a removed member and a stranger are
+both `forbidden`; the body is trimmed and a whitespace body is invalid; a reused id is a conflict;
+resolving twice keeps the first resolution; a list hides resolved comments unless asked and filters by
+step; the tenant policy hides a comment from another workspace; the per-kind check refuses a two-shaped
+anchor.
+
+**The exit gate moved, and not all the way.** Criterion 1 is now met in full — the gate test comments
+over HTTP on process two, reads the comment on process one, moves the step, and sees `outdated`. That
+left **4 of 6 met and 2 blocked**: presence (CP3.4b) and Mission Control (CP3.5) — presence closed by
+§6.22 the same day. The bundle at `docs/evidence/2026-10-24-cp3-exit-gate.md` was corrected rather than
+replaced, because it had counted criterion 1 as met while its last word — *and comment* — was not.
+
+### 6.22 CP3.4b — presence as a lease, and why it is not an event
+
+One migration (0012), one contract module, one port with two adapters, one service, two routes,
+**27 new tests** (7 contract, 15 service, 4 route, 3 live) plus the gate test's presence criterion.
+
+**The decision is that presence is a LEASE, and three rules follow from it.**
+
+| Rule | What it means in the code |
+|---|---|
+| expiry is a predicate, not a job | `presence.expires_at` is compared with the reader's clock; nothing deletes, so a crashed process leaves a row that stops matching rather than a ghost member |
+| the table cannot grow without bound | a heartbeat **upserts** one row per (workspace, user, session-or-none), so a client beating all day owns one row — which is what makes "no sweeper" safe rather than convenient |
+| it is never an event | the presence service has no `ActivityPort` to write to, so the separation is structural |
+
+**Two partial unique indexes, because one of them is nullable.** Postgres treats NULLs as distinct in a
+unique constraint, so `unique (workspace_id, user_id, session_id)` alone would let a user accumulate
+unlimited workspace-wide rows. One index covers the session channel, one covers the workspace channel,
+and the adapter's `on conflict` names the index it expects — two statements, not one with a sentinel
+session id in a column that has a foreign key.
+
+**Why it is polled and not pushed.** The roadmap's own rule: do not broadcast what an identifier plus a
+refetch can carry. A presence list is a few ids, a path and two timestamps. Pushing it would also need a
+subscription registry this checkpoint does not have — and the durable stream stays what it is, a cursor
+over events that happened.
+
+**Authorization, and the one refusal that is not `forbidden`.** Both routes use `workspace.read` — every
+role may be present, because a viewer who could not show up could not attend a review. A session
+channel adds the fact that matters: you must be a **live participant** to announce yourself inside it,
+which is what makes it private rather than merely workspace-scoped. The service answers
+`not_a_participant`, because the caller *is* a member and may see the session.
+
+**That answer is a service reason, not a wire code, and the difference is worth stating precisely.** On
+the wire it is `403 forbidden` with the message "the actor is not a participant of this session" — the
+same status and code as a plain permission failure. The house pattern is coarse code plus a fine
+message: `session_closed` and `already_exists` are both `conflict`, `not_monotonic` is a `conflict` too.
+A client that needs the distinction already has it — it holds the session and its participant list, so
+it can answer "am I in this session" without parsing an error. (An earlier draft of this section said
+the refusal was "not `forbidden`"; that was true of the domain and false of the transport.)
+
+**What a lease may carry.** A user id, a session id, a repository-relative path and two timestamps. The
+publish schema is a `strictObject` with **no free-text field**, so a prompt, a task description, a diff
+or a transcript has nowhere to go. A contract test asserts that a lease with a `note` is refused; a
+service test asserts the returned lease has exactly four keys.
+
+**Proven:** a heartbeat returns a lease with a deadline; a second beat moves the deadline instead of
+adding a row; a lease stops being presence when the clock passes it *while the row stays in the store*;
+a session lease and a workspace lease are two channels; a ttl above the ceiling is clamped and below the
+floor is raised; five heartbeats leave the activity log at sequence 0; announcing inside a session you
+are not in is `not_a_participant`; a viewer may be present; a removed member and a stranger are
+`forbidden`; a path that is not repository-relative is `invalid`; a non-object heartbeat is `invalid`;
+the tenant policy hides presence from another workspace.
+
+**The exit gate is now 5 of 6.** The gate test beats presence on process two with a one-second lease,
+sees it on process one, watches it expire with nothing running, renews it, and asserts `GET /activity`
+returns `events: []` before and after — presence never enters the durable log. The one criterion left is
+Mission Control, and it is a UI rather than an API.
+
+### 6.23 CP3.5 — Mission Control, and the vocabulary the live run corrected
+
+One presentation model, one wire adapter, one tree view behind the host seam, **24 new tests** (22 model
+and wire, 1 activate, 1 manifest) plus **2 live tests** that drive the real routes.
+
+**The surface is a model, and the model is the product decision.** `deriveMissionControl(snapshot)` takes
+everything the surface may know and returns sections plus **one** next action. A surface that says five
+things need attention has not answered the question it exists to answer, so the priority order is stated
+once and tested eleven ways:
+
+| Rank | State | Next action |
+|---|---|---|
+| 1 | access revoked | ask a workspace owner to restore it |
+| 2 | not signed in | sign in — the surface cannot know anything |
+| 3 | offline / reconnecting / unavailable | connect, or wait, and say the state on screen is the last confirmed one |
+| 4 | no session | create one or join with an invite |
+| 5 | session closed | nothing can start here; the plan and activity stay readable |
+| 6 | a blocked plan step | unblock it, by ordinal and title |
+| 7 | a comment whose anchor moved | re-anchor or resolve before the review reads the wrong lines |
+| 8 | work in progress | check the lane |
+| 9 | pending work | start the next step, by ordinal and title |
+| 10 | nothing | say so |
+
+**Presence is deliberately absent from that list.** A session with nobody live is not blocked — presence
+may be dropped and must not be required for correctness, which is the CP3.4b rule showing up as a
+product rule rather than a storage one.
+
+**No private content, structurally.** `MissionControlSnapshot` has no field for a prompt, transcript,
+diff, shell output or source excerpt, and every derivation reads named fields — nothing spreads an input
+object into a string. The sharpest version of the rule is in the wire adapter: an activity event arrives
+with a `payload`, and the adapter reads `eventId`, `actorId`, `type`, `occurredAt` and the sequence and
+**never `payload`**. The live test plants a sentinel transcript in a real event's payload and asserts it
+appears in no rendered string; a model test does the same with the sentinel planted as extra fields on a
+session, a lane and a plan step.
+
+**The live run found a defect four unit tests had been blind to.** The model had been written against
+`sessionLifecycleSchema` — `draft`/`active`/`review`/`completed`/`archived` — which is the contract's
+aspirational lifecycle. `sessions.state` is `open | closed` (0010's check constraint), and the DTO passes
+it through, so the adapter refused **every real session**. The fixtures had been typed by the same hand
+that wrote the type, so they agreed with it. `cp3-mission-control-live.test.ts` disagreed within seconds
+of its first run. The type is now `"open" | "closed"`, the "session in review" branch became "session
+closed", and the test that would have caught it is in the suite.
+
+**What it does not prove.** No test paints a tree in an editor — the painting is proven through the host
+contract, and the editor-hosted smoke tests still have no display here. And CP3.5's own check, "two
+desktop clients see shared goal/plan/comment/activity changes", is **not** met: the extension holds no
+API credential until the identity wave, so the surface's honest state today is the signed-out one it
+ships with, and its next action says exactly that.
+
+**The exit gate is 6 of 6.** `docs/evidence/2026-10-24-cp3-exit-gate.md` §4 carries the proof and the
+caveat.
+
+### 6.24 Wave E1–E3 — memory becomes durable, and the private scope that was not private
+
+One migration (0013), one port, one Postgres adapter, **five live tests**, and one contract defect fixed
+in two packages.
+
+**The defect came first, and persistence is what made it worth fixing.** The fabric has five scopes.
+`agent_private` and `user_private` are private; `workspace_shared` and `session_shared` are shared; and
+`portable_user` — the copy that follows its user between workspaces — is **private too**, which is what
+the authorization layer says: `ownerOf` and `isPrivate` in `createRoleMemoryPolicy` both list it beside
+`user_private`. But the event layer's `rejectPrivateScope` only rejected two of the three, and so did the
+projection's `isPrivateScope`. A `memory.proposed` event carrying `portable_user` therefore validated,
+applied, and — once there was a log — would have been **stored in a workspace log that every member
+replays**. In memory that was a wrong item nobody could see; on disk it would have been a durable
+publication of one user's private memory. Both predicates now name all three, with a test in each package
+that loops over them.
+
+**Three tables, and only one of them is the truth.** `memory_events` is the log. `memory_items` and
+`memory_anchors` are a materialisation of it. The rule that keeps them honest lives in the adapter and is
+deliberately blunt: **every append replays the whole workspace log through `createMemoryProjection` and
+replaces the cache inside the same transaction.** There is no incremental update path, so there is no
+second implementation of the projection to drift from the first — the cache cannot disagree with the log,
+because the only thing that writes it is the domain function that also answers "what does this log mean".
+The cost is O(n) per append; a workspace's memory is tens of events, and the alternative was a SQL
+reimplementation of a 490-line projection plus its own equivalence proof.
+
+**The schema decisions worth naming:**
+
+| Decision | Why |
+|---|---|
+| `sequence` is assigned by the store, under the workspace's advisory lock | the projection refuses a gap, so the numbering is load-bearing. A producer that computed `max + 1` would be racing every other producer, and a lost race would be a *rejected* write rather than a slow one |
+| a duplicate is compared **without** the sequence | an honest retry carries the same id and content but may get a different number if another event landed in between. Comparing the number would call the retry a reuse and refuse the one case idempotency exists for. `occurredAt` is compared as an instant, not as a string |
+| `scope` is checked against two values, not five | a private scope in a workspace log publishes one member's memory to everyone who replays it. The table says so in SQL, so the row cannot exist even if the application stops checking |
+| `actor_id` carries no foreign key | three of the four actor kinds are not rows in `users`; a column that could only hold a user id would force every agent proposal to be re-attributed to a human |
+| anchors are rows, with the full record as `jsonb` beside the query keys | the freshness resolver asks "which memories are anchored to this path and hash", which is an index lookup if anchors are rows and a scan of every item's JSON if they are not |
+| `memory_events` gets a read policy and an append policy, and no others | a rewritten log is not a log, and the *absence* of an update or delete policy is what enforces it |
+| `idempotency_key` is stored but carries no unique constraint | the dedupe rule is the projection's (`eventId` plus canonical content). A second uniqueness rule in the schema would be a second authority, and the two would disagree on the first honest retry |
+
+**Validation happens before anything is written.** The event is parsed against `memoryEventSchema` with the
+sequence the store is about to give it, then replayed against the existing log, and only then inserted. A
+log that accepted an event the contract refuses would fail on the *next* read instead of on this write —
+the worst possible moment to find out. A refusal is a refusal, not an insert followed by an apology.
+
+**Proven, live, against PostgreSQL 16 as a non-superuser** (`apps/api/test/adapters/postgres-memory-fabric-live.test.ts`):
+an append assigns sequence 1 and materialises the item with its anchor; three events produce sequences
+1, 2, 3 and the stored items **deep-equal a fresh replay of the stored log**; a retry is `duplicate` at
+the original sequence while the same id with new content is `event_id_reuse` and leaves one row; a
+`portable_user` event is refused and leaves the log and the projection empty; and a second workspace reads
+nothing — the tenant policy, not a filter in the adapter.
+
+**What is left of wave E:** E5 (an approved memory written by one client appearing in another's agent-start
+package). E4 landed with it — see §6.25.
+
+### 6.25 Wave E4 — the memory surface, and the rule it does not own
+
+Four routes, one service, **eight route tests**, and one extraction that removed a duplicate before it
+existed.
+
+| Route | What it does |
+|---|---|
+| `POST /v1/workspaces/:id/memory` | propose — `201` with the stored item |
+| `GET /v1/workspaces/:id/memory` | list what the caller may read, optionally narrowed by `?sessionId=` |
+| `POST /v1/workspaces/:id/memory/:memoryId/decision` | `approve` / `reject` / `archive`, with a reason code |
+| `POST /v1/workspaces/:id/memory/:memoryId/refresh` | a new memory that supersedes an old one |
+
+**The service contributes no authorization rule, and that is the design.** Every operation resolves the
+caller's live membership and asks `createRoleMemoryPolicy` — the one production answer wave C left behind
+after deleting the role-blind default. The split the policy already encodes is what the routes inherit:
+**proposing** goes through the scope rule (editor for workspace memory, commenter for session memory),
+**settling** goes through `WORKSPACE_ACTION_MATRIX` (owner-only for shared memory), and **refreshing**
+needs both, because it authors content *and* retires what every agent will be given next. The route tests
+assert the split rather than restating it: an editor proposes (`201`), a viewer reads (`200`) and cannot
+propose (`403`), and an editor cannot approve (`403`) while the owner can (`200`).
+
+**A private scope is refused with `400`, and the reason is the store's shape.** The log is
+workspace-scoped and replayed by every member, so accepting a `user_private` or `portable_user` memory
+here would be publishing it. The event contract refuses it one layer down (`private_scope`); the service
+refuses it earlier with an answer a client can act on. The test asserts the list stays empty — a refusal
+that stored something anyway is the failure worth checking.
+
+**Settling reads the log.** `memory.approved` carries the full content payload including the claim
+inputs, and the projection keeps derived claims rather than inputs — so the service finds the last content
+event for the memory and re-sends what it said. The alternative was storing the inputs twice and hoping
+the copies stayed equal.
+
+**One append implementation, two stores.** Writing the in-memory double for the route tests would have
+been a second copy of the sequence, duplicate and refusal rules — the same mistake written twice, passing
+twice. Those rules moved to `apps/api/src/memory-log.ts` (`appendToLog`), which the Postgres adapter and
+the in-memory double both call; each adapter is now only I/O plus the projection it persists. The double
+replays the log on every read, exactly as Postgres rebuilds its rows, so a route test cannot pass against
+something more forgiving than production.
+
+**Refusals keep the contract's words.** A store refusal maps to `409` when it is a conflict with the log
+(a reused event id, a sequence the log cannot accept) and `400` when it is a contract violation, and the
+message is the store's rather than a paraphrase: `payload.statement: must not carry a credential` names
+the field, and "the request was not valid" does not. The route test for this approves a proposal that
+carried no evidence and asserts the message still says *source reference*.
+
+**The last thing wave E needs** was E5 — and it landed with it (§6.26).
+
+### 6.26 Wave E5 — the memory reaches the other client, and wave E closes
+
+One route, one operation, and the test the whole wave exists for: **an approved memory written on one
+client is in another client's agent-start package**, across two servers over one database.
+
+`POST /v1/workspaces/:id/memory/agent-start` takes `{ sessionId, laneId, userPrompt, sessionGoal?,
+freshness }` and answers `200` with the package `context-core` already knew how to build:
+`promptVersion`, `renderedInstructions`, `approvedMemory`, `contextManifest`, `promptHash`, `excluded`.
+`200` rather than `201` because nothing was created — the package is a rendering of the store at this
+instant.
+
+**Freshness comes from the caller, and that is a trust boundary rather than a shortcut.** The server holds
+an anchor — a path and a content hash — but not the working tree, so it cannot answer "has this drifted".
+Only the client can. Handing the server a freshness result it cannot check is acceptable because the
+consequence of a lie is bounded: it makes that caller's own agent trust a memory it should have doubted.
+Authorization is not in the payload; it comes from the membership one layer down. `localIndexHits` stays
+empty for the same reason in the other direction — retrieval is CP4's and it is local.
+
+**"Unproven is stale" survives the transport.** `selectMemoryForContext` already treats an anchored memory
+with no freshness result as doubtful, and the service does not soften it to make the package look fuller.
+The route test asserts both halves: with freshness the memory is in `approvedMemory`, without it the same
+memory is in `excluded` as `stale`.
+
+**The gate is met, and it is recorded as a bundle** — `docs/evidence/2026-10-24-wave-e-memory-persistence.md`,
+one section per sentence of the plan's gate, each naming the test that carries it and what that test does
+not prove. The two-client clause runs **two servers, each with its own pool and adapter set, over one
+schema**: the owner proposes and approves on process one, and the editor reads the memory *and* its
+agent-start package on process two. The editor is a different member, so the read crosses the process
+boundary and the authorization boundary rather than being the same user twice.
+
+**Wave E is complete: E1–E5.** Memory is durable (three tables, a log-first store), consistent (the cache
+is a replay, proven equal), authorized (one policy, four routes), and shared (a memory written by one
+client reaches another client's agent). What it still cannot do is prove *drift* — that half waits on CP4's
+index, and the bundle says so in the same sentence as the claim.
+
+### 6.27 Wave F1 — `packages/index-core`: the scan, the boundary and the cache
+
+A new package, **21 tests**, and the first thing in this repository that reads a checkout.
+
+| File | What it is |
+|---|---|
+| `paths.ts` | the boundary: repository-relative paths, and the refusal of everything else |
+| `ignore.ts` | a closed list of what must not be read, with a reason for each |
+| `scan.ts` | a bounded walk that hashes what it may read and reports what it refused |
+| `store.ts` | the SQLite cache: a path, a hash, a size, an mtime — and no content |
+
+**The boundary is a function, not a convention.** Every path the index produces or accepts goes through
+`repoRelativeOf` / `absolutePathOf`: resolve it, and refuse anything that does not land inside the root.
+Then `repoRelativePathSchema` — the contract the memory anchors already use — refuses the shapes that
+survive resolution but still mean trouble. A `..` segment, an absolute path, a symlink pointing at `/etc`,
+a Windows drive letter: each is one bug away from putting somebody's private key in a cache, so each is a
+test rather than a comment.
+
+**A symlink is never followed.** The check is on the entry type *before* any read, not on the resolved path
+afterwards: a link inside the checkout can point anywhere, and "anywhere" is what the boundary exists to
+exclude. The test creates a real junction to a directory outside the fixture and asserts the scan did not
+enter it.
+
+**The ignore list is closed on purpose.** Interpreting `.gitignore` is a parser, a set of edge cases, and a
+class of bug where a file the user meant to exclude is read anyway — for a cache whose only job is to make
+retrieval cheaper. What is here is the set where reading is *wrong* rather than wasteful: version control
+and dependency directories, secrets by name and extension and directory (`.env`, `*.pem`, `.ssh/`), binaries
+and media by extension, and a 512 KiB per-file cap. Everything else is indexed, and `maxFiles` bounds the
+walk; a scan that hits the cap returns `truncated: true` rather than indexing a prefix and calling it
+complete.
+
+**The store is a cache and behaves like one.** `node:sqlite` rather than a native package: the index is a
+function of the checkout plus this package, so losing it costs a rescan and nothing else — which is exactly
+the property that makes a runtime-provided, still-experimental SQLite acceptable here and unacceptable for
+anything durable. A native dependency would mean a rebuild per Node ABI and a class of "works on my machine"
+this repository has already paid for once with the bridge. `INDEX_SCHEMA_VERSION` is written into the file;
+a mismatch **drops and rebuilds** rather than migrating, because there is nothing in a cache worth migrating.
+
+**It stores no content.** A row is a path, a hash, a size and an mtime. Retrieval (F3) will need text, and
+when it does it will have to decide deliberately what text may be stored — `store.ts` makes sure that
+decision is not made by accident.
+
+**What is left of wave F:** F3 (FTS5 retrieval), F4 (real `localIndexHits` into context assembly), F5 (the
+network-instrumentation test that no source excerpt reaches the backend). F2 landed with F1 — see §6.28.
+
+### 6.28 Wave F2 — the index stops rescanning, and the skip is the feature
+
+Three modules, **15 more tests** (36 in the package), and the first code in this repository that runs `git`.
+
+| File | What it is |
+|---|---|
+| `reconcile.ts` | the diff: added, modified, removed, unchanged — keyed on the hash |
+| `git.ts` | the port the index asks, and a default implementation that never uses a shell |
+| `reindex.ts` | the loop: skip if nothing moved, otherwise scan and write only the difference |
+
+**The cheapest index update is the one that does not happen.** A HEAD that matches the last indexed commit
+**and** a clean working tree means the files are the ones the index already read, so `reindex` returns after
+one `rev-parse` and one `status`. That is the case a watcher hits most: a save that changed nothing, a
+rebuild, an editor restart.
+
+**A dirty tree defeats the skip, deliberately.** HEAD equality proves what is *committed*; it says nothing
+about an uncommitted edit, and an index that trusted it would serve a retrieval result for a file the user
+changed five minutes ago. So the skip needs both halves, and the test asserts each one separately: same
+head + clean skips, same head + dirty scans.
+
+**The hash is the identity, not the mtime.** A touched file has a new mtime and identical content; comparing
+mtimes would call that a modification, rewrite the row, and — once retrieval exists — invalidate chunks that
+nobody changed. `reconcile` compares sha256, so a `touch` produces `unchanged: 1` and zero writes.
+
+**"I could not ask" is not "nothing changed".** `changedBetween` returns `undefined` for a range git cannot
+read (an unknown commit, a shallow clone, no repository) and `[]` for a range that is genuinely empty. A
+caller that collapsed the two would treat a failed question as an answer.
+
+**The write is ordered so a crash is recoverable.** Added and modified rows go in first, removals second: a
+failure between the two leaves extra rows, which the next run corrects, rather than missing rows, which
+would be served as "not indexed". `reindex` is idempotent by construction — the second call sees the head it
+just stored, a clean tree, and skips.
+
+**The git port is proven against git, not against a fake.** `git.test.ts` initialises a real repository in a
+temp directory and asserts that `HEAD` is a commit, that a modified file makes the tree dirty while the
+commit stays put, that a commit range names exactly the changed paths, and that an unreadable range is
+`undefined`. A machine without git skips rather than fails, because the index is designed to work in a
+directory that is not a repository.
+
+**What is left of wave F:** F3 (FTS5 lexical and symbol retrieval), F4 (real `localIndexHits` into context
+assembly), F5 (the network-instrumentation test that no source excerpt reaches the backend).
+
+### 6.29 Wave F3 — the index holds text, and says what text
+
+Three modules, **47 more tests** (83 in the package), and the decision F1 deferred: what text a cache
+may keep.
+
+| File | What it is |
+|---|---|
+| `chunk.ts` | line-range chunks, a closed list of declaration shapes, and the credential screen |
+| `store.ts` | schema **2**: `index_chunks`, a contentless `chunk_fts`, `index_symbols` — and the queries |
+| `search.ts` | the query parser, the four reasons, the ranking, and the bounded excerpt |
+
+**Text follows the read decision.** A file is chunked only if the scan already agreed to read it, so the
+ignore list is the first gate and is not re-implemented. `chunk.ts` adds the second: bytes that are not
+UTF-8 text are refused even when the extension says otherwise, because a `.txt` full of NULs is a binary
+that lied about its name. A file can therefore be *indexed* and *unsearchable*, and the run reports both
+numbers rather than letting "no results" mean two different things.
+
+**The ignore list catches secrets by name; this catches them by content.** `.env`, `*.pem` and `.ssh/`
+are names. A literal API key pasted into a `.ts` file is not, and that is the shape a leak actually
+takes — so every chunk is screened with the same `MEMORY_SECRET_PATTERN` the memory fabric uses for
+statements, and a chunk that trips it is withheld and counted. On this repository's own `packages/` tree
+the screen withheld **15 of 688 chunks**, all of them test fixtures and documentation with key-shaped
+strings. Those files are now less searchable and no key is in a cache.
+
+**The FTS table is contentless on purpose.** `chunk_fts` stores the tokenized body and no copy of it;
+the excerpt a hit carries comes from `index_chunks.text`, the original bytes. Storing the text twice
+would double the cache to make the same query faster by nothing. `contentless_delete=1` is what lets a
+changed file have its old rows deleted by rowid instead of replaying the old text.
+
+**The query is parsed, not forwarded.** `MATCH` is an expression language and a user's string is not, so
+a query is reduced to tokens and the expression is rebuilt from those tokens alone. A query of
+punctuation returns nothing instead of throwing, and the test asserts *no throw* rather than *no match*.
+
+**Two ranking defects were found by indexing this repository, not by reading the code.** A probe over
+`packages/` asked for `createGitPort` and got `createDurableDelivery` first: the tokenizer splits the
+identifier into three words, and a symbol sharing `create` sorts earlier by path. It asked for
+`packages/index-core/src/store.ts` and got every `index.ts` in the tree, because `index` is one of the
+query's words. Both are now rules with tests — the joined identifier is searched beside its words, and a
+path-shaped query matches a file *name*, not any of its words. A third defect was caught by a unit test
+before it ever ran: the `function` pattern read `functionality()` as `function ality`.
+
+**Symbols are lexical, and the file says so.** No parser: a closed list of declaration shapes at the
+start of a line, comment lines skipped. It will miss a declaration nobody writes that way, and it does
+not understand scope. That is the trade for a cache whose symbol index exists to make "where is
+`createGitPort` defined" cheap — and it now answers that question with `git.ts:59`.
+
+### 6.30 Wave F4 — the hits reach the package, and stay local
+
+Two modules, **14 tests**, and one decision preserved rather than changed.
+
+| File | What it is |
+|---|---|
+| `index-core/src/context.ts` | `localContextHits`: the search, under a byte budget, with what it cut |
+| `context-core/src/context-preview.ts` | `indexHits` in the preview, and exclusion by hit id |
+| `context-core/src/session-start.ts` | `attachLocalContext`: the client's half of the merge |
+
+**The prompt still carries memory only.** A hit lands in `contextManifest` — path, line range, content
+hash, reason — and its excerpt stays out of `renderedInstructions`. That is not an oversight: the prompt
+is the reviewed channel, source text is not reviewed, and an excerpt pasted into the prompt would make
+every retrieval result as authoritative as an approved memory while putting file content into the one
+artifact a client might one day log. The excerpt is shown in the preview, to the person deciding whether
+to offer it. The existing test that pins this was kept, not weakened.
+
+**A merge, not a rebuild.** The backend owns the memory — the projection, the policy, the approved items
+— and has no checkout; the client has a checkout and none of the memory. So the client cannot build the
+package and the backend must not build the index. `attachLocalContext` adds the hits to the manifest,
+returns the server's prompt and hash untouched, and is idempotent: attaching the same hits twice changes
+nothing. The hash is not recomputed because it is the hash of what the agent was *told*, and the agent is
+told the same thing either way.
+
+**The budget is real, not decorative.** `searchIndex` caps the hit count; `localContextHits` caps the
+bytes, because fifty excerpts of 2,000 characters is a hundred kilobytes aimed at a prompt that also has
+memory and a conversation. A hit that does not fit is skipped rather than truncated — half an excerpt is
+a line range that no longer matches its text — and the count of skipped hits is returned, so "your file
+is not in the context" has an answer. On a real prompt against `packages/`, 50 hits were found and 21
+were cut.
+
+### 6.31 Wave F5 — the wire carries no source
+
+One integration test, **2 assertions with three guards**, and the first code in this repository that
+records its own network traffic.
+
+| File | What it is |
+|---|---|
+| `tests/integration/context/no-source-egress.test.ts` | the recorder, the real server, the real index |
+
+**It asserts on bytes, not intentions.** `globalThis.fetch` is replaced for the duration of the client's
+work and every method, URL and body string is recorded. The client is real: it indexes a checkout
+through `index-core`, searches it with the prompt, and posts to the real agent-start route on a real
+server. A privacy test that passes because nothing happened is worse than no test, so there are three
+guards — the local excerpt must contain the marker *before* the request; the agent-start request must be
+among the recorded calls; and the request body's key set must be exactly `freshness`, `laneId`,
+`sessionId`, `userPrompt`. There is no field an excerpt could ride in, and adding one fails the test
+rather than silently widening the surface.
+
+**The distinction the test now states precisely: the prompt travels, the source does not.** Its first
+run failed because the marker appeared in the request — as part of the user's own query. That is correct
+behaviour and the test was wrong to forbid it, so the assertion moved to a value that exists only in the
+file (`"abcd-efgh"`) and to the identifier as the file spells it.
+
+**What it does not prove.** It observes `fetch` only — a client using `node:http` would not be seen,
+which is why the request-shape assertion is paired with it. It does not prove the server never logs what
+it receives, only that the client never sends source, and it does not cover the realtime channel.
+
+**What is left of wave F:** nothing, as library increments. CP4's exit gate is **not closed**: the
+preview has no screen (the extension holds no credential), no production code calls the index, and the
+agent does not receive excerpts by design. `docs/evidence/2026-10-24-wave-f-cp4-index.md` records each
+clause and what it does not prove.
+
+### 6.32 Wave E — the editor holds a credential
+
+Four modules, **46 tests**, and the end of the sentence that has stood in the sign-in command since
+CP1: *"Sign-in is not available in this build yet."*
+
+| File | What it is |
+|---|---|
+| `session/api-client.ts` | sign in, select a workspace, refresh, sign out, authenticated GET |
+| `session/credential.ts` | the device session, and the keychain seam it lives behind |
+| `shell/account.ts` | the flow: prompt, sign in, choose a workspace, refresh once, sign out |
+| `shell/activate.ts` | three painted states, and a sequence number so a slow restore cannot win a race |
+
+**The credential travels in exactly one place.** Not in a query string (proxy logs, browser history,
+`Referer`), not in a path (server logs), not in a failure message (bug reports), not in a thrown
+exception (crash reporters). A failure is a `kind` and a fixed sentence, and the response body is never
+read on an error — a server's error body can echo the request, and the request contains the token. The
+tests assert this on the bytes: a real HTTP server records the method, path, headers and body, and the
+token appears in one header and nowhere else.
+
+**A path cannot leave the origin.** `get` resolves a caller-supplied path against the base URL and
+refuses a different origin — `//evil.example/v1/me` and `https://evil.example/v1/me` both resolve
+elsewhere. The refusal happens *before* the header is attached, so there is no window in which a token
+follows a URL somebody typed. A client that would do otherwise is a token-exfiltration primitive.
+
+**The middle state is the point.** `MissionControlSnapshot` gained `signedIn`, separate from `access`,
+because "we know of no caller" and "the caller may do nothing yet" are different sentences. A person who
+has signed in and whose account is in no workspace is now told to ask for an invite; before, the model
+said "Sign in", which is how a working feature looks broken. The flag is optional and read as *false*
+when absent, so every existing fixture kept its meaning and only the new state is new.
+
+**The keychain, not a settings file.** Settings sync, get committed by accident, and turn up in a
+support bundle. The session lives in the editor's secret storage behind a three-method seam, so no test
+needs an editor. A stored blob this build cannot parse is deleted on read rather than reported: leaving
+it means every activation reads garbage and blames the user.
+
+**A failed refresh is a sign-out, not a retry loop.** One refresh when the access token is within a
+minute of expiry; a failure clears the session and paints signed-out with a notice. A client that
+retried would hammer a server that has already answered, and one that kept the credential would present
+a session that cannot work.
+
+**Activation verifies the stored credential with one request.** It is the only thing the shell does
+without being asked, and it earns its keep: it proves the token the server holds is the one this editor
+has, and it tells the surface whether the control plane is answering at all. Without it the surface
+would report "live" for a token revoked an hour ago.
+
+**What E4 landed: the read.** `session/control-plane.ts` is the seven requests that turn a credential
+into a surface — the session list first, then the session view, and only if that answered the five
+section reads beside it. The session shown is the most recently created **open** one in the selected
+workspace, and the derived surface names it in its subtitle: a picker is CP7, and guessing silently is
+not an option. A 404 on the session read is "no session", a 404 on a section is an empty section, and
+a 401 or 403 anywhere is a dead credential — the shell signs out rather than painting a session that
+cannot work. A participant row with `removedAt` for this editor's own user paints `access: "revoked"`
+and the next action "ask a workspace owner to restore it".
+
+**The open command is the load, and the retry.** Activation still makes exactly one unasked request
+(`me`, in `restore()`); the read happens when a person opens Mission Control, and again every time they
+open it — which is also the retry for a read that did not answer. A read that fails with anything but
+an auth refusal keeps the last state the server confirmed on screen and paints
+`connection: "unavailable"`, with the clock moved so presence expiry is a predicate over now. One
+sequence number guards both the account transitions and the loads, so a load that finishes after a
+sign-out paints nothing.
+
+**The read is proven against the server, not only against a copy of it.** `control-plane.test.ts`
+drives the reader against a real HTTP server serving the routes' shapes (copied from the DTO
+builders), and `identity-editor-read-live.test.ts` drives the whole path — `activateShell`, the real
+`createApiClient`, the real reader, the real credential store behind a fake keychain — against the
+real API over PostgreSQL 16: the session one client created through the public routes is the session
+the other client's surface names, with the next action the plan derives. The plan's gate is met for
+all six criteria; what has not run is the editor's own painting, which needs a display.
+
+**One stale sentence, recorded rather than fixed.** The model's `connection-offline` action points at
+`codehaven.connectBridge`, which is local IPC, not the control plane. E4 made the connection value a
+fact from a real read — a read that did not answer now paints `unavailable`, not `offline` — but the
+command id was left alone rather than repointed at something that does not exist yet: the right
+command is a retry of the read, and the retry is the open command.
+
+### 6.33 Wave P1 — the context preview's model
+
+The CP4 preview increment began, plan first
+(`docs/superpowers/plans/2026-10-25-cp4-context-preview.md`): the screen that shows a person what
+their agent is about to be given. CP4's gate was the last open thing in the ladder, and all three of
+its gaps — no screen, nothing calls the index, and the deliberate paths-not-excerpts rule — needed an
+authenticated client, which E4 delivered the day before.
+
+**P1 is the presentation model, and nothing else.** `session/context-preview.ts` turns a
+`ContextPreview` — memory entries, index hits, the excluded list, two byte totals — into rows and
+sections, following the division `mission-control.ts` established: the model is about meaning, a host
+adapter paints it. Its fixtures are built by the real `buildContextPreview` rather than hand-typed,
+because this repository has already paid for a fixture typed by the same hand that wrote the type.
+
+**Three rules the model exists to hold.** A removed entry stays visible and marked — a removal is a
+decision, not a deletion, and the byte totals drop by exactly what was taken out rather than hiding
+it. The two byte totals are reported apart, because memory and the index are separate budgets and a
+screen that summed them would hide which half is full. And the excerpt is carried as its own row's
+tooltip and never concatenated: a test asserts no string in the presentation carries two excerpts,
+which is the client's structural half of ADR-0006 — the preview carries source text, one inspectable
+row at a time, and no caller can paint or log it as one blob.
+
+**The extension gained `@codehaven/context-core`** for the model's input type — its first dependency
+beyond contracts and the coordination engine. The lockfile was stale in the process: it was missing
+the `apps/api`, `packages/db`, `packages/index-core` and `tests/integration` importers entirely, so
+CI's `pnpm install --frozen-lockfile` would have failed on the committed state. `pnpm install
+--lockfile-only` reconciled it (the pnpm shim on this machine is broken — the store link's layout
+moved — and had to be invoked directly from the store's `pnpm.mjs`; recorded in the environment
+notes).
+
+**What is not built:** the flow that fills it (P3 — the agent-start client call, the index wired into
+the extension, the merge), and the exclusions that persist (P4). The plan's gate for P1 is met by
+`context-preview.test.ts` (7 tests); the remaining gates belong to those slices.
+
+**P2 — the screen.** `codehaven.contextPreview` is a third view in the activity bar, painted through
+`ShellHost.setContextPreview` by the same tree-provider pattern Mission Control uses: a summary row
+carrying the two byte totals, a notice row when the preview is empty (an empty tree reads as "not
+loaded" when the truth is "nothing to load yet"), then sections and rows, with each index row's
+tooltip carrying its own excerpt and nothing else. The manifest contributes the view and a sixth
+command (`codehaven.openContextPreview`), and both pins — the manifest's view list and the shell's
+command count — were updated deliberately rather than left to drift. Painted at activation and
+re-painted on open; the read that fills it is P3, so the honest paint until then is the empty one.
+Extension suite 205 tests (194 pass, 11 known `EACCES`), bundle 878.0 kb, tsc and Biome clean.
+
+**The execution plan for P3–P5** is `docs/superpowers/plans/2026-10-25-cp4-preview-execution.md`:
+five tasks, wave 1 being two disjoint tasks (the client call and the index adapter) dispatched to two
+parallel agents, wave 2 the merge flow, wave 3 the shell wiring and persistent exclusions, wave 4 the
+gate bundle.
+
+**P3a/P3b — wave 1, built in parallel.** `ApiClient.agentStart` posts `{sessionId, laneId, userPrompt,
+sessionGoal?, freshness}` and parses the package with the contracts' own schemas — a `promptVersion`
+this build cannot render is `malformed`, not a package it half-understands. `session/local-index.ts`
+owns only the store's lifetime: open, one awaited `reindex`, then a synchronous `hitsFor(prompt)`; the
+pipeline stays in `index-core`, and the file says why the index may be thrown away. Three tests run it
+against a real checkout-shaped directory and a real SQLite file, including a credential-shaped chunk
+that is withheld rather than redacted.
+
+**Integration found what the agents could not see.** The extension's `tsconfig.json` referenced only
+two packages while it now imports `context-core` and `index-core` at runtime — both references added.
+The two fake API clients in `account.test.ts` and `activate.test.ts` gained the new method (the account
+flow does not build a package; the stub says so). Biome's import ordering in the two agent-authored
+files was fixed mechanically. Extension 210 tests (199 pass, 11 known `EACCES`), unit 1493
+(1392/37/64), integration 60 (46/14), bundle 879.2 kb, tsc and Biome clean.
+
+## 7. Verification
+
+### 7.1 What has been run
+
+| Command | Result |
+|---|---|
+| `tsc --build` | clean |
+| `tsc -p tsconfig.test.json` | clean |
+| `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` — no `DATABASE_URL` | 1486 tests — **1385 pass, 37 fail, 64 skip** |
+| the same command **with** `DATABASE_URL` | 1479 tests — **1437 pass, 41 fail, 1 skip** |
+| `node --test "tests/integration/**/*.test.ts"` | 60 tests — **46 pass, 14 fail** |
+| `node --test "apps/desktop-extension/test/**/*.test.ts"` | 203 tests — **192 pass, 11 fail** (the same Unix-socket limitation) |
+| `DATABASE_URL=… node --test "apps/api/test/adapters/*.test.ts"` | **119 pass, 0 fail** — against PostgreSQL 16.14 as `codehaven` (`nosuperuser nobypassrls`) |
+| `DATABASE_URL=… node --test apps/api/test/cp3-exit-gate-live.test.ts` | **5 pass, 0 fail**, stable across repeated runs |
+| `DATABASE_URL=… node --test apps/api/test/cp3-mission-control-live.test.ts` | **2 pass, 0 fail** — the surface's own adapter and model over the real routes |
+| `DATABASE_URL=… node --test apps/api/test/identity-editor-read-live.test.ts` | **3 pass, 0 fail** — `activateShell` + the real client + the real reader against the real API: the session another client created is the one this editor's surface names; a removed session participant paints `revoked`; a credential the server no longer honours signs the editor out and clears the keychain |
+| `DATABASE_URL=… node --test apps/api/test/adapters/postgres-memory-fabric-live.test.ts` | **5 pass, 0 fail** — the memory log, its materialised projection, and the equality between them |
+| `node --test "packages/index-core/test/*.test.ts"` | **83 pass, 0 fail** — the scan, the boundary, the ignore policy, the SQLite cache, the reconcile diff, the git port against a real repository, and retrieval: the chunker, the symbol scan, the credential screen, FTS5 search, the ranking, and the byte budget |
+| `node --test "packages/context-core/test/*.test.ts"` | **40 pass, 0 fail** — memory selection and rendering, plus the index hits in the manifest, the preview and the local merge |
+| `node --test tests/integration/context/no-source-egress.test.ts` | **2 pass, 0 fail** — a real client, a real server, and every request body recorded and checked |
+| `node --test apps/api/test/memory-routes.test.ts` | **11 pass, 0 fail** — the five memory routes, the role split, the private-scope refusal, and the package's stale and not-approved exclusions |
+| `DATABASE_URL=… node --test apps/api/test/memory-agent-start-live.test.ts` | **1 pass, 0 fail** — two servers over one database: a memory approved on one reaches the other's agent-start package |
+| `biome check --formatter-enabled=false .` | clean, 270 files |
+
+Per adapter file with a database: `postgres-collaboration` 32 · `postgres-ports-live` 34 ·
+`postgres-two-clients-live` 3 · `postgres` 6 · `postgres-ports` 33 · `postgres-workspace-context` 3 ·
+`memory` 3 · `postgres-memory-fabric-live` 5.
+
+The 37 failures in both runs are the bridge suite. The 4 additional failures with a database are
+`packages/db`'s `psql`-driven tests — `spawn psql ENOENT`, no binary on this machine; the 10 un-skipped
+db tests are 4 of those plus 6 that fail at the same setup step. Setting `DATABASE_URL` therefore makes
+the run *worse* here for one reason only, and it is a missing binary rather than a defect.
+
+### 7.2 The 37 failures are one Windows limitation, not regressions
+
+The local bridge binds a Unix domain socket to a filesystem path and asserts POSIX `0600`/`0700` modes.
+Windows rejects the bind with `EACCES`, the bridge exits, and every test needing a live bridge fails.
+CI runs on `ubuntu-latest`, where they are expected to pass. **They must not be weakened to make a
+Windows run green.**
+
+### 7.3 What has never run
+
+- **CI itself.** The Postgres service, the role provisioning and the skip assertions in
+  `.github/workflows/ci.yml` are written and reviewed but have never executed — this machine cannot run
+  a GitHub Actions job. The *suites* they gate have now been proven locally against the same engine and
+  the same role shape (§6.8); what remains unproven is the workflow file.
+- **`packages/db`'s two `DATABASE_URL`-gated tests through `psql`.** No `psql` binary exists here, so
+  they were verified by running the same isolation script through the `pg` client instead (§6.8). CI
+  runs them for real.
+- **The editor-hosted smoke tests.** No display here; CI under xvfb is their first run.
+- **A production entry point.** A *test* now composes `createApiServer` from `createPostgresPorts` and
+  serves real HTTP from the database (§6.20); nothing outside `apps/api/test` does. There is no binary,
+  no `main.ts`, no environment-driven composition — which is fine while the deployment story is unwritten
+  and is the first thing CP8 will need.
+- **An editor painting Mission Control.** The tree view is exercised through the host contract; no test
+  opens VS Code, and the editor-hosted smoke tests remain unrun for want of a display (§6.23).
+- **Two desktop clients converging.** CP3.5's own check — "two desktop clients see shared
+  goal/plan/comment/activity changes" — needs an API credential inside the extension, which the identity
+  wave supplies. The surface ships signed-out and its next action says so (§6.23).
+
+### 7.4 What the first real run changed
+
+Three defects, all found within minutes of the first live connection: the empty-string context setting
+(§6.8), a test reading a policed table without a context, and a test asserting a lookup the design does
+not provide (§6.9). The pattern is worth naming: **review alone had a 100% miss rate on the SQL.** The
+adapter code was read carefully, twice, and the bug was in the interaction between `set_config`'s
+transaction-local semantics and a cast — not in any line a reviewer would have doubted.
+
+D6 repeated the experiment on purpose and the result repeated: the second live run found a fourth
+defect (§6.19) — a `left join memberships` outside the tenant context, which made a removed member's
+access token valid until expiry. It sat in a file that had been reviewed and described as correct, and
+it was invisible for exactly one reason: the file had never been run. **The claim "proven" and the
+claim "reviewed" are not the same claim, and the difference is a `DATABASE_URL`.**
+
+CP3.5 found a fifth, and it is the cheapest example of the pattern so far: the Mission Control adapter
+validated `sessions.state` against the contract's lifecycle vocabulary, while the column stores
+`open | closed`. Four unit tests were green because the fixtures had been typed by the same hand that
+wrote the type. The live test disagreed on its first run (§6.23). No amount of reading would have
+caught it — the type and the fixture were consistent, and both were wrong about the server.
+
+---
+
+## 8. Known gaps, defects and risks
+
+### 8.1 Repository hygiene (uncommitted, and a real hazard)
+
+- `node_modules/` was tracked (2,168 files including committed symlinks and a partial `.pnpm-store`).
+  A fresh clone therefore arrives looking installed while resolving nothing. `git rm -r --cached` plus
+  a `.gitignore` rule is in the working tree but **not committed** — 6,049 deletions are staged.
+- `dist/` is gitignored *and* tracked, so rebuilding dirties the tree.
+- Windows checkouts need `core.symlinks true` plus manually recreated junctions, and `pnpm run <script>`
+  prunes those junctions — invoke `node` directly.
+
+### 8.2 Code defects
+
+| Defect | Impact | Owner |
+|---|---|---|
+| No production entry point composes the server from a database | a test does now (§6.20), so the wiring is proven; nothing outside `apps/api/test` builds `createApiServer` from `createPostgresPorts`. No `main.ts`, no environment-driven composition | CP8 (deployment), or the first increment that needs a running binary |
+| `authenticate` builds the actor from the device row, whose `role` is a snapshot taken when the device was bound | a member demoted by a future role-change route would keep their old permissions on every CP2 route until they signed in again. Latent today only because no route changes a role (`member.role.update` is currently used to ADD a member); the session service already avoids it by reading the live membership (§6.14) | wave D, before a role-change route exists |
+| `outbox_events` has no consumer and no claim protocol | the queue fills and nothing drains it. Deliberate for one process (§6.19, ADR-0005); a second drain needs `for update skip locked` or the same row is delivered twice | CP7, or the first second process |
+| No client asks for the agent-start package | the route is proven (§6.26), but the extension and the bridge do not call it — that needs the identity wave for a credential and CP4 for the local freshness it would send | wave B + CP4 |
+| **No production code calls the local index** | `reindex`, `searchIndex`, `localContextHits` and `attachLocalContext` are proven in tests and called by nothing else — the extension has no credential and no preview screen, so a user cannot see a hit and an agent cannot be given one | wave B (credential) + CP4's preview surface |
+| `POST /v1/auth/fixture-session` still exists (gated) | the last client-supplied-identity path | wave B |
+| **The extension holds a credential but loads nothing** | sign-in, restore, refresh and sign-out work (§6.32), and `codehaven.api.baseUrl` turns the client on — but no read is wired, so Mission Control shows "no session is open" for a signed-in user. The client is proven against a real HTTP server with canned bodies, never against the API | E4 (`session/control-plane.ts`) |
+| `packages/db`'s migration test is not re-runnable | it applies migrations to the database it connects to, so a second run in one job finds them applied and fails. CI runs it once; a persistent local database cannot re-run it | wave A |
+| Bridge is Unix-only by design | 37 tests cannot pass on Windows | accepted |
+
+Fixed this session: the duplicated memory authorization rule (§5.3), the empty-string context setting
+(§6.8), two live-test defects (§6.9), a device adapter whose `removedAt` was always absent, which left a
+removed member's access token valid until it expired (§6.19), the Mission Control session-state
+vocabulary (§6.23), and a private scope the event layer did not treat as private — `portable_user`
+(§6.24). Also removed from this table: "no Postgres adapter for sessions, lanes, plan steps or
+activity", which D6 closed, and "no memory tables", which wave E1–E3 closed.
+
+### 8.3 Structural risks
+
+- **The vacuous-gate failure mode.** `pnpm test:e2e` once exited 0 on an empty glob, and a superuser
+  Postgres role would make every RLS test pass while proving nothing. Any new gate must fail loudly
+  when its subject is absent.
+- **Document rot.** Five status claims were stale in one pass. Status tables need a mechanical check,
+  not good intentions.
+- **The vendored editor.** The blueprint and the roadmap both say "do not vendor all VS Code source";
+  the tree vendors 20,790 files. This is open CP0 decision 1 and it shapes CP1.5 and CI.
+
+---
+
+## 9. Next course of action
+
+Full detail, task sizes and gates:
+`docs/superpowers/plans/2026-10-24-cp2-proof-to-memory-persistence.md`.
+
+| Wave | What | Why now |
+|---|---|---|
+| **A** — prove it in CI | `postgres:16` service, a **non-superuser** role, `DATABASE_URL`, the skip assertions. Written; the suites have been proven locally against the same engine and role shape | Every later gate is an end-to-end assertion; without A none of them can be trusted |
+| **B** — close CP2 | CP2.5 repository identity and the evidence bundle — **done 2026-10-24** (§4.6, §6.12, `docs/evidence/`) | CP2's exit gate is satisfied; what remains is the unrun CI job |
+| ~~**C** — one authorization rule~~ | **done 2026-10-24** (§5.3, §6.10) | it had to land before the bridge exposes approve |
+| **D** — CP3 control plane | session/lane/plan/activity/outbox tables, services, routes, SSE transport, **Postgres adapters**, **exit gate run** — **D1–D6 done 2026-10-24** (§6.13–6.20) | all 6 of CP3's exit criteria are now met, the last two through CP3.4 and CP3.5 |
+| **D′** — CP3.4 and CP3.5 | comments with anchors — **CP3.4a done 2026-10-24** (§6.21); presence as a lease — **CP3.4b done 2026-10-24** (§6.22); Mission Control — **CP3.5 done 2026-10-24** (§6.23) | CP3's exit gate is closed; what remains is CP3.5's own two-client check, which needs wave B's credential |
+| **E** — memory persistence (T7) | three tables, event ingestion, rebuild-equals-live, routes behind `authorize()` + the wave-C policy — **E1–E5 done 2026-10-24** (§6.24–6.26) | turned the fabric from a library into a feature; its gate is recorded in `docs/evidence/` |
+| **F** — CP4 index | scan, FTS5, retrieval, context preview, network instrumentation — **F1–F5 done 2026-10-24** (§6.27–6.31) | Makes context assembly real and provable private; the gate is recorded in `docs/evidence/2026-10-24-wave-f-cp4-index.md` |
+
+Waves A2, B1, B3 and C are done, and **CP2's exit gate is satisfied**. The only thing left in the
+plan's first half is one CI run (A1/A3/A4) — and that is now a reproducibility gap rather than an
+evidence gap.
+
+**Wave D — CP3's durable control plane — is complete.** D1 (schema), D2 (service), D2.5 (HTTP), D3 (plan
+steps), D4 (the durable log), D5 (the SSE transport) and D6 (the Postgres adapters) all landed on
+2026-10-24. Every one of the seven tables is written by an adapter that has run against PostgreSQL 16 as
+a non-superuser, and two servers over one database now serve HTTP and SSE from it: a session created by
+one process is read by the other, a plan conflict carries the winning row, an event appended by one
+process reaches a stream held by the other, and a removed member's socket closes (§6.19–6.20).
+
+**The next task was the last two CP3 exit criteria, and it was construction after all.** D6 was described
+here as making the exit gate "reachable". Running the gate showed that was wrong: the criteria that
+remained were never about the control plane. CP3.4a closed one of them — comments now exist, anchored
+and with a derived state (§6.21) — so **4 of 6 were met and 2 remained**, and both were product surface
+that no adapter work substitutes for. `docs/evidence/2026-10-24-cp3-exit-gate.md` lists each criterion
+and what proved it.
+
+CP3.4a and CP3.4b are both done, and the gate stood at **5 of 6**. CP3.5 closed the sixth on the same
+day (§6.23): a presentation model, a wire adapter that cannot carry a transcript, and a tree view behind
+the host seam. **CP3's exit gate is closed.** The concrete next increment:
+
+1. **Wave F is done, as library increments.** F1–F2 built the scan and the incremental re-index
+   (§6.27–6.28); F3–F5 built retrieval, the context wiring and the egress proof (§6.29–6.31). What the
+   wave did **not** close is CP4's gate, and the reason is not code: the preview has no screen, nothing
+   in production calls the index, and the agent is deliberately given paths rather than excerpts. All
+   three need a client that can authenticate.
+
+**The credential landed on 2026-10-24, and on the same day it learned to read (§6.32).** The editor
+signs in, stores a device session in the OS keychain, refreshes once, signs out, paints three states —
+and, when a person opens Mission Control, reads the session another client created over the real
+routes. E4 (`session/control-plane.ts`) is the last thing that stood between the credential and
+CP3.5's two-client check, and it is done: the check's client half is now reachable from the editor.
+
+**Then CP4's preview — started 2026-10-25 (§6.33).** The index has retrieval, a preview model and a
+merge function with tests, and no screen. That screen is the first thing in this repository that would
+show a person what their agent is about to be given, and it was blocked only on E4. P1 (the
+presentation model) is done; P2 (the screen), P3 (the flow that fills it) and P4 (persistent
+exclusions) are the rest of the increment, planned in
+`docs/superpowers/plans/2026-10-25-cp4-context-preview.md`.
+
+The alternative reading — go straight to CP5, the agent adapters — is worse, and for a specific reason:
+an adapter that delivers context would be the first production caller of a package whose preview no
+human can inspect, which inverts the product's own rule that context is user-inspectable before it is
+used.
+
+The one thing CP3.5 left open is not a gate criterion, and E4 closed it: the extension could not
+authenticate, so Mission Control shipped signed-out and CP3.5's "two desktop clients" check was
+unreachable. The editor now holds a device token and reads a session another client created
+(`identity-editor-read-live.test.ts`); what remains of that check is the second *desktop* client,
+which needs a display, and CI under xvfb is where it runs.
+
+**A note on what this increment cost.** The surface was built, tested and reviewed against a session
+state vocabulary the server does not speak; four unit tests were green and every real session would have
+been refused. The live test found it in seconds (§6.23). The fixtures were typed by the same hand that
+wrote the type, which is exactly why they agreed with it.
+
+**The four debts D6 inherited are closed and recorded** — `ADR-0005` for the decisions and the rejected
+alternatives, §6.19 for what each one now does, and
+`docs/evidence/2026-10-24-cp3-d6-postgres-adapters.md` for the commands that produced the numbers. The
+one debt deliberately left open is the outbox's claim protocol: `for update skip locked` is the shape a
+second process needs, and it is named in `postgres-activity.ts` rather than installed ahead of a
+consumer that does not exist.
+
+---
+
+## 10. Decisions
+
+### Taken
+
+| # | Decision | Record |
+|---|---|---|
+| 1 | Keep the off-roadmap pure-domain slices as unintegrated assets | ADR-0001 |
+| 2 | Pre-membership lookups are narrow policies, not `security definer` functions | ADR-0002 |
+| 3 | CP2's realtime criterion is split; the transport half moves to CP3.4 | ADR-0003 |
+| 4 | Identity is first-party (email + password + OTP), not a cloud IdP | `docs/superpowers/specs/2026-10-24-first-party-auth-and-workspace-join.md` |
+| 5 | Four roles: owner, editor, commenter, viewer | roadmap + contracts |
+| 6 | Atomic acceptance lives in the port, never split across a read and a write | `ports.ts` |
+| 7 | ADR numbers are assigned at acceptance; nothing is pre-assigned | ADR-0003 process note |
+| 8 | A context setting is cast as `nullif(current_setting(name, true), '')::uuid`, never bare — a transaction-local `set_config` leaves the placeholder as `''` | migration 0008 + a mechanical guard in `policies.test.ts` |
+| 9 | Settling a memory is an approval, so it goes through `WORKSPACE_ACTION_MATRIX` (owner-only for shared scopes); proposing goes through the scope rule. Private scopes are decided by ownership alone | §5.3 + `createRoleMemoryPolicy` |
+| 10 | A system actor is denied by `createRoleMemoryPolicy` — it cannot be described by one member's role. System-driven settlement needs its own trusted path | `memory-policy.ts` |
+| 11 | Repository identity is canonicalized in `packages/contracts`, and the canonical form has no place for a credential | `contracts/repository.ts` + the live credential test |
+| 12 | Linking a repository is gated on `workspace.update` (owner-only), not a new matrix action | §4.6 |
+| 13 | A different repository is a `409 conflict` unless the caller sets `replace`; never silently overwritten | §4.6 |
+| 14 | The transaction belongs to the port and the rule to the domain: `append` serializes per workspace on an advisory lock, `createSession` owns the creator row, `addDependency` takes the cycle rule as a predicate | ADR-0005 |
+| 15 | The outbox gets no claim protocol until there is a second process; `for update skip locked` is named as the shape it will take | ADR-0005 + `postgres-activity.ts` |
+| 16 | A retried event's payload is compared with `payload = $n::jsonb`, not `JSON.stringify` — `jsonb` does not preserve key order, so string comparison would call every retry a collision | §6.19 + the live duplicate test |
+| 17 | A device's `removedAt` costs a second read under `codehaven.user_id`; the tenant boundary is not traded for a one-statement lookup | §6.19 + ADR-0005 alternative (f) |
+| 18 | CP3's exit gate is not closed by adapter work. Four of its six criteria are met; the other two are presence (CP3.4b) and Mission Control (CP3.5), which were never started | §6.20 + `docs/evidence/2026-10-24-cp3-exit-gate.md` |
+| 19 | A comment's anchor is a RECORD, not a pointer: it stores the version it was written against, carries no foreign key, and its `anchored`/`outdated`/`orphaned` state is derived on read | §6.21 + migration 0011 + `comments.ts` |
+| 20 | Resolving a comment uses `comment.create`; no new action is added to the closed matrix | §6.21 |
+| 21 | Presence is a LEASE: expiry is a predicate over `expires_at`, a heartbeat upserts one row per (workspace, user, session), and it never reaches the activity log | §6.22 + migration 0012 |
+| 22 | A session presence channel requires live participation, and refuses with `not_a_participant` rather than `forbidden` — the caller is a member and may see the session | §6.22 |
+| 23 | The local index may hold text, but only text the scan already agreed to read, screened for credentials, in line ranges, with non-text refused. A chunk that looks like a credential is withheld, not redacted | ADR-0006 + §6.29 |
+| 24 | Retrieval tells the agent *where*, not *what*: a hit reaches the manifest as a path, a range, a hash and a reason, and its excerpt reaches only the preview. The prompt carries memory only | ADR-0006 + §6.30 |
+| 25 | The client merges its hits into the server's package and returns the server's prompt and hash unchanged — the hash covers what the agent was told, and the agent is told the same thing | §6.30 + `attachLocalContext` |
+| 26 | A query is parsed, not forwarded to FTS5 `MATCH`: it is reduced to tokens and the expression is rebuilt, so punctuation returns nothing rather than throwing | §6.29 + the syntax test |
+| 27 | The API credential travels in the `Authorization` header and nowhere else — not a URL, not a path, not a message, not an exception — and an error body is never read, because it can echo the request | §6.32 + the recording server in `api-client.test.ts` |
+| 28 | A client path is resolved against the configured origin and refused if it escapes, before the token is attached | §6.32 |
+| 29 | The device session lives in the OS keychain, not a settings file, and an unreadable blob is deleted on read rather than reported | §6.32 + `credential.ts` |
+| 30 | "Signed in with no workspace" is its own state: `signedIn` is separate from `access`, and the next action is "ask for an invite", never "sign in" | §6.32 + `mission-control.ts` |
+| 31 | A failed refresh is a sign-out, not a retry: one refresh within a minute of expiry, then the credential goes | §6.32 + `account.ts` |
+| 32 | The context preview is its own view, not rows inside Collaboration or Mission Control — the same argument `host.ts` already makes for Mission Control: a plan must not scroll the shell's state away, and an excerpt is longer than any shell row | §6.33 + the CP4 preview plan |
+| 33 | The index is searched with the **person's prompt**, entered by them — never the session goal, which is a summary. `localContextHits` is documented to search with the prompt, and a screen that searched with a summary would offer context for a question nobody asked | §6.33 + the CP4 preview plan |
+
+### Open — need a human
+
+| # | Decision | Blocks | Default if unanswered |
+|---|---|---|---|
+| 1 | The editor's long-term home: vendored here or a separate fork repository | CP1.5's fork clause, CI shape | vendored, stock-VS-Code smoke tests |
+| 2 | CODEOWNERS org/team slug | repository setup | none — needs a human |
+| 3 | `SECURITY.md` reporting address | repository setup | none — needs a human |
+| 4 | First Git host for CP6 | out of scope for now | none yet |
+| 5 | Realtime provider (managed vs own) | wave D's transport choice | SSE on the existing API |
+
+Decision 1 is the only one that can invalidate work already done.
+
+---
+
+## 11. Standing verification protocol
+
+Run these before claiming anything works. On Windows invoke `node` directly — `pnpm run` re-verifies
+`node_modules` and prunes hand-made links.
+
+```bash
+node node_modules/typescript/bin/tsc --build
+node node_modules/typescript/bin/tsc -p tsconfig.test.json
+node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"
+node --test "tests/integration/**/*.test.ts"
+DATABASE_URL=… node --test "apps/api/test/adapters/*.test.ts"
+node node_modules/@biomejs/biome/bin/biome check --formatter-enabled=false .
+node node_modules/@biomejs/biome/bin/biome format .
+```
+
+Expected on this machine today: everything green except the 37 bridge-dependent tests, the 4
+`packages/db` tests that spawn `psql` (no binary here) when `DATABASE_URL` is set, and `format` (CRLF
+from `core.autocrlf=true` makes pre-existing files "unformatted"; set `core.autocrlf=input` and
+re-checkout to fix locally). On CI (`ubuntu-latest`), all seven stable commands are expected green once
+wave A supplies `DATABASE_URL` — and that run is now the last unproven thing in the ladder.
+
+**Do not report a task complete because a document says so, or because the tests that exist pass.
+Report it complete when a gate says what "done" means and that gate was checked.**

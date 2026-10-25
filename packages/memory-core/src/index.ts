@@ -1,3 +1,13 @@
+// The memory authorization seam is owned by `packages/contracts` so that the
+// projection and the role matrix can share one interface without a package edge
+// between them. Re-exported here because this package was its home until the
+// role-aware implementation arrived.
+//
+// There is deliberately no default implementation in this package. There used
+// to be one — `createDefaultMemoryPolicy` — and it was role-blind, so a viewer
+// could approve workspace memory. The production answer is
+// `createRoleMemoryPolicy` in `@codehaven/collaboration-domain`.
+export type { MemoryPolicy } from "@codehaven/contracts";
 export {
   type CanonicalClaimTuple,
   claimsConflict,
@@ -39,10 +49,7 @@ export {
   type MemPalaceTriple,
 } from "./import-mempalace.ts";
 export {
-  createDefaultMemoryPolicy,
-  type MemoryPolicy,
-} from "./policy.ts";
-export {
+  canonicalEventJson,
   createMemoryProjection,
   type MemoryProjection,
   type MemorySnapshot,

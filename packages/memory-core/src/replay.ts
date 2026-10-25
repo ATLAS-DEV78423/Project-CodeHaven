@@ -81,14 +81,14 @@ type ApplyOutcome =
 
 const compare = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
 
-const canonicalJson = (value: unknown): string => {
+export const canonicalEventJson = (value: unknown): string => {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (Array.isArray(value)) return `[${value.map(canonicalEventJson).join(",")}]`;
   const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
     compare(left, right),
   );
   return `{${entries
-    .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+    .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalEventJson(entry)}`)
     .join(",")}}`;
 };
 
@@ -143,8 +143,18 @@ const commitState = (target: ProjectionState, source: ProjectionState): void => 
 const carriesWorkspace = (scope: MemoryScope): boolean =>
   scope === "workspace_shared" || scope === "session_shared";
 
+/**
+ * The scopes a shared projection refuses.
+ *
+ * Three, not two. `portable_user` names a copy that follows its user between
+ * workspaces; it is owned, not shared, which is why the authorization layer
+ * lists it beside `user_private`. A projection that accepted it would carry a
+ * user's private memory into every member's replay — and `carriesWorkspace`
+ * would leave the item with no workspace id, which is the shape of a record
+ * that does not know where it lives.
+ */
 const isPrivateScope = (scope: MemoryScope): boolean =>
-  scope === "agent_private" || scope === "user_private";
+  scope === "agent_private" || scope === "user_private" || scope === "portable_user";
 
 const claimKey = (input: MemoryClaimInput): string =>
   claimTupleKey({
@@ -379,7 +389,7 @@ const mutate = (state: ProjectionState, event: MemoryEvent): void => {
 };
 
 const applyToState = (state: ProjectionState, event: MemoryEvent): ApplyOutcome => {
-  const canonical = canonicalJson(event);
+  const canonical = canonicalEventJson(event);
   const appliedCanonical = state.eventIds.get(event.eventId);
   if (appliedCanonical !== undefined) {
     if (appliedCanonical === canonical) return { status: "ok", applied: 0 };
@@ -450,7 +460,7 @@ export const createMemoryProjection = (options?: {
     conflicts: new Map(),
     events: [],
     eventIds: new Map(),
-    lastEventSequence: -1,
+    lastEventSequence: 0,
     acknowledgedSequence: 0,
   };
 

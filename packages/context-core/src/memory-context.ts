@@ -6,15 +6,12 @@ import type {
   MemoryItem,
   MemoryKind,
   MemoryManifestEntry,
+  MemoryPolicy,
   MemoryScope,
   SessionId,
   WorkspaceId,
 } from "@codehaven/contracts";
-import {
-  createDefaultMemoryPolicy,
-  type FreshnessResult,
-  type MemoryPolicy,
-} from "@codehaven/memory-core";
+import type { FreshnessResult } from "@codehaven/memory-core";
 import { approxMemoryBytes, manifestAnchors } from "./manifest.ts";
 
 export const MEMORY_PROMPT_VERSION = "memory-operating-v1";
@@ -101,7 +98,19 @@ export type MemoryContextPolicy = {
   includeSessionShared?: boolean;
   maxItems?: number;
   maxBytes?: number;
-  scopePolicy?: MemoryPolicy;
+  /**
+   * Who may read what. REQUIRED.
+   *
+   * It used to be optional, falling back to a role-blind default that approved
+   * anything — so a caller that said nothing got every memory item in the
+   * workspace. The requirement is the fix: there is no longer a way to reach
+   * the selection path without stating the rule, and the runtime fallback
+   * (below) denies rather than permits.
+   *
+   * The production implementation is `createRoleMemoryPolicy` from
+   * `@codehaven/collaboration-domain`.
+   */
+  scopePolicy: MemoryPolicy;
 };
 
 export type RecoveryInstruction = { label: string; instruction: string };
@@ -193,6 +202,12 @@ const sameIdentity = (item: MemoryItem, options: MemoryContextOptions): boolean 
       return item.author.laneId === options.laneId;
     case "user_private":
     case "portable_user":
+      // Deliberately unconditional: a private memory has no workspace, session
+      // or lane to match against, so ADDRESSING cannot exclude it. Whether this
+      // caller owns it is an AUTHORIZATION question, and the scope policy
+      // answers it. Until that policy was required, the permissive default was
+      // the only thing making this case work — which is why the requirement
+      // matters and why this comment exists.
       return true;
   }
 };
@@ -253,10 +268,26 @@ const exclusionFor = (
   return scopeAllowed(item, options, policy) ? undefined : "scope_denied";
 };
 
+/**
+ * What a caller gets when it supplies no policy: nothing.
+ *
+ * The type already requires `scopePolicy`, so this is only reachable from
+ * JavaScript or from a caller that spread an object it did not build. It denies
+ * for the same reason the policies in the database fail closed: the difference
+ * between "no opinion" and "permitted" is the difference between a gate and a
+ * comment.
+ */
+const DENY_ALL: MemoryPolicy = {
+  canRead: () => false,
+  canPropose: () => false,
+  canApprove: () => false,
+  canArchive: () => false,
+};
+
 export const selectMemoryForContext = (
   options: MemoryContextOptions,
 ): { included: readonly RankedMemoryEntry[]; excluded: readonly ExcludedContextEntry[] } => {
-  const policy = options.memoryPolicy.scopePolicy ?? createDefaultMemoryPolicy();
+  const policy = options.memoryPolicy.scopePolicy ?? DENY_ALL;
   const maxItems = options.memoryPolicy.maxItems ?? MEMORY_PROMPT_MAX_ITEMS;
   const maxBytes = options.memoryPolicy.maxBytes ?? MEMORY_PROMPT_MAX_BYTES;
   const freshnessById = new Map(options.freshness.map((result) => [result.memoryId, result]));

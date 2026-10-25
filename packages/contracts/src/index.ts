@@ -5,6 +5,8 @@ export type {
   BridgeResponse,
   BridgeSessionFile,
   BridgeWorkspace,
+  GitIdentityPayload,
+  GitIdentityResult,
   GitStatusPayload,
   GitStatusResult,
   HandshakePayload,
@@ -28,6 +30,8 @@ export {
   bridgeSessionDirectoryName,
   bridgeSessionFileSchema,
   bridgeWorkspaceSchema,
+  gitIdentityPayloadSchema,
+  gitIdentityResultSchema,
   gitStatusPayloadSchema,
   gitStatusResultSchema,
   handshakePayloadSchema,
@@ -52,6 +56,20 @@ export {
   agentStateSchema,
   providerIdSchema,
 } from "./capabilities.ts";
+export type {
+  CommentAnchor,
+  CommentAnchorKind,
+  CommentAnchorState,
+  CommentId,
+} from "./comments.ts";
+export {
+  COMMENT_MAX_BODY,
+  commentAnchorKindSchema,
+  commentAnchorSchema,
+  commentAnchorStateSchema,
+  commentBodySchema,
+  commentIdSchema,
+} from "./comments.ts";
 export type {
   CanonicalResourceKey,
   CheckpointId,
@@ -217,6 +235,37 @@ export {
   memoryEventSchema,
   memoryEventTypeSchema,
 } from "./memory-events.ts";
+// The memory authorization seam. A type, not a schema: it never travels on the
+// wire, it is the interface the projection consults and the role matrix
+// implements. It lives in this package because both sides already depend on it.
+export type { MemoryPolicy } from "./memory-policy.ts";
+export type { PresenceLease, PresencePublish } from "./presence.ts";
+export {
+  PRESENCE_MAX_LEASES,
+  PRESENCE_MAX_TTL_MS,
+  PRESENCE_MIN_TTL_MS,
+  PRESENCE_TTL_MS,
+  presenceLeaseSchema,
+  presencePublishSchema,
+} from "./presence.ts";
+export type {
+  RawRepositoryRemote,
+  RepositoryIdentity,
+  RepositoryIdentityState,
+  RepositoryRemote,
+} from "./repository.ts";
+export {
+  canonicalizeRemoteUrl,
+  canonicalRemoteUrlSchema,
+  proposeRepositoryIdentity,
+  REPOSITORY_MAX_BRANCH_LENGTH,
+  REPOSITORY_MAX_REMOTES,
+  REPOSITORY_MAX_URL_LENGTH,
+  repositoryBranchSchema,
+  repositoryCommitSchema,
+  repositoryIdentitySchema,
+  repositoryRemoteSchema,
+} from "./repository.ts";
 export type {
   ContextManifest,
   IndexHit,

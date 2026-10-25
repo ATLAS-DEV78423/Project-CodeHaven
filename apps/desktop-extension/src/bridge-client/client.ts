@@ -12,7 +12,9 @@ import {
   bridgeResponseSchema,
   bridgeSessionFileSchema,
   ContractValidationError,
+  type GitIdentityResult,
   type GitStatusResult,
+  gitIdentityResultSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
   type ProcessLaunchResult,
@@ -45,6 +47,7 @@ export interface BridgeClient {
   launchProcess(input: LaunchProcessInput): Promise<ProcessLaunchResult>;
   stopProcess(processId: string): Promise<ProcessStopResult>;
   gitStatus(workspaceId: string): Promise<GitStatusResult>;
+  gitIdentity(workspaceId: string): Promise<GitIdentityResult>;
   close(): Promise<void>;
 }
 
@@ -327,6 +330,11 @@ export const connectBridge = async (options: {
     return parseResult(() => parseContract(gitStatusResultSchema, payload));
   };
 
+  const gitIdentity = async (workspaceId: string): Promise<GitIdentityResult> => {
+    const payload = await request("git.identity", { workspaceId });
+    return parseResult(() => parseContract(gitIdentityResultSchema, payload));
+  };
+
   const close = async (): Promise<void> => {
     closed = true;
     failPending(new BridgeError("internal", "the bridge client was closed"));
@@ -339,5 +347,5 @@ export const connectBridge = async (options: {
     });
   };
 
-  return { listWorkspaces, launchProcess, stopProcess, gitStatus, close };
+  return { listWorkspaces, launchProcess, stopProcess, gitStatus, gitIdentity, close };
 };
