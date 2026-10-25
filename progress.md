@@ -39,7 +39,7 @@ never run. Everything below distinguishes **proven** (a command ran) from **writ
 | **CP2** — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command (`docs/evidence/2026-10-24-cp2-exit-gate.md`). **The port surface runs against a real PostgreSQL 16** (13 live tests) as a non-superuser role. Realtime clause split by ADR-0003. Carried forward: the CI job has never executed, and the direct RLS script needs `psql`, which this machine lacks. |
 | **CP3** — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 criteria met 2026-10-24** | Nine tables with policies (0010–0012); session/lane, plan, activity, comment and presence services authorizing every operation against the caller's live membership; twenty-two routes; **D1–D6 done 2026-10-24** — Postgres adapters write every table, and two servers over one database serve HTTP and SSE from it. **CP3.4a** (comments, anchored with a derived state), **CP3.4b** (presence as an expiring lease, never in the durable log) and **CP3.5** (Mission Control: a presentation model with one next action, a wire adapter that cannot carry a transcript, and a tree view behind the host seam) landed the same day. Met: create/join/participants/lanes/comments, plan conflict detection, replay after a disconnect, role enforcement, revocation closing a live socket, presence ephemeral and distinct from durable activity, and a Mission Control surface that explains the next action without exposing private content (`docs/evidence/2026-10-24-cp3-exit-gate.md`). **Caveat, not a gate item: CP3.5's own check — two desktop clients seeing shared state — is reachable from the editor since E4 (§6.32) and runs live against the API (`identity-editor-read-live.test.ts`, 3 pass); what remains of it is the second *desktop* client, which needs a display.** The outbox still has no consumer, by decision. |
 | **CP4** — local index, context assembly | **in progress — F1–F5 done 2026-10-24, P1–P4 done 2026-10-25** | `packages/index-core` scans a checkout safely (bounded walk, closed ignore list, path boundary, sha256) into a disposable SQLite cache, re-indexes incrementally against Git HEAD (§6.27–6.28), and now **retrieves**: FTS5 lexical and symbol search with four explainable reasons, bounded excerpts, and a deliberate decision about what text may be stored (§6.29). Real hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire (§6.30–6.31, `docs/evidence/2026-10-24-wave-f-cp4-index.md`). **The preview increment is code-complete and its gate is closed by `docs/evidence/2026-10-25-cp4-preview.md`**: the editor prompts, observes the checkout, searches the index with the person's prompt, merges the server's package with the local hits, paints the preview, and lets a person take a row out — the excerpt shown on that surface and nowhere else. What remains is not code: the painting needs a display, the live two-client proof needs `DATABASE_URL` in CI, and CP5 is what would actually tell an agent anything. |
-| **CP5** — agent adapters | **not started** | — |
+| **CP5** — agent adapters | **in progress — CP5.1–CP5.3 done 2026-10-25** | `packages/agent-core` freezes the six-method adapter and the capability manifest, and the deterministic fake provider covers the roadmap's ten scenarios (progress, approval, file changes, completion, failure, hang, duplicates, crash, cancel, resume) — every denied capability is refused, never simulated (§6.34). Still to come: CP5.4 secure launch through the bridge, CP5.5 OpenCode, CP5.6 Codex/Claude with disclosed matrices, CP5.7 the lane surface, CP5.8 local-only transcripts. |
 | **CP6** — worktrees, snapshots, apply, conflicts | **not started** | — |
 | **CP7** — shared memory, overlap, notifications | **fabric complete (T7), CP7 surface not started** | **Wave E is complete (§6.24–6.26, `docs/evidence/2026-10-24-wave-e-memory-persistence.md`)**: three tables, a log-first store whose cache is a proven replay, five routes behind `createRoleMemoryPolicy`, and a two-server test showing an approved memory reaching another client's agent-start package. Drift (freshness from a real checkout) still waits on CP4's index. |
 | **CP8** — hardening, beta | **not started** | — |
@@ -246,6 +246,24 @@ reason code (`not_approved`, `stale`, `rejected`, `archived`, `superseded`, `sco
 `scopePolicy` on `MemoryContextPolicy` is **required**, and the runtime fallback denies everything.
 Selection applies two gates: `sameIdentity` (addressing — workspace, session, lane) and the policy
 (authorization). Only the second is the caller's to supply.
+
+### `packages/agent-core` — the agent-adapter contract and its fake
+
+23 tests. The frozen `AgentAdapter` (CP5.1): `detect`, `capabilities`, `start`, `send`, `stop`,
+`events` — six methods, and the capability manifest beside them. `start` takes rendered
+**instructions**, never the agent-start package: the package carries the manifest, ADR-0006 says the
+agent is told memory only, and an interface that took the package would permit an adapter to put the
+manifest into the prompt. Every optional input a manifest can gate (`model` → `modelSelection`,
+`resume` → `resume`, an approval message → `approvals`, an event richer than coarse status →
+`structuredEvents`) is **refused** with `unsupported_capability` when the manifest denies it — the
+roadmap's "approval/resume is simulated" stop condition, made testable.
+
+The fake provider (CP5.3) is a scripted, clock-injected, timer-free implementation with the ten
+roadmap fixtures: progress, approval, file changes, completion, failure, hang, duplicates, crash,
+cancel, resume. It drives its script ahead of the consumer into a buffer and parks at a pause —
+because a provider waits for an approval whether or not anyone is reading. The endings are four
+different facts: finished, failed (`session_error` + finish), crashed (`session_error`, no finish),
+cancelled (`session_finished(cancelled)`).
 
 ### `apps/api` — the API
 
@@ -1941,6 +1959,52 @@ are unchanged. Six consecutive runs after the fix: 3 pass / 0 fail each.
 **What is still not proven:** the painting needs a display; the live two-client path needs
 `DATABASE_URL` in CI; and CP5's adapter is what would actually tell an agent anything.
 
+### 6.34 CP5.1–CP5.3 — the adapter contract and the fake provider
+
+With CP4 closed, the ladder's next rung is CP5, and its first three segments are the ones everything
+else stands on. The plan is `docs/superpowers/plans/2026-10-25-cp5-agent-adapter-contract.md`; the
+package is `packages/agent-core` (23 tests).
+
+**The vocabulary existed with no consumer.** `packages/contracts` already carried
+`agentCapabilityManifestSchema`, `agentCapabilitiesSchema`, `agentStateSchema` and `agentEventSchema`
+from CP1.2 — a manifest shape, eight capability booleans, six states and seven normalized event types
+with a strict "no transcript text" field. Nothing consumed any of it. The adapter is that consumer,
+and the fake provider is its first implementation.
+
+**The frozen interface is six methods**, and the honesty lives in the manifest beside them:
+`detect`, `capabilities`, `start`, `send`, `stop`, `events`. Two seams carry the product's rules:
+
+- **`start` takes rendered instructions, never a package.** The agent-start package carries the
+  manifest — paths, ranges, hashes — and ADR-0006 says the agent is told memory only. An interface
+  that took the package would let an adapter put the manifest into the prompt and still be
+  conforming; taking the instructions forces the caller to have chosen the reviewed channel.
+- **A denied capability is refused, never simulated.** `model` needs `modelSelection`, `resume` needs
+  `resume`, an approval message needs `approvals`, and an event richer than coarse status needs
+  `structuredEvents`. The fake refuses each one with `unsupported_capability`, and a fixture that
+  asks for what its own manifest denies refuses to start at all (`invalid_input`) — the roadmap's
+  stop condition ("approval/resume is simulated") is now a test, not a promise.
+
+**The endings are four different facts**, and the fake proves them: finished, failed
+(`session_error` then `session_finished(failed)`), crashed (`session_error`, no finish — the run did
+not end, it stopped existing) and cancelled. `cancelled` joined `agentStateSchema` for that last one:
+a run a person stopped is not a run that failed, and the additive enum value is the honest
+representation. `stop` reports `graceful: false` when the provider had no cancellation capability and
+the adapter killed it — cancelled either way, but the surface can tell "it agreed" from "it was
+killed".
+
+**The fake is deterministic by construction** — no timers, no randomness, a clock that advances one
+second per reading. It drives its script ahead of the consumer into a buffer and parks at a pause,
+because a provider waits for an approval whether or not anyone is reading: a pull-only stream would
+have made "the provider is waiting" expressible only while someone asked for the next event. The ten
+fixtures are the roadmap's scenarios (progress, approval, file changes, completion, failure, hang,
+duplicates, crash, cancel, resume), and `duplicates` deliberately delivers the same event twice —
+deduplication is the consumer's business, not the adapter's.
+
+**Verified:** tsc both clean · Biome clean · agent-core 23/23 · the full unit suite at its documented
+Windows baseline. **What it does not prove:** nothing has run — no provider is detected, no process
+launched, no worktree exists (CP5.4–5.5 own that); the fake proves the contract, not any provider's
+conformance; and `transcriptExport` is a manifest field with nothing behind it until CP5.8.
+
 ## 7. Verification
 
 ### 7.1 What has been run
@@ -1949,8 +2013,8 @@ are unchanged. Six consecutive runs after the fix: 3 pass / 0 fail each.
 |---|---|
 | `tsc --build` | clean |
 | `tsc -p tsconfig.test.json` | clean |
-| `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` — no `DATABASE_URL` | 1525 tests — **1424 pass, 37 fail, 64 skip** |
-| the same command **with** `DATABASE_URL` | 1525 tests — **1483 pass, 41 fail, 1 skip** |
+| `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` — no `DATABASE_URL` | 1548 tests — **1447 pass, 37 fail, 64 skip** |
+| the same command **with** `DATABASE_URL` | 1548 tests — **1506 pass, 41 fail, 1 skip** |
 | `node --test "tests/integration/**/*.test.ts"` | 60 tests — **46 pass, 14 fail** |
 | `node --test "apps/desktop-extension/test/**/*.test.ts"` | 238 tests — **227 pass, 11 fail** (the same Unix-socket limitation) |
 | `DATABASE_URL=… node --test "apps/api/test/adapters/*.test.ts"` | **119 pass, 0 fail** — against PostgreSQL 16.14 as `codehaven` (`nosuperuser nobypassrls`) |
@@ -2131,6 +2195,16 @@ closed by `docs/evidence/2026-10-25-cp4-preview.md`. The command prompts, reads,
 merges and paints, and a person can take a row out before it is offered. What remains of CP4 is not
 code: the painting needs a display, and the live two-client proof needs `DATABASE_URL` in CI.
 
+**CP5 has started — the adapter contract and the fake provider (§6.34).** With the preview built, the
+first production caller of the context package is the adapter that delivers it to a lane (E8.2), and
+it needed an interface to deliver it through. `packages/agent-core` now freezes that interface and
+ships the ten-scenario fake. The next two slices are **CP5.4** (secure local discovery, launch and
+termination: executable, argv, env allowlist, worktree, approval display — the bridge's
+`process.launch` is the base, and it has an approval field and cwd containment already) and **CP5.5**
+(OpenCode through its documented server/ACP interface, with approval, status, file changes,
+cancellation and disconnect recovery tested against the fake's vocabulary). CP5.7's lane surface then
+has both the data (lanes, capabilities) and the events to paint.
+
 The alternative reading — go straight to CP5, the agent adapters — is worse, and for a specific reason:
 an adapter that delivers context would be the first production caller of a package whose preview no
 human can inspect, which inverts the product's own rule that context is user-inspectable before it is
@@ -2197,6 +2271,9 @@ consumer that does not exist.
 | 33 | The index is searched with the **person's prompt**, entered by them — never the session goal, which is a summary. `localContextHits` is documented to search with the prompt, and a screen that searched with a summary would offer context for a question nobody asked | §6.33 + the CP4 preview plan |
 | 34 | The checkout observer is a **package**, not an app: `collectLocalWorkspaceState` lives in `packages/memory-core` beside `LocalWorkspaceState` and `createAnchorResolver`, and a second producer is a defect rather than a variant. An app-to-app import (no precedent) and a bridge RPC (64 KiB frame, one sha256 per tracked file) were both rejected | ADR-0007 |
 | 35 | The exclusions belong to the checkout: the store is the editor's per-workspace state, serialized so two rapid toggles cannot compute from the same list, and an unreadable blob reads as no exclusions rather than as a key nobody chose | §6.33 + `shell/exclusions.ts` |
+| 36 | An adapter is told rendered **instructions**, never the agent-start package — the manifest never travels to a provider. `start` taking the package would let an adapter put paths and hashes into the prompt and still conform | §6.34 + `packages/agent-core/src/adapter.ts` |
+| 37 | A capability the manifest denies is **refused** (`unsupported_capability`), never simulated, and a fixture that asks for what its own manifest denies refuses to start (`invalid_input`) — the roadmap's "approval/resume is simulated" stop condition as a test | §6.34 + the fake provider's tests |
+| 38 | `cancelled` is a terminal agent state of its own, and `stop` reports `graceful` separately: a stopped run is not a failed one, and "the provider cancelled" is not "the adapter killed it" | §6.34 + `agentStateSchema` |
 
 ### Open — need a human
 

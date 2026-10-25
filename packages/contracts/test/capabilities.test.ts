@@ -79,7 +79,16 @@ test("agentCapabilityManifestSchema rejects an empty provider version", () => {
 });
 
 test("agentStateSchema accepts the normalized agent states", () => {
-  for (const state of ["queued", "running", "waiting-approval", "blocked", "completed", "failed"]) {
+  for (const state of [
+    "queued",
+    "running",
+    "waiting-approval",
+    "blocked",
+    "completed",
+    "failed",
+    // A cancelled run is its own terminal state, not a failed one (CP5.1).
+    "cancelled",
+  ]) {
     assert.equal(agentStateSchema.parse(state), state);
   }
 });

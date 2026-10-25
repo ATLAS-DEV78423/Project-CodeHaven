@@ -25,6 +25,16 @@ export const agentCapabilityManifestSchema = z.strictObject({
   detectedAt: isoTimestampSchema,
 });
 
+/**
+ * The normalized agent states.
+ *
+ * `cancelled` is a terminal state of its own, added with the adapter contract
+ * (CP5.1): a run a person stopped is not a run that failed, and mapping one to
+ * the other would make the lane surface report a failure that never happened.
+ * The value is additive — no database column holds it, and nothing switches
+ * exhaustively on this enum — so a consumer that does not know it treats it as
+ * "not running", which is what it is.
+ */
 export const agentStateSchema = z.enum([
   "queued",
   "running",
@@ -32,6 +42,7 @@ export const agentStateSchema = z.enum([
   "blocked",
   "completed",
   "failed",
+  "cancelled",
 ]);
 
 export const agentEventSchema = z.strictObject({
