@@ -4,7 +4,10 @@ import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import test, { type TestContext } from "node:test";
 import { type ApiResult, createApiClient } from "../src/session/api-client.ts";
 import { createControlPlaneReader } from "../src/session/control-plane.ts";
-import { deriveMissionControl, type MissionControlSnapshot } from "../src/session/mission-control.ts";
+import {
+  deriveMissionControl,
+  type MissionControlSnapshot,
+} from "../src/session/mission-control.ts";
 
 /**
  * The control-plane reader, against a real HTTP server.
@@ -93,7 +96,14 @@ const sessionViewBody = (removedUser?: string): unknown => ({
       ...(removedUser === USER ? { removedAt: "2026-10-24T13:00:00.000Z" } : {}),
     },
     ...(removedUser === OTHER_USER
-      ? [{ userId: OTHER_USER, role: "viewer", joinedAt: "2026-10-24T12:00:03.000Z", removedAt: "2026-10-24T13:00:00.000Z" }]
+      ? [
+          {
+            userId: OTHER_USER,
+            role: "viewer",
+            joinedAt: "2026-10-24T12:00:03.000Z",
+            removedAt: "2026-10-24T13:00:00.000Z",
+          },
+        ]
       : []),
   ],
 });
@@ -115,10 +125,30 @@ const lanesBody = (): unknown => ({
 
 const planBody = (): unknown => ({
   steps: [
-    { stepId: "55555555-5555-4555-8555-555555555555", sessionId: SESSION_NEW, ordinal: 1, title: "Write the surface", state: "pending", version: 1 },
-    { stepId: "66666666-6666-4666-8666-666666666666", sessionId: SESSION_NEW, ordinal: 2, title: "Prove it", state: "pending", version: 1, laneId: "dddddddd-dddd-4ddd-8ddd-ddddddddddd4" },
+    {
+      stepId: "55555555-5555-4555-8555-555555555555",
+      sessionId: SESSION_NEW,
+      ordinal: 1,
+      title: "Write the surface",
+      state: "pending",
+      version: 1,
+    },
+    {
+      stepId: "66666666-6666-4666-8666-666666666666",
+      sessionId: SESSION_NEW,
+      ordinal: 2,
+      title: "Prove it",
+      state: "pending",
+      version: 1,
+      laneId: "dddddddd-dddd-4ddd-8ddd-ddddddddddd4",
+    },
   ],
-  dependencies: [{ stepId: "66666666-6666-4666-8666-666666666666", dependsOnStepId: "55555555-5555-4555-8555-555555555555" }],
+  dependencies: [
+    {
+      stepId: "66666666-6666-4666-8666-666666666666",
+      dependsOnStepId: "55555555-5555-4555-8555-555555555555",
+    },
+  ],
 });
 
 const activityBody = (): unknown => ({
@@ -316,7 +346,12 @@ test("a private activity payload never reaches the snapshot, let alone the surfa
   ].join("\n");
   const painted = deriveMissionControl(snapshot.value);
   const rendered = [painted.title, painted.subtitle, painted.nextAction.text]
-    .concat(painted.sections.flatMap((section) => [section.title, ...section.rows.flatMap((row) => [row.label, row.description, row.tooltip])]))
+    .concat(
+      painted.sections.flatMap((section) => [
+        section.title,
+        ...section.rows.flatMap((row) => [row.label, row.description, row.tooltip]),
+      ]),
+    )
     .join("\n");
   assert.equal(texts.includes(PAYLOAD_SENTINEL), false);
   assert.equal(rendered.includes(PAYLOAD_SENTINEL), false);
@@ -411,7 +446,15 @@ test("a membership the server no longer honours is a failure, not a surface", as
 test("a body this build cannot read is malformed, not a half-filled surface", async (t) => {
   const routes = defaultRoutes();
   routes[`/v1/workspaces/${WORKSPACE}/sessions/${SESSION_NEW}/lanes`] = {
-    lanes: [{ laneId: "dddddddd-dddd-4ddd-8ddd-ddddddddddd4", actorId: USER, providerId: "x", agentStatus: "daydreaming", coordinationState: "active" }],
+    lanes: [
+      {
+        laneId: "dddddddd-dddd-4ddd-8ddd-ddddddddddd4",
+        actorId: USER,
+        providerId: "x",
+        agentStatus: "daydreaming",
+        coordinationState: "active",
+      },
+    ],
   };
   const { snapshot } = await read(t, routes);
 

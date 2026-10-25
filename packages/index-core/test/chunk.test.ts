@@ -111,10 +111,7 @@ test("a CRLF file chunks by line, not by carriage return", () => {
 
   assert.equal(result.chunks.length, 1);
   assert.equal(result.chunks[0]?.text.includes("\r"), false);
-  assert.deepEqual(
-    result.chunks[0]?.text.split("\n"),
-    ["const a = 1;", "const b = 2;"],
-  );
+  assert.deepEqual(result.chunks[0]?.text.split("\n"), ["const a = 1;", "const b = 2;"]);
 });
 
 test("declarations are found on the line they start on", () => {

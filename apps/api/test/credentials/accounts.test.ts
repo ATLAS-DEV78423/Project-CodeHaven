@@ -276,10 +276,13 @@ test("a correct sign-in after the lock expires clears the counter and the lock",
   assert.equal(cleared.failedAttempts, 0);
   assert.equal(cleared.lockedUntil, undefined);
 
-  assert.deepEqual(await fx.service.signIn({ email: "ivan@example.com", password: WRONG_PASSWORD }), {
-    status: "rejected",
-    code: "invalid-credentials",
-  });
+  assert.deepEqual(
+    await fx.service.signIn({ email: "ivan@example.com", password: WRONG_PASSWORD }),
+    {
+      status: "rejected",
+      code: "invalid-credentials",
+    },
+  );
   const afterOneFailure = await fx.credentials.findCredential(userId);
   assert.equal(afterOneFailure?.failedAttempts, 1);
   assert.equal(afterOneFailure?.lockedUntil, undefined);
@@ -312,7 +315,11 @@ test("password reset consumes the challenge and changes the hash", async () => {
   // A wrong code is rejected; the hash is untouched.
   const wrong = code === "000000" ? "000001" : "000000";
   assert.deepEqual(
-    await fx.service.resetPassword({ email: "ivan@example.com", code: wrong, newPassword: NEW_PASSWORD }),
+    await fx.service.resetPassword({
+      email: "ivan@example.com",
+      code: wrong,
+      newPassword: NEW_PASSWORD,
+    }),
     { status: "rejected", code: "invalid-credentials" },
   );
   assert.equal((await fx.credentials.findCredential(userId))?.passwordHash, oldHash);
@@ -336,7 +343,10 @@ test("password reset consumes the challenge and changes the hash", async () => {
     status: "rejected",
     code: "invalid-credentials",
   });
-  assert.ok((await fx.service.signIn({ email: "ivan@example.com", password: NEW_PASSWORD })).status === "ok");
+  assert.ok(
+    (await fx.service.signIn({ email: "ivan@example.com", password: NEW_PASSWORD })).status ===
+      "ok",
+  );
 });
 
 test("password reset for an unknown email is ok, and the route must collapse it", async () => {

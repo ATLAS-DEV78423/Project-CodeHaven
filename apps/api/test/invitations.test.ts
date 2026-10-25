@@ -175,7 +175,10 @@ test("maxUses 3 allows three accepts and refuses the fourth", async () => {
   const created = await mint(fixture, { maxUses: 3 });
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const accepted = await fixture.service.accept(created.token, `99999999-9999-4999-8999-99999999999${attempt}` as UserId);
+    const accepted = await fixture.service.accept(
+      created.token,
+      `99999999-9999-4999-8999-99999999999${attempt}` as UserId,
+    );
     assert.ok(accepted.ok);
   }
   assert.deepEqual(await fixture.service.accept(created.token, USER_B), { ok: false });
@@ -293,10 +296,18 @@ test("regenerate mints a new token and the old one stops working", async () => {
 test("authorize denies a non-owner and a removed member on invite actions", () => {
   const resource = { kind: "invite", workspaceId: WORKSPACE } as const;
 
-  const owner = authorize({ userId: OWNER, workspaceId: WORKSPACE, role: "owner" }, "invite.create", resource);
+  const owner = authorize(
+    { userId: OWNER, workspaceId: WORKSPACE, role: "owner" },
+    "invite.create",
+    resource,
+  );
   assert.deepEqual(owner, { allowed: true });
 
-  const editor = authorize({ userId: USER_B, workspaceId: WORKSPACE, role: "editor" }, "invite.create", resource);
+  const editor = authorize(
+    { userId: USER_B, workspaceId: WORKSPACE, role: "editor" },
+    "invite.create",
+    resource,
+  );
   assert.deepEqual(editor, { allowed: false, code: "insufficient_role" });
 
   const viewerRevoke = authorize(

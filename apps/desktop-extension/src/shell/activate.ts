@@ -298,7 +298,8 @@ export const activateShell = (
     }
     // The access an empty snapshot would carry, taken before the await so a
     // sign-out that overtakes the read cannot change what it paints.
-    const access = accountState?.status === "signed-in" ? accountState.role ?? "unknown" : "unknown";
+    const access =
+      accountState?.status === "signed-in" ? (accountState.role ?? "unknown") : "unknown";
     const seq = ++accountSeq;
     const result = await account.load();
     if (disposed || seq !== accountSeq) {

@@ -441,7 +441,12 @@ test("the editor reads the session another client created, over the real routes"
   }
   const process = await startProcess(t);
   const workspace = await seedWorkspace();
-  const ownerSession = await deviceSession(process, workspace.workspaceId, workspace.owner, "owner");
+  const ownerSession = await deviceSession(
+    process,
+    workspace.workspaceId,
+    workspace.owner,
+    "owner",
+  );
   const ownerToken = ownerSession.accessToken;
   assert.ok(typeof ownerToken === "string");
   const editorSession = await deviceSession(
@@ -504,7 +509,13 @@ test("the editor reads the session another client created, over the real routes"
   for (const message of [...fake.information, ...fake.warnings]) {
     assert.equal(message.includes(editorToken as string), false, "a message carried the token");
   }
-  assert.equal(fake.rendered().join("\n").includes(editorToken as string), false);
+  assert.equal(
+    fake
+      .rendered()
+      .join("\n")
+      .includes(editorToken as string),
+    false,
+  );
 
   controller.dispose();
 });
@@ -516,7 +527,12 @@ test("a session that removed this editor paints revoked, over the real routes", 
   }
   const process = await startProcess(t);
   const workspace = await seedWorkspace();
-  const ownerSession = await deviceSession(process, workspace.workspaceId, workspace.owner, "owner");
+  const ownerSession = await deviceSession(
+    process,
+    workspace.workspaceId,
+    workspace.owner,
+    "owner",
+  );
   const ownerToken = ownerSession.accessToken;
   assert.ok(typeof ownerToken === "string");
   const editorSession = await deviceSession(
@@ -573,7 +589,12 @@ test("a credential the server no longer honours signs the editor out", async (t)
   }
   const process = await startProcess(t);
   const workspace = await seedWorkspace();
-  const ownerSession = await deviceSession(process, workspace.workspaceId, workspace.owner, "owner");
+  const ownerSession = await deviceSession(
+    process,
+    workspace.workspaceId,
+    workspace.owner,
+    "owner",
+  );
   const ownerToken = ownerSession.accessToken;
   assert.ok(typeof ownerToken === "string");
   const editorSession = await deviceSession(

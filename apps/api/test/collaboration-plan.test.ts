@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { PlanStepId, SessionId, UserId, WorkspaceId, WorkspaceRole } from "@codehaven/contracts";
+import type {
+  PlanStepId,
+  SessionId,
+  UserId,
+  WorkspaceId,
+  WorkspaceRole,
+} from "@codehaven/contracts";
 import { createMemoryMembershipPort, membershipKey } from "../src/adapters/memory.ts";
 import { createMemoryAuditPort } from "../src/adapters/memory-invitations.ts";
 import { createMemoryPlanPort } from "../src/adapters/memory-plan.ts";
 import { createMemoryLanePort, createMemorySessionPort } from "../src/adapters/memory-sessions.ts";
 import { createAuditRecorder } from "../src/audit.ts";
-import {
-  createCollaborationPlanService,
-  type PlanRef,
-} from "../src/collaboration-plan.ts";
+import { createCollaborationPlanService, type PlanRef } from "../src/collaboration-plan.ts";
 import { createCollaborationSessionService } from "../src/collaboration-sessions.ts";
 
 const OWNER = "11111111-1111-4111-8111-111111111111" as UserId;
@@ -389,7 +392,9 @@ test("a transitive cycle is refused", async () => {
     [STEP_A, STEP_B],
     [STEP_B, STEP_C],
   ] as const) {
-    assert.ok((await fixture.planService.addDependency({ ...ref(OWNER), stepId, dependsOnStepId })).ok);
+    assert.ok(
+      (await fixture.planService.addDependency({ ...ref(OWNER), stepId, dependsOnStepId })).ok,
+    );
   }
 
   const cycle = await fixture.planService.addDependency({

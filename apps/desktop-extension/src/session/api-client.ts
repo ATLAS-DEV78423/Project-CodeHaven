@@ -190,9 +190,11 @@ const parseSession = (value: unknown): ApiSession | undefined => {
 
   const workspaceId = value.workspaceId === null ? null : asString(value.workspaceId);
   const role =
-    value.role === null ? null : ROLES.includes(value.role as WorkspaceRole)
-      ? (value.role as WorkspaceRole)
-      : undefined;
+    value.role === null
+      ? null
+      : ROLES.includes(value.role as WorkspaceRole)
+        ? (value.role as WorkspaceRole)
+        : undefined;
 
   if (workspaceId === undefined || role === undefined) {
     return undefined;
@@ -336,7 +338,9 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
     readonly path: string;
     readonly accessToken?: string;
     readonly body?: unknown;
-  }): Promise<{ readonly status: number; readonly body: unknown } | { readonly failure: ApiFailure }> => {
+  }): Promise<
+    { readonly status: number; readonly body: unknown } | { readonly failure: ApiFailure }
+  > => {
     let url: URL;
     try {
       url = new URL(input.path, base);
@@ -400,20 +404,14 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
       return { ok: false, failure: answer.failure };
     }
     const parsed = parse(answer.body);
-    return parsed === undefined
-      ? failure("malformed")
-      : { ok: true, value: parsed };
+    return parsed === undefined ? failure("malformed") : { ok: true, value: parsed };
   };
 
   return {
     signIn: (credentials) =>
-      requestParsed(
-        { method: "POST", path: "/v1/auth/sign-in", body: credentials },
-        parseSession,
-      ),
+      requestParsed({ method: "POST", path: "/v1/auth/sign-in", body: credentials }, parseSession),
 
-    me: (accessToken) =>
-      requestParsed({ method: "GET", path: "/v1/me", accessToken }, parseMe),
+    me: (accessToken) => requestParsed({ method: "GET", path: "/v1/me", accessToken }, parseMe),
 
     selectWorkspace: (accessToken, workspaceId) =>
       requestParsed(
@@ -449,7 +447,9 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
 
     get: async (accessToken, path) => {
       const answer = await request({ method: "GET", path, accessToken });
-      return "failure" in answer ? { ok: false, failure: answer.failure } : { ok: true, value: answer.body };
+      return "failure" in answer
+        ? { ok: false, failure: answer.failure }
+        : { ok: true, value: answer.body };
     },
 
     agentStart: (accessToken, workspaceId, body) =>

@@ -231,7 +231,11 @@ const DEVICE_SESSION: ApiSession = {
 const createFakeApi = (
   script: {
     signIn?: ApiResult<ApiSession>;
-    me?: ApiResult<{ userId: string; workspaceId: string | null; workspaces: readonly { workspaceId: string; name: string; role: "editor" }[] }>;
+    me?: ApiResult<{
+      userId: string;
+      workspaceId: string | null;
+      workspaces: readonly { workspaceId: string; name: string; role: "editor" }[];
+    }>;
     select?: ApiResult<{ workspaceId: string; role: "editor" }>;
     signOut?: ApiResult<{ signedOut: true }>;
     /** The body `get` answers with, by path. A path with no entry is a 404. */
@@ -283,9 +287,7 @@ const createFakeApi = (
     // route a test that does not script an answer never reaches.
     agentStart: async () => {
       calls.push("agentStart");
-      return (
-        script.agentStart ?? { ok: false, failure: { kind: "invalid", message: "unused" } }
-      );
+      return script.agentStart ?? { ok: false, failure: { kind: "invalid", message: "unused" } };
     },
   };
   return { client, calls };
@@ -844,7 +846,10 @@ const controlPlaneBodies = (removed?: boolean): Record<string, unknown> => ({
 /** A shell signed into the workspace, with the control plane served. */
 const signedIn = (script: Parameters<typeof createFakeApi>[0] = {}) => {
   const api = createFakeApi({ gets: controlPlaneBodies(), ...script });
-  return { api, ...setup({ stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" }, api }) };
+  return {
+    api,
+    ...setup({ stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" }, api }),
+  };
 };
 
 test("opening Mission Control reads the control plane and paints the session", async () => {
@@ -900,10 +905,7 @@ test("opening the surface twice reads twice: the command is also the retry", asy
   await run(COMMAND_IDS.openMissionControl);
   await flush();
 
-  assert.equal(
-    api.calls.filter((call) => call === `get:${CONTROL_PLANE_BASE}/sessions`).length,
-    2,
-  );
+  assert.equal(api.calls.filter((call) => call === `get:${CONTROL_PLANE_BASE}/sessions`).length, 2);
   controller.dispose();
 });
 
@@ -919,7 +921,10 @@ test("a read the server cannot answer keeps the credential and says the connecti
   // The credential is fine, so it stays; the surface says the control plane
   // did not answer, which is a different sentence from "sign in".
   assert.equal(secrets.has(CREDENTIAL_KEY), true);
-  assert.equal(callsOf("setMissionControl").at(-1)?.presentation.nextAction.id, "connection-unavailable");
+  assert.equal(
+    callsOf("setMissionControl").at(-1)?.presentation.nextAction.id,
+    "connection-unavailable",
+  );
   assert.equal(callsOf("showWarning").length, 1);
   controller.dispose();
 });
@@ -1061,15 +1066,8 @@ const previewSetup = (
 };
 
 test("opening the preview asks for the prompt, then paints what the flow produced", async () => {
-  const {
-    run,
-    callsOf,
-    api,
-    lastContextPreview,
-    indexOpens,
-    indexCloseCount,
-    controller,
-  } = previewSetup({}, { hits: [HIT] });
+  const { run, callsOf, api, lastContextPreview, indexOpens, indexCloseCount, controller } =
+    previewSetup({}, { hits: [HIT] });
   await flush();
 
   await run(COMMAND_IDS.openContextPreview);
@@ -1109,7 +1107,10 @@ test("cancelling the prompt runs nothing, and an empty prompt says so", async ()
   await empty.run(COMMAND_IDS.openContextPreview);
 
   assert.equal(empty.api.calls.includes("agentStart"), false);
-  assert.match(empty.callsOf("showInformation").at(-1)?.message ?? "", /Type what you are about to ask/);
+  assert.match(
+    empty.callsOf("showInformation").at(-1)?.message ?? "",
+    /Type what you are about to ask/,
+  );
   empty.controller.dispose();
 });
 
@@ -1133,7 +1134,10 @@ test("an unobservable checkout says which fact is missing, and paints the empty 
 
 test("a flow failure is the client's sentence and an empty preview, never a half-read package", async () => {
   const { run, callsOf, lastContextPreview, controller } = previewSetup({
-    agentStart: { ok: false, failure: { kind: "unauthorized", message: "the unauthorized sentence" } },
+    agentStart: {
+      ok: false,
+      failure: { kind: "unauthorized", message: "the unauthorized sentence" },
+    },
   });
   await flush();
 

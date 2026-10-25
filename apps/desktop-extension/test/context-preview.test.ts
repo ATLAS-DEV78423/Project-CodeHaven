@@ -94,7 +94,9 @@ const previewOf = (options: {
     laneId: LANE_ID,
     userPrompt: "where is the reindex loop",
     memoryPolicy: { scopePolicy: ALLOW_ALL },
-    memoryItems: options.items ?? [item({ anchors: [{ kind: "file", path: "src/a.ts", contentHash: CONTENT_HASH }] })],
+    memoryItems: options.items ?? [
+      item({ anchors: [{ kind: "file", path: "src/a.ts", contentHash: CONTENT_HASH }] }),
+    ],
     freshness: options.freshness ?? [fresh(MEMORY_ID)],
     localIndexHits: options.hits ?? [],
   });
@@ -170,7 +172,8 @@ test("the excluded list is its own section, and says why", () => {
         // Eligible, and offered.
         item({ id: OTHER_MEMORY_ID }),
       ],
-      freshness: [fresh(MEMORY_ID), { ...fresh(staleId), state: "stale" }, fresh(OTHER_MEMORY_ID)],    }),
+      freshness: [fresh(MEMORY_ID), { ...fresh(staleId), state: "stale" }, fresh(OTHER_MEMORY_ID)],
+    }),
   );
 
   const excluded = presentation.sections.find((section) => section.id === "excluded");
@@ -189,9 +192,7 @@ test("the excluded list is its own section, and says why", () => {
 });
 
 test("an empty preview explains itself rather than painting nothing", () => {
-  const presentation = deriveContextPreview(
-    previewOf({ items: [], freshness: [] }),
-  );
+  const presentation = deriveContextPreview(previewOf({ items: [], freshness: [] }));
 
   assert.equal(presentation.empty, true);
   assert.match(presentation.notice ?? "", /Nothing to preview yet/);
@@ -201,7 +202,9 @@ test("an empty preview explains itself rather than painting nothing", () => {
 });
 
 test("the two byte totals are reported apart, because they are two budgets", () => {
-  const preview = previewOf({ hits: [hit(), hit({ id: "src/b.ts#5-6", path: "src/b.ts", startLine: 5, endLine: 6 })] });
+  const preview = previewOf({
+    hits: [hit(), hit({ id: "src/b.ts#5-6", path: "src/b.ts", startLine: 5, endLine: 6 })],
+  });
   const presentation = deriveContextPreview(preview);
 
   assert.equal(presentation.memoryBytes, preview.approxBytes);
@@ -209,7 +212,10 @@ test("the two byte totals are reported apart, because they are two budgets", () 
   assert.ok(presentation.memoryBytes > 0 && presentation.indexBytes > 0);
   // Both totals are on the subtitle: a screen that summed them would hide
   // which half is full.
-  assert.match(presentation.subtitle, new RegExp(`${presentation.memoryBytes} B \\+ ${presentation.indexBytes} B`));
+  assert.match(
+    presentation.subtitle,
+    new RegExp(`${presentation.memoryBytes} B \\+ ${presentation.indexBytes} B`),
+  );
 });
 
 test("the two sections a person may trim carry the toggle command, and the server's exclusions do not", () => {
@@ -271,8 +277,8 @@ test("no string in the presentation carries two excerpts", () => {
   assert.equal(rows.filter((row) => row.tooltip.includes(first)).length, 1);
   assert.equal(rows.filter((row) => row.tooltip.includes(second)).length, 1);
   assert.equal(
-    [presentation.title, presentation.subtitle, presentation.notice ?? ""].some((text) =>
-      text.includes(first) || text.includes(second),
+    [presentation.title, presentation.subtitle, presentation.notice ?? ""].some(
+      (text) => text.includes(first) || text.includes(second),
     ),
     false,
     "an excerpt reached a summary string",

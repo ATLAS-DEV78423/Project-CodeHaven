@@ -374,10 +374,7 @@ const hasInvalidTemporalRange = (value: {
  * A temporal range that failed refinement, normalized for consumers who only
  * need the error message and not the refinement context.
  */
-export const invalidTemporalRangeMessage = (
-  validFrom: string,
-  validTo: string,
-): string =>
+export const invalidTemporalRangeMessage = (validFrom: string, validTo: string): string =>
   `validTo ${validTo} must be strictly after validFrom ${validFrom}`;
 
 /**

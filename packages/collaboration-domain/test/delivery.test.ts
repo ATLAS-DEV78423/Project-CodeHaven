@@ -117,14 +117,7 @@ const eventLog = (): readonly CoordinationEvent[] => {
 };
 
 /** Words that must never reach a coordination record from a lane. */
-const PRIVATE_WORDS = [
-  "prompt",
-  "transcript",
-  "stdout",
-  "credential",
-  "secret",
-  "source",
-] as const;
+const PRIVATE_WORDS = ["prompt", "transcript", "stdout", "credential", "secret", "source"] as const;
 
 const assertNoPrivateWords = (text: string, what: string): void => {
   for (const word of PRIVATE_WORDS) {
@@ -140,14 +133,20 @@ const assertNoPrivateWords = (text: string, what: string): void => {
  * waiting, rejected, or conflict — is published to the bus exactly as the
  * engine returned it; nothing is published that the engine did not return.
  */
-const runScenario = (engine: CoordinationEngine, bus: ReturnType<typeof createCoordinationBus>): void => {
+const runScenario = (
+  engine: CoordinationEngine,
+  bus: ReturnType<typeof createCoordinationBus>,
+): void => {
   const contract = file("packages/contracts/src/index.ts");
   const model = file("apps/desktop-extension/src/coordination/model.ts");
   const alexIntent = engine.publishIntent(intent(ALEX_LANE, ALEX, [contract, model]));
   bus.publishResult(alexIntent);
   assert.equal(alexIntent.status, "ok");
   if (alexIntent.status !== "ok") return;
-  const alexGranted = request(engine, alexIntent.value.intentId, ALEX_LANE, ALEX, [contract, model]);
+  const alexGranted = request(engine, alexIntent.value.intentId, ALEX_LANE, ALEX, [
+    contract,
+    model,
+  ]);
   bus.publishResult(alexGranted);
   assert.equal(alexGranted.status, "ok");
   if (alexGranted.status !== "ok") return;
@@ -207,7 +206,9 @@ test("delivers a published batch to every current subscriber in order", () => {
   assert.deepEqual(first, [...claimed.events]);
   assert.deepEqual(second, [...claimed.events]);
   const sequences = first.map((event) => event.sequence);
-  assert.ok(sequences.every((sequence, index) => index === 0 || sequence > (sequences[index - 1] ?? 0)));
+  assert.ok(
+    sequences.every((sequence, index) => index === 0 || sequence > (sequences[index - 1] ?? 0)),
+  );
 });
 
 test("stops delivering to an unsubscribed subscriber and drops the count", () => {

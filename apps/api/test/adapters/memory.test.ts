@@ -75,7 +75,9 @@ test("rotateDevice refuses an unknown device and a stale refresh hash", async ()
   const next = device({ refreshHash: "d".repeat(64) });
   assert.equal(await port.rotateDevice(next, { refreshHash: "stale" }), false);
   assert.equal(
-    await port.rotateDevice(device({ deviceId: OTHER_DEVICE }), { refreshHash: stored.refreshHash }),
+    await port.rotateDevice(device({ deviceId: OTHER_DEVICE }), {
+      refreshHash: stored.refreshHash,
+    }),
     false,
   );
   assert.equal(await port.rotateDevice(next, { refreshHash: stored.refreshHash }), true);

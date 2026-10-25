@@ -151,7 +151,8 @@ const allPolicies: Policy[] = (() => {
   return [...byName.values()];
 })();
 
-const policiesOn = (table: string): Policy[] => allPolicies.filter((policy) => policy.table === table);
+const policiesOn = (table: string): Policy[] =>
+  allPolicies.filter((policy) => policy.table === table);
 
 const policyNamed = (name: string): Policy | undefined =>
   allPolicies.find((policy) => policy.name === name);

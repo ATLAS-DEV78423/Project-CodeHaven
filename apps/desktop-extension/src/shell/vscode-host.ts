@@ -153,10 +153,7 @@ const missionControlItem = (node: MissionControlNode): vscode.TreeItem => {
       const item = new vscode.TreeItem(action.text);
       item.description = "Next action";
       item.tooltip = `Next action: ${action.text}`;
-      item.iconPath = new vscode.ThemeIcon(
-        "arrow-right",
-        new vscode.ThemeColor(WARNING_COLOR),
-      );
+      item.iconPath = new vscode.ThemeIcon("arrow-right", new vscode.ThemeColor(WARNING_COLOR));
       item.collapsibleState = vscode.TreeItemCollapsibleState.None;
       if (action.commandId !== undefined) {
         item.command = { title: action.text, command: action.commandId };

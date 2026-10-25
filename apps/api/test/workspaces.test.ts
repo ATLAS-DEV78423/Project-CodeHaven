@@ -113,7 +113,11 @@ const signInAs = async (
   workspaceId: WorkspaceId,
   role: WorkspaceRole,
 ): Promise<SessionBody> => {
-  const result = await postJson(`${api.baseUrl}/v1/auth/fixture-session`, { userId, workspaceId, role });
+  const result = await postJson(`${api.baseUrl}/v1/auth/fixture-session`, {
+    userId,
+    workspaceId,
+    role,
+  });
   assert.equal(result.status, 200);
   return asSession(result.body);
 };
@@ -126,7 +130,8 @@ const addMember = (
   token: string,
   workspaceId: string,
   body: unknown,
-): Promise<JsonResponse> => postJson(`${api.baseUrl}/v1/workspaces/${workspaceId}/members`, body, token);
+): Promise<JsonResponse> =>
+  postJson(`${api.baseUrl}/v1/workspaces/${workspaceId}/members`, body, token);
 
 const createInvite = (api: Api, token: string, body: unknown): Promise<JsonResponse> =>
   postJson(`${api.baseUrl}/v1/invitations`, body, token);
@@ -230,7 +235,10 @@ test("creating a workspace returns 201 with the caller as owner, visible to the 
   const workspace = asWorkspace(created.body);
   assert.equal(workspace.name, "Harbor");
   assert.equal(workspace.role, "owner");
-  assert.match(workspace.workspaceId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.match(
+    workspace.workspaceId,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  );
 
   // The owner membership is visible to the read port in the same step.
   const membership = api.store.memberships.get(membershipKey(OWNER, workspace.workspaceId));
@@ -320,7 +328,11 @@ test("re-adding a live member is a conflict; re-adding a removed member reactiva
   });
 
   // Remove the member, then re-add: a reactivation, not a second row.
-  const removed = await postJson(`${api.baseUrl}/v1/members/${USER_B}/remove`, {}, owner.accessToken);
+  const removed = await postJson(
+    `${api.baseUrl}/v1/members/${USER_B}/remove`,
+    {},
+    owner.accessToken,
+  );
   assert.equal(removed.status, 200);
   assert.equal(api.store.memberships.get(membershipKey(USER_B, WORKSPACE))?.removedAt, START);
 

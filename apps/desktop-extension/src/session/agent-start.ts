@@ -1,4 +1,9 @@
-import { type AgentStartMemoryPackage, attachLocalContext, type ContextPreview, previewFromPackage } from "@codehaven/context-core";
+import {
+  type AgentStartMemoryPackage,
+  attachLocalContext,
+  type ContextPreview,
+  previewFromPackage,
+} from "@codehaven/context-core";
 import {
   type IndexHit,
   MEMORY_SCHEMA_VERSION,
@@ -109,10 +114,7 @@ const MALFORMED_MESSAGE = "the server answered with something this build cannot 
  * contract's own schema, so an item this build cannot reason about is refused
  * rather than half-read.
  */
-const parseMemories = (
-  value: unknown,
-  workspaceId: string,
-): readonly MemoryItem[] | undefined => {
+const parseMemories = (value: unknown, workspaceId: string): readonly MemoryItem[] | undefined => {
   if (!isObject(value) || !Array.isArray(value.memories)) {
     return undefined;
   }
@@ -201,7 +203,9 @@ export const runAgentStart = async (
   const preview = previewFromPackage({
     memoryPackage: merged,
     localIndexHits: local.hits,
-    ...(options.removedMemoryIds === undefined ? {} : { removedMemoryIds: options.removedMemoryIds }),
+    ...(options.removedMemoryIds === undefined
+      ? {}
+      : { removedMemoryIds: options.removedMemoryIds }),
     ...(options.removedHitIds === undefined ? {} : { removedHitIds: options.removedHitIds }),
   });
 

@@ -100,7 +100,8 @@ type Candidate = {
   readonly excerpt: string;
 };
 
-const compareText = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+const compareText = (left: string, right: string): number =>
+  left < right ? -1 : left > right ? 1 : 0;
 
 /** A term that can be quoted inside an FTS5 expression without escaping anything. */
 const isSafeToken = (token: string): boolean => /^[\p{L}\p{N}]+$/u.test(token);
@@ -257,11 +258,7 @@ const rank = (
 
 /** The query with Windows separators and a leading `./` removed, lowercased. */
 const pathQueryOf = (query: string): string =>
-  query
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\.\//, "")
-    .toLowerCase();
+  query.trim().replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
 
 /**
  * Search the index for `query`.
@@ -330,7 +327,10 @@ export const searchIndex = (options: SearchOptions): readonly IndexHit[] => {
     );
   }
 
-  for (const symbol of options.store.symbolsMatching(symbolQueries, limit) as readonly SymbolMatch[]) {
+  for (const symbol of options.store.symbolsMatching(
+    symbolQueries,
+    limit,
+  ) as readonly SymbolMatch[]) {
     const chunk = chunkFor(options.store, symbol.path, symbol.line);
     if (chunk === undefined) {
       continue;

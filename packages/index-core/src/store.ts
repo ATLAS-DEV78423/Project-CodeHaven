@@ -385,7 +385,14 @@ limit ?`,
         });
 
         for (const symbol of symbols) {
-          insertSymbol.run(path, symbol.name, symbol.name.toLowerCase(), symbol.kind, symbol.line, contentHash);
+          insertSymbol.run(
+            path,
+            symbol.name,
+            symbol.name.toLowerCase(),
+            symbol.kind,
+            symbol.line,
+            contentHash,
+          );
         }
       });
     },

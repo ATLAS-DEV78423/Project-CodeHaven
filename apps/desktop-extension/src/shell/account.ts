@@ -110,11 +110,7 @@ export type AccountOptions = {
 const signedOut = (notice?: string): AccountState =>
   notice === undefined ? { status: "signed-out" } : { status: "signed-out", notice };
 
-const signedIn = (
-  session: ApiSession,
-  reachable: boolean,
-  notice?: string,
-): AccountState => ({
+const signedIn = (session: ApiSession, reachable: boolean, notice?: string): AccountState => ({
   status: "signed-in",
   session,
   workspaceId: session.workspaceId,
@@ -197,10 +193,7 @@ export const createAccount = (options: AccountOptions): Account => {
       return signedIn(session, true);
     }
 
-    const selected = await options.client.selectWorkspace(
-      session.accessToken,
-      chosen.workspaceId,
-    );
+    const selected = await options.client.selectWorkspace(session.accessToken, chosen.workspaceId);
     if (!selected.ok) {
       return signedIn(session, true, selected.failure.message);
     }

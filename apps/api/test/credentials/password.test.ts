@@ -46,7 +46,9 @@ test("the encoded hash carries the configured OWASP parameters", async () => {
   const hash = await hasher.hash("parameters check");
 
   assert.match(hash, /^\$argon2id\$v=19\$/);
-  assert.ok(hash.includes(`m=${ARGON2_MEMORY_COST_KIB},t=${ARGON2_TIME_COST},p=${ARGON2_PARALLELISM}`));
+  assert.ok(
+    hash.includes(`m=${ARGON2_MEMORY_COST_KIB},t=${ARGON2_TIME_COST},p=${ARGON2_PARALLELISM}`),
+  );
   assert.equal(ARGON2_MEMORY_COST_KIB, 19 * 1024);
   assert.equal(ARGON2_TIME_COST, 2);
   assert.equal(ARGON2_PARALLELISM, 1);

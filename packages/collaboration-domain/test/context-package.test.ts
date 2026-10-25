@@ -95,10 +95,7 @@ const context = (input: {
   return result.value;
 };
 
-const expectRejection = (
-  result: SessionContextResult,
-  code: SessionContextRejectionCode,
-): void => {
+const expectRejection = (result: SessionContextResult, code: SessionContextRejectionCode): void => {
   assert.equal(result.status, "rejected");
   if (result.status === "rejected") assert.equal(result.code, code);
 };
@@ -254,7 +251,9 @@ test("rejects an item carrying a fourth field or missing one of the three", () =
     buildSessionContext({
       session,
       laneId: ALEX_LANE,
-      memoryManifest: [{ ...manifestItem(), statement: "the contract seam is shared" } as MemoryManifestItem],
+      memoryManifest: [
+        { ...manifestItem(), statement: "the contract seam is shared" } as MemoryManifestItem,
+      ],
     }),
     "invalid-manifest",
   );

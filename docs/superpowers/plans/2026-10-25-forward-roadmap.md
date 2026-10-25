@@ -137,7 +137,7 @@ signing and provenance, and the privacy/operations documents.
 
 | Gate | Why it blocks a beta | What it needs |
 |---|---|---|
-| **CI has never run** | every green number in §7 came from one Windows machine; the 37 failures are expected to pass on `ubuntu-latest` and nobody has seen it | the workflow file exists; push a branch, fix what it finds, make it required |
+| **CI has never passed** | every green number in §7 came from one Windows machine; CI runs on every push and has been red at its first step (`pnpm format:check`) five times, never reaching typecheck, tests, integration, the build or the editor tests | the formatting drift is fixed (`25898c23`); read what the next run finds, fix it, and make the job required |
 | **The display** | no editor has painted any surface; the editor-hosted tests need a display | xvfb in CI, or a recorded manual runbook with screenshots and logs |
 | **The two-client check** | CP3.5's own check has a client half and no second client | the display gate, then two clients over one backend |
 | **The outbox consumer** | `for update skip locked` is named but not installed (decision 15) | CP7.5's notification queue |
@@ -168,10 +168,14 @@ signing and provenance, and the privacy/operations documents.
 
 ## 11. The first three things to run tomorrow
 
-1. **Make CI run.** Push a branch, read the failure list, and record the first real CI result in
-   `docs/evidence/`. Everything after this is easier to trust.
+1. **Get CI past its first step and read what it finds.** It has been red at `pnpm format:check` on
+   every push; the drift is fixed (`25898c23`). The next run reaches typecheck, the unit suites, the
+   integration suite, the build and the editor tests for the first time — and each of those has never
+   run on Linux. Whatever fails there is the first real cross-platform result this repository has.
 2. **CP5.4's first test:** a launch whose environment carries a variable outside the allowlist is
-   refused — written before the allowlist exists.
-3. **CP5.5's `detect`:** run OpenCode's version command against a real install and record what it
-   prints. If it is not installed here, that is the first thing to install, and the manifest's
-   `available` flag stops being theoretical.
+   refused — written before the allowlist exists. The gap is precise: `process-registry.ts` spawns
+   without an `env`, so a child inherits the bridge's whole environment today.
+3. **CP5.5's `detect`:** OpenCode v2.0.32 is installed here and exposes `opencode acp` ("Start an
+   Agent Client Protocol server") and `--session`/`--continue`. Record what `detect` sees, and check
+   which of the manifest's flags the ACP interface actually offers — approvals, resume, structured
+   events — before declaring any of them true.

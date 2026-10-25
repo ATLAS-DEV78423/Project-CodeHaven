@@ -449,7 +449,10 @@ test("a confirmed identity round-trips and a second confirmation replaces it", {
   assert.equal(replaced.remoteUrl, "github.com/codehaven/other");
   assert.equal(replaced.confirmedHead, undefined);
 
-  assert.equal((await repositoryLinks.findRepositoryLink(workspaceId))?.remoteUrl, "github.com/codehaven/other");
+  assert.equal(
+    (await repositoryLinks.findRepositoryLink(workspaceId))?.remoteUrl,
+    "github.com/codehaven/other",
+  );
 
   // One row, not two: the read above would otherwise still see the first one.
   const rows = await inWorkspace(workspaceId, (client) =>
@@ -485,7 +488,10 @@ test("a confirmation in one workspace is invisible from another", {
   });
 
   assert.equal(await repositoryLinks.findRepositoryLink(second), undefined);
-  assert.equal((await repositoryLinks.findRepositoryLink(first))?.remoteUrl, "github.com/codehaven/haven");
+  assert.equal(
+    (await repositoryLinks.findRepositoryLink(first))?.remoteUrl,
+    "github.com/codehaven/haven",
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -791,9 +797,15 @@ test("re-adding a removed participant reactivates the one row", { skip: SKIP_REA
   // A second add while the row is live is refused, not a silent re-join.
   assert.equal(await sessions.addParticipant(creator(session, guest, "editor")), false);
 
-  await sessions.removeParticipant(workspaceId, session.sessionId, guest, "2026-02-01T10:00:00.000Z");
+  await sessions.removeParticipant(
+    workspaceId,
+    session.sessionId,
+    guest,
+    "2026-02-01T10:00:00.000Z",
+  );
   assert.ok(
-    (await sessions.findParticipant(workspaceId, session.sessionId, guest))?.removedAt !== undefined,
+    (await sessions.findParticipant(workspaceId, session.sessionId, guest))?.removedAt !==
+      undefined,
   );
 
   // Reactivation: one row, removed_at cleared, role taken from the new input.
@@ -826,12 +838,12 @@ test("a session in one workspace is invisible from another", { skip: SKIP_REASON
   // the WHERE clause this read would return it and the API would leak a goal.
   assert.equal(await ports().sessions.findSession(secondWorkspace, session.sessionId), undefined);
   assert.deepEqual(await ports().sessions.listSessions(secondWorkspace), []);
-  assert.ok(
-    (await ports().sessions.findSession(firstWorkspace, session.sessionId)) !== undefined,
-  );
+  assert.ok((await ports().sessions.findSession(firstWorkspace, session.sessionId)) !== undefined);
 });
 
-test("a lane reports activity and the engine keeps its own state", { skip: SKIP_REASON }, async () => {
+test("a lane reports activity and the engine keeps its own state", {
+  skip: SKIP_REASON,
+}, async () => {
   const owner = randomUUID() as UserId;
   const workspaceId = randomUUID() as WorkspaceId;
   await seed({ userId: owner, workspaceId, role: "owner" });
@@ -880,7 +892,12 @@ test("a lane reports activity and the engine keeps its own state", { skip: SKIP_
     "a lane id is claimed once",
   );
 
-  const working = await lanes.setLaneAgentStatus(workspaceId, laneId, "working", new Date().toISOString());
+  const working = await lanes.setLaneAgentStatus(
+    workspaceId,
+    laneId,
+    "working",
+    new Date().toISOString(),
+  );
   assert.equal(working?.agentStatus, "working");
   // The engine's column is untouched by a heartbeat — the reason 0010 keeps two.
   assert.equal(working?.coordinationState, "active");
@@ -899,7 +916,9 @@ test("a lane reports activity and the engine keeps its own state", { skip: SKIP_
   );
 });
 
-test("a plan step is replaced only by the version that read it", { skip: SKIP_REASON }, async () => {
+test("a plan step is replaced only by the version that read it", {
+  skip: SKIP_REASON,
+}, async () => {
   const owner = randomUUID() as UserId;
   const workspaceId = randomUUID() as WorkspaceId;
   await seed({ userId: owner, workspaceId, role: "owner" });
@@ -1027,7 +1046,10 @@ test("the cycle check runs inside the insert's transaction", { skip: SKIP_REASON
     (existing: readonly StoredStepDependency[]): boolean => {
       const dependsOn = new Map<string, string[]>();
       for (const stored of existing) {
-        dependsOn.set(stored.stepId, [...(dependsOn.get(stored.stepId) ?? []), stored.dependsOnStepId]);
+        dependsOn.set(stored.stepId, [
+          ...(dependsOn.get(stored.stepId) ?? []),
+          stored.dependsOnStepId,
+        ]);
       }
       const seen = new Set<string>();
       const stack = [dependsOnStepId as string];
@@ -1092,7 +1114,10 @@ test("two opposite edges cannot both be stored", { skip: SKIP_REASON }, async ()
     (existing: readonly StoredStepDependency[]): boolean => {
       const dependsOn = new Map<string, string[]>();
       for (const stored of existing) {
-        dependsOn.set(stored.stepId, [...(dependsOn.get(stored.stepId) ?? []), stored.dependsOnStepId]);
+        dependsOn.set(stored.stepId, [
+          ...(dependsOn.get(stored.stepId) ?? []),
+          stored.dependsOnStepId,
+        ]);
       }
       const seen = new Set<string>();
       const stack = [dependsOnStepId as string];
@@ -1391,10 +1416,7 @@ test("a comment round-trips with every anchor kind and resolves once", {
   assert.equal(listed.length, 2);
   // The path anchor's two columns come back as one union member, which is the
   // mapping a per-kind check constraint makes safe.
-  assert.deepEqual(
-    listed.map((comment) => comment.anchor.kind).sort(),
-    ["path", "plan_step"],
-  );
+  assert.deepEqual(listed.map((comment) => comment.anchor.kind).sort(), ["path", "plan_step"]);
 
   const resolvedAt = "2026-03-01T10:00:00.000Z";
   const resolved = await comments.resolve(workspaceId, onStep.commentId, resolvedAt, owner);
@@ -1440,7 +1462,11 @@ test("a comment in one workspace is invisible from another", { skip: SKIP_REASON
     workspaceId: firstWorkspace,
     sessionId: session.sessionId,
     createdBy: first,
-    anchor: { kind: "path", path: "src/index.ts", commit: "0123456789abcdef0123456789abcdef01234567" },
+    anchor: {
+      kind: "path",
+      path: "src/index.ts",
+      commit: "0123456789abcdef0123456789abcdef01234567",
+    },
   });
   assert.equal(await ports().comments.create(comment), true);
 
@@ -1451,7 +1477,9 @@ test("a comment in one workspace is invisible from another", { skip: SKIP_REASON
   assert.ok((await ports().comments.find(firstWorkspace, comment.commentId)) !== undefined);
 });
 
-test("the table refuses an anchor that is not exactly one kind", { skip: SKIP_REASON }, async () => {
+test("the table refuses an anchor that is not exactly one kind", {
+  skip: SKIP_REASON,
+}, async () => {
   // The check constraint is the reason the adapter can map columns straight onto
   // a discriminated union. A row carrying a step id AND a path is not a shape
   // the reader could interpret, so the table refuses it rather than letting one
@@ -1580,7 +1608,11 @@ test("a workspace-wide lease and a session lease are two channels", {
   const all = await presence.list(workspaceId, { at, limit: 10 });
   assert.equal(all.length, 2);
 
-  const inSession = await presence.list(workspaceId, { at, sessionId: session.sessionId, limit: 10 });
+  const inSession = await presence.list(workspaceId, {
+    at,
+    sessionId: session.sessionId,
+    limit: 10,
+  });
   assert.equal(inSession.length, 1);
   assert.equal(inSession[0]?.sessionId, session.sessionId);
 });

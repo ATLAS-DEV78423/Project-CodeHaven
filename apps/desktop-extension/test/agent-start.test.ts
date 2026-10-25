@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type AgentStartMemoryPackage, buildAgentStartMemoryPackage } from "@codehaven/context-core";
+import {
+  type AgentStartMemoryPackage,
+  buildAgentStartMemoryPackage,
+} from "@codehaven/context-core";
 import {
   type IndexHit,
   type LaneId,
@@ -186,13 +189,20 @@ test("the flow reads the memory, asks for the package, and merges this machine's
   // The memory list is read for this session, and the package request carries
   // the prompt and the freshness this machine resolved.
   assert.equal(fake.sent.memoriesPath, `/v1/workspaces/${WORKSPACE}/memory?sessionId=${SESSION}`);
-  const body = fake.sent.agentStartBody as { readonly userPrompt?: string; readonly freshness?: readonly { state?: string }[] };
+  const body = fake.sent.agentStartBody as {
+    readonly userPrompt?: string;
+    readonly freshness?: readonly { state?: string }[];
+  };
   assert.equal(body.userPrompt, "where is the reindex loop");
   assert.equal(body.freshness?.[0]?.state, "fresh");
 
   // The hit is in the manifest as a location, and in the preview as text.
   assert.deepEqual(
-    result.package.contextManifest.entries.map((entry) => [entry.path, entry.startLine, entry.endLine]),
+    result.package.contextManifest.entries.map((entry) => [
+      entry.path,
+      entry.startLine,
+      entry.endLine,
+    ]),
     [["src/a.ts", 1, 2]],
   );
   assert.equal(result.preview.indexHits[0]?.excerpt, "const SECRET_SOURCE_TEXT = 1;");
@@ -209,7 +219,9 @@ test("freshness is resolved against this checkout, and a stale anchor says so", 
   const result = await runAgentStart(options);
 
   assert.equal(result.ok, true);
-  const body = fake.sent.agentStartBody as { readonly freshness?: readonly { state?: string; reasons?: readonly string[] }[] };
+  const body = fake.sent.agentStartBody as {
+    readonly freshness?: readonly { state?: string; reasons?: readonly string[] }[];
+  };
   assert.equal(body.freshness?.[0]?.state, "stale");
   assert.ok((body.freshness?.[0]?.reasons ?? []).includes("file_hash_changed"));
 });
@@ -217,7 +229,10 @@ test("freshness is resolved against this checkout, and a stale anchor says so", 
 test("a refused credential is a kind, not a preview", async () => {
   const { options } = flow({
     client: createFakeClient({
-      memoriesFailure: { ok: false, failure: { kind: "unauthorized", message: "the server refused the credential" } },
+      memoriesFailure: {
+        ok: false,
+        failure: { kind: "unauthorized", message: "the server refused the credential" },
+      },
     }),
   });
 
@@ -234,7 +249,10 @@ test("a refused credential is a kind, not a preview", async () => {
 test("an unreachable server is unavailable, not empty", async () => {
   const { options } = flow({
     client: createFakeClient({
-      packageFailure: { ok: false, failure: { kind: "unavailable", message: "the server could not be reached" } },
+      packageFailure: {
+        ok: false,
+        failure: { kind: "unavailable", message: "the server could not be reached" },
+      },
     }),
   });
 

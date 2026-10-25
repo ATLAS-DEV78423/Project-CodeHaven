@@ -483,21 +483,56 @@ const handoffPublishedPayloadSchema = z.strictObject({
 const memoryIntentPublishedPayloadSchema = z.strictObject({
   intentId: intentIdSchema,
   laneId: laneIdSchema,
-  resources: z.array(
-    z.object({ kind: z.literal("memory"), key: z.string(), operation: coordinationOperationSchema, mode: coordinationClaimModeSchema })
-  ).min(1).max(50),
+  resources: z
+    .array(
+      z.object({
+        kind: z.literal("memory"),
+        key: z.string(),
+        operation: coordinationOperationSchema,
+        mode: coordinationClaimModeSchema,
+      }),
+    )
+    .min(1)
+    .max(50),
   resourceKeys: coordinationResourceKeysSchema,
   providerId: providerIdSchema,
   expectedChecks: z.array(coordinationCodeSchema).max(20),
   createdAt: isoTimestampSchema,
   goal: coordinationSummarySchema,
-  memoryItems: z.array(z.object({
-    memoryId: uuidSchema.brand<"MemoryId">(),
-    scope: z.enum(["agent_private", "user_private", "session_shared", "workspace_shared", "portable_user"]),
-    kind: z.enum(["fact", "decision", "constraint", "preference", "handoff", "lesson", "episode"]),
-    statement: z.string().max(2000),
-    status: z.enum(["proposed", "approved", "possibly_stale", "stale", "refreshed", "superseded", "rejected", "archived"]),
-  })).max(20),
+  memoryItems: z
+    .array(
+      z.object({
+        memoryId: uuidSchema.brand<"MemoryId">(),
+        scope: z.enum([
+          "agent_private",
+          "user_private",
+          "session_shared",
+          "workspace_shared",
+          "portable_user",
+        ]),
+        kind: z.enum([
+          "fact",
+          "decision",
+          "constraint",
+          "preference",
+          "handoff",
+          "lesson",
+          "episode",
+        ]),
+        statement: z.string().max(2000),
+        status: z.enum([
+          "proposed",
+          "approved",
+          "possibly_stale",
+          "stale",
+          "refreshed",
+          "superseded",
+          "rejected",
+          "archived",
+        ]),
+      }),
+    )
+    .max(20),
 });
 
 const memoryClaimRequestedPayloadSchema = z.strictObject({
@@ -505,12 +540,31 @@ const memoryClaimRequestedPayloadSchema = z.strictObject({
   intentId: intentIdSchema,
   laneId: laneIdSchema,
   resourceKey: canonicalResourceKeySchema,
-  resource: z.object({ kind: z.literal("memory"), key: z.string(), operation: coordinationOperationSchema, mode: coordinationClaimModeSchema }),
+  resource: z.object({
+    kind: z.literal("memory"),
+    key: z.string(),
+    operation: coordinationOperationSchema,
+    mode: coordinationClaimModeSchema,
+  }),
   requestedAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
   memoryId: uuidSchema.brand<"MemoryId">(),
-  memoryKind: z.enum(["fact", "decision", "constraint", "preference", "handoff", "lesson", "episode"]),
-  memoryScope: z.enum(["agent_private", "user_private", "session_shared", "workspace_shared", "portable_user"]),
+  memoryKind: z.enum([
+    "fact",
+    "decision",
+    "constraint",
+    "preference",
+    "handoff",
+    "lesson",
+    "episode",
+  ]),
+  memoryScope: z.enum([
+    "agent_private",
+    "user_private",
+    "session_shared",
+    "workspace_shared",
+    "portable_user",
+  ]),
 });
 
 const memoryClaimApprovedPayloadSchema = z.strictObject({
@@ -518,12 +572,31 @@ const memoryClaimApprovedPayloadSchema = z.strictObject({
   intentId: intentIdSchema,
   laneId: laneIdSchema,
   resourceKey: canonicalResourceKeySchema,
-  resource: z.object({ kind: z.literal("memory"), key: z.string(), operation: coordinationOperationSchema, mode: coordinationClaimModeSchema }),
+  resource: z.object({
+    kind: z.literal("memory"),
+    key: z.string(),
+    operation: coordinationOperationSchema,
+    mode: coordinationClaimModeSchema,
+  }),
   requestedAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
   memoryId: uuidSchema.brand<"MemoryId">(),
-  memoryKind: z.enum(["fact", "decision", "constraint", "preference", "handoff", "lesson", "episode"]),
-  memoryScope: z.enum(["agent_private", "user_private", "session_shared", "workspace_shared", "portable_user"]),
+  memoryKind: z.enum([
+    "fact",
+    "decision",
+    "constraint",
+    "preference",
+    "handoff",
+    "lesson",
+    "episode",
+  ]),
+  memoryScope: z.enum([
+    "agent_private",
+    "user_private",
+    "session_shared",
+    "workspace_shared",
+    "portable_user",
+  ]),
   decision: z.literal("approve"),
   decisionAt: isoTimestampSchema,
 });
@@ -535,8 +608,22 @@ const memoryDecisionDecidedPayloadSchema = z.strictObject({
   decision: z.literal("accepted"),
   decisionAt: isoTimestampSchema,
   memoryId: uuidSchema.brand<"MemoryId">(),
-  memoryKind: z.enum(["fact", "decision", "constraint", "preference", "handoff", "lesson", "episode"]),
-  memoryScope: z.enum(["agent_private", "user_private", "session_shared", "workspace_shared", "portable_user"]),
+  memoryKind: z.enum([
+    "fact",
+    "decision",
+    "constraint",
+    "preference",
+    "handoff",
+    "lesson",
+    "episode",
+  ]),
+  memoryScope: z.enum([
+    "agent_private",
+    "user_private",
+    "session_shared",
+    "workspace_shared",
+    "portable_user",
+  ]),
   decisionCode: coordinationCodeSchema,
   checks: coordinationChecksSchema,
 });

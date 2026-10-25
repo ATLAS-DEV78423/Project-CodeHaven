@@ -55,7 +55,8 @@ const MANIFEST_ITEM_FIELD_COUNT = 3;
  * Derived, not hand-listed: the contracts enum is the one source of truth for
  * the resource model, so a new kind arrives here without touching this module.
  */
-const RESOURCE_KINDS = coordinationResourceKindSchema.options as readonly CoordinationResourceKind[];
+const RESOURCE_KINDS =
+  coordinationResourceKindSchema.options as readonly CoordinationResourceKind[];
 
 const resultOk = (value: SessionContext): SessionContextResult => ({ status: "ok", value });
 

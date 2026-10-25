@@ -56,7 +56,10 @@ const SCHEME_DEFAULT_PORT: Readonly<Record<string, number>> = {
  * transports git itself speaks; anything else is a value we would be guessing
  * at, and a guess about identity is worse than a refusal.
  */
-const SUPPORTED_SCHEMES: ReadonlySet<string> = new Set([...Object.keys(SCHEME_DEFAULT_PORT), "file"]);
+const SUPPORTED_SCHEMES: ReadonlySet<string> = new Set([
+  ...Object.keys(SCHEME_DEFAULT_PORT),
+  "file",
+]);
 
 /** `[user@]host:path`, the scp-like form git has used since before URLs. */
 const SCP_LIKE = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/;
@@ -88,7 +91,8 @@ const safeDecode = (value: string): string | undefined => {
  * `host/path` branch, takes `..` as the host and produces the identity
  * `../haven` — a repository that cannot exist. An empty label is the tell.
  */
-const HOST = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::\d{1,5})?$/;
+const HOST =
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::\d{1,5})?$/;
 
 /** `host/path`, lowercased host, no scheme, no userinfo, no `.git`. */
 const canonicalHostPath = (host: string, rawPath: string): string | undefined => {

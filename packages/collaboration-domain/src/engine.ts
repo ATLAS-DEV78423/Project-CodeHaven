@@ -1702,7 +1702,11 @@ export const createCoordinationEngine = (
           laneStates.set(checkpoint.laneId, "active");
           for (const claim of claims.values()) {
             if (claim.laneId !== checkpoint.laneId || claim.state !== "paused") continue;
-            claims.set(claim.claimId, { ...claim, state: "granted" as const, updatedAt: event.occurredAt });
+            claims.set(claim.claimId, {
+              ...claim,
+              state: "granted" as const,
+              updatedAt: event.occurredAt,
+            });
           }
         }
         if (payload.decision === "transferred") {
@@ -1739,55 +1743,55 @@ export const createCoordinationEngine = (
     }
   };
 
-const applyEvents = (
-  incoming: readonly CoordinationEvent[],
-): CoordinationResult<CoordinationSnapshot> => {
-  return runMutation(() => {
-    if (!Array.isArray(incoming)) return resultError("rejected", "invalid-event-batch");
-    const applied: CoordinationEvent[] = [];
+  const applyEvents = (
+    incoming: readonly CoordinationEvent[],
+  ): CoordinationResult<CoordinationSnapshot> => {
+    return runMutation(() => {
+      if (!Array.isArray(incoming)) return resultError("rejected", "invalid-event-batch");
+      const applied: CoordinationEvent[] = [];
 
-    for (const candidate of incoming) {
-      const parsed = coordinationEventSchema.safeParse(candidate);
-      if (!parsed.success) throw new CoordinationMutationError("rejected", "invalid-event");
-      const event = parsed.data;
+      for (const candidate of incoming) {
+        const parsed = coordinationEventSchema.safeParse(candidate);
+        if (!parsed.success) throw new CoordinationMutationError("rejected", "invalid-event");
+        const event = parsed.data;
 
-      if (event.workspaceId !== options.workspaceId || event.sessionId !== options.sessionId) {
-        throw new CoordinationMutationError("rejected", "wrong-session");
-      }
-
-      const existing = events.find((candidateEvent) => candidateEvent.eventId === event.eventId);
-      if (existing) {
-        if (!sameJson(existing, event)) {
-          throw new CoordinationMutationError("conflict", "event-id-already-used");
+        if (event.workspaceId !== options.workspaceId || event.sessionId !== options.sessionId) {
+          throw new CoordinationMutationError("rejected", "wrong-session");
         }
-        continue;
+
+        const existing = events.find((candidateEvent) => candidateEvent.eventId === event.eventId);
+        if (existing) {
+          if (!sameJson(existing, event)) {
+            throw new CoordinationMutationError("conflict", "event-id-already-used");
+          }
+          continue;
+        }
+
+        const expectedSequence = (events.at(-1)?.sequence ?? 0) + 1;
+        if (event.sequence !== expectedSequence) {
+          throw new CoordinationMutationError("conflict", "event-sequence-not-monotonic");
+        }
+        applyEvent(event);
+        events.push(cloneEvent(event));
+        applied.push(event);
       }
 
-      const expectedSequence = (events.at(-1)?.sequence ?? 0) + 1;
-      if (event.sequence !== expectedSequence) {
-        throw new CoordinationMutationError("conflict", "event-sequence-not-monotonic");
-      }
-      applyEvent(event);
-      events.push(cloneEvent(event));
-      applied.push(event);
-    }
+      assertReplayLaneClaimStates();
+      return resultOk(currentSnapshot(), applied);
+    });
+  };
 
-    assertReplayLaneClaimStates();
-    return resultOk(currentSnapshot(), applied);
-  });
-};
-
-return {
-  publishIntent,
-  requestResources,
-  releaseClaim,
-  approveClaim,
-  publishHandoff,
-  pauseLane,
-  decideCheckpoint,
-  applyEvents,
-  snapshot: currentSnapshot,
-  eventsAfter: (sequence: number) =>
-    events.filter((event) => event.sequence > sequence).map(cloneEvent),
-};
+  return {
+    publishIntent,
+    requestResources,
+    releaseClaim,
+    approveClaim,
+    publishHandoff,
+    pauseLane,
+    decideCheckpoint,
+    applyEvents,
+    snapshot: currentSnapshot,
+    eventsAfter: (sequence: number) =>
+      events.filter((event) => event.sequence > sequence).map(cloneEvent),
+  };
 };

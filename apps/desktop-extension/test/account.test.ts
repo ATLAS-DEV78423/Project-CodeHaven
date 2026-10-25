@@ -2,12 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkspaceRole } from "@codehaven/contracts";
-import type {
-  ApiClient,
-  ApiMe,
-  ApiResult,
-  ApiSession,
-} from "../src/session/api-client.ts";
+import type { ApiClient, ApiMe, ApiResult, ApiSession } from "../src/session/api-client.ts";
 import { CREDENTIAL_KEY, type SecretStore } from "../src/session/credential.ts";
 import { createAccount } from "../src/shell/account.ts";
 import type { ShellHost, ShellInputOptions, ShellPickItem } from "../src/shell/host.ts";
@@ -40,7 +35,14 @@ const session = (overrides: Partial<ApiSession> = {}): ApiSession => ({
 
 const ok = <T>(value: T): ApiResult<T> => ({ ok: true, value });
 const refused = <T>(
-  kind: "unauthorized" | "forbidden" | "not_found" | "rate_limited" | "invalid" | "unavailable" | "malformed",
+  kind:
+    | "unauthorized"
+    | "forbidden"
+    | "not_found"
+    | "rate_limited"
+    | "invalid"
+    | "unavailable"
+    | "malformed",
 ): ApiResult<T> => ({ ok: false, failure: { kind, message: `the ${kind} sentence` } });
 
 const me = (workspaces: readonly { id: string; role: WorkspaceRole }[]): ApiMe => ({
@@ -158,10 +160,7 @@ const createFakeHost = (
   return { host, secrets, prompts, picked };
 };
 
-const accountOf = (
-  hostOptions: Parameters<typeof createFakeHost>[0] = {},
-  script: Script = {},
-) => {
+const accountOf = (hostOptions: Parameters<typeof createFakeHost>[0] = {}, script: Script = {}) => {
   const fakeHost = createFakeHost(hostOptions);
   const fakeClient = createFakeClient(script);
   const account = createAccount({
@@ -206,7 +205,10 @@ test("a wrong password stores nothing and says one sentence", async () => {
   const state = await account.signIn();
 
   assert.equal(state.status, "signed-out");
-  assert.equal(state.status === "signed-out" ? state.notice : undefined, "the unauthorized sentence");
+  assert.equal(
+    state.status === "signed-out" ? state.notice : undefined,
+    "the unauthorized sentence",
+  );
   assert.equal(secrets.has(CREDENTIAL_KEY), false);
 });
 
@@ -352,7 +354,10 @@ test("a token close to expiry is refreshed once, and the new session is stored",
   const state = await account.restore();
 
   assert.equal(state.status, "signed-in");
-  assert.equal(state.status === "signed-in" ? state.session.accessToken : undefined, "second-access-token");
+  assert.equal(
+    state.status === "signed-in" ? state.session.accessToken : undefined,
+    "second-access-token",
+  );
   assert.deepEqual(calls, ["refresh", "me"]);
   const stored = JSON.parse(secrets.get(CREDENTIAL_KEY) ?? "{}") as ApiSession;
   assert.equal(stored.accessToken, "second-access-token");

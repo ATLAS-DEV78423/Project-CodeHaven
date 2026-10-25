@@ -151,7 +151,11 @@ const confirm = (api: Api, token: string, body: unknown): Promise<JsonResponse> 
     readJson,
   );
 
-const read = (api: Api, token: string, workspaceId: WorkspaceId = WORKSPACE): Promise<JsonResponse> =>
+const read = (
+  api: Api,
+  token: string,
+  workspaceId: WorkspaceId = WORKSPACE,
+): Promise<JsonResponse> =>
   request("GET", `${api.baseUrl}/v1/workspaces/${workspaceId}/repository`, token).then(readJson);
 
 const confirmation = (overrides: Record<string, unknown> = {}) => ({
@@ -330,16 +334,17 @@ test("a null head is accepted: a branch can exist before its first commit", asyn
   const confirmed = await confirm(api, ownerToken, confirmation({ headCommit: null }));
   assert.equal(confirmed.status, 200);
   assert.equal(
-    ((confirmed.body as { repository: { confirmedHead?: string } }).repository.confirmedHead) ??
-      null,
+    (confirmed.body as { repository: { confirmedHead?: string } }).repository.confirmedHead ?? null,
     null,
   );
 });
 
 test("an unauthenticated call is refused before anything else", async (t) => {
   const { api } = await twoMemberWorkspace(t);
-  const result = await request("GET", `${api.baseUrl}/v1/workspaces/${WORKSPACE}/repository`, undefined).then(
-    readJson,
-  );
+  const result = await request(
+    "GET",
+    `${api.baseUrl}/v1/workspaces/${WORKSPACE}/repository`,
+    undefined,
+  ).then(readJson);
   assert.equal(result.status, 401);
 });

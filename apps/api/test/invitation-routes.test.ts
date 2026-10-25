@@ -109,7 +109,11 @@ const signInAs = async (
   workspaceId: WorkspaceId,
   role: WorkspaceRole,
 ): Promise<SessionBody> => {
-  const result = await postJson(`${api.baseUrl}/v1/auth/fixture-session`, { userId, workspaceId, role });
+  const result = await postJson(`${api.baseUrl}/v1/auth/fixture-session`, {
+    userId,
+    workspaceId,
+    role,
+  });
   assert.equal(result.status, 200);
   return asSession(result.body);
 };
@@ -480,7 +484,11 @@ test("unknown, expired, revoked and exhausted accepts return the identical respo
   const revokedInvite = asCreated(
     (await createInvite(api, owner.accessToken, { role: "viewer", expiresAt: iso(HOUR) })).body,
   );
-  await postJson(`${api.baseUrl}/v1/invitations/${revokedInvite.invitationId}/revoke`, {}, owner.accessToken);
+  await postJson(
+    `${api.baseUrl}/v1/invitations/${revokedInvite.invitationId}/revoke`,
+    {},
+    owner.accessToken,
+  );
   const revoked = await acceptInvite(api, outsider.accessToken, revokedInvite.token);
 
   const expiring = asCreated(
@@ -511,9 +519,7 @@ test("preview shows workspace, inviter, role, expiry and repository identity", a
     defaultBranch: "main",
   });
   const created = asCreated(
-    (
-      await createInvite(api, owner.accessToken, { role: "commenter", expiresAt: iso(HOUR) })
-    ).body,
+    (await createInvite(api, owner.accessToken, { role: "commenter", expiresAt: iso(HOUR) })).body,
   );
 
   const preview = await previewInvite(api, outsider.accessToken, created.token);
@@ -535,7 +541,11 @@ test("an invalid token previews exactly like a revoked one", async (t) => {
   const created = asCreated(
     (await createInvite(api, owner.accessToken, { role: "viewer", expiresAt: iso(HOUR) })).body,
   );
-  await postJson(`${api.baseUrl}/v1/invitations/${created.invitationId}/revoke`, {}, owner.accessToken);
+  await postJson(
+    `${api.baseUrl}/v1/invitations/${created.invitationId}/revoke`,
+    {},
+    owner.accessToken,
+  );
 
   const revoked = await previewInvite(api, outsider.accessToken, created.token);
   const unknown = await previewInvite(api, outsider.accessToken, "not-a-real-token");
@@ -673,7 +683,11 @@ test("audit events cover create, accept, revoke and remove, and none carries inv
   const previewed = await previewInvite(api, outsider.accessToken, created.token);
   assert.equal(previewed.status, 200);
   assert.equal((await acceptInvite(api, outsider.accessToken, created.token)).status, 200);
-  await postJson(`${api.baseUrl}/v1/invitations/${created.invitationId}/revoke`, {}, owner.accessToken);
+  await postJson(
+    `${api.baseUrl}/v1/invitations/${created.invitationId}/revoke`,
+    {},
+    owner.accessToken,
+  );
   await postJson(`${api.baseUrl}/v1/members/${USER_C}/remove`, {}, owner.accessToken);
 
   const actions = api.store.audit.map((event) => event.action);

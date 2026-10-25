@@ -25,7 +25,12 @@ const LANE_A = "10000000-0000-4000-8000-000000000006" as LaneId;
 const SESSION = "10000000-0000-4000-8000-000000000008" as MemoryItem["sessionId"];
 const CREATED_AT = "2026-10-22T10:00:00.000Z";
 
-const ROLES = ["owner", "editor", "commenter", "viewer"] as const satisfies readonly WorkspaceRole[];
+const ROLES = [
+  "owner",
+  "editor",
+  "commenter",
+  "viewer",
+] as const satisfies readonly WorkspaceRole[];
 
 const userActor = (ownerUserId: UserId): MemoryActorRef => ({
   actorId: ownerUserId,

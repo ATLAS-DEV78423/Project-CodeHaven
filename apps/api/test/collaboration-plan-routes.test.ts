@@ -243,11 +243,7 @@ test("a step body carrying an unknown field is rejected outright", async (t) => 
   const token = await api.signInAs(OWNER, "owner");
   await api.openSession(token);
 
-  const result = await post(
-    stepsUrl(api),
-    { stepId: STEP_A, title: "first", version: 99 },
-    token,
-  );
+  const result = await post(stepsUrl(api), { stepId: STEP_A, title: "first", version: 99 }, token);
 
   // `version` is not the caller's to set on create: it starts at 1 and moves only
   // through a compare-and-set.
@@ -391,10 +387,7 @@ test("the plan routes are unsupported on a server without the session surface", 
   const token = asObject(signedIn.body).accessToken;
   assert.ok(typeof token === "string");
 
-  const result = await get(
-    `${baseUrl}/v1/workspaces/${WORKSPACE}/sessions/${SESSION}/plan`,
-    token,
-  );
+  const result = await get(`${baseUrl}/v1/workspaces/${WORKSPACE}/sessions/${SESSION}/plan`, token);
 
   assert.equal(result.status, 501);
   assert.deepEqual(result.body, {

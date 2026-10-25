@@ -82,10 +82,7 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
  * session rules. An input that breaks several rules reports the earliest one,
  * so a caller fixing rejections fixes them in the order the record is built.
  */
-export const createLaneRegistry = (
-  session: SessionRecord,
-  now: () => string,
-): LaneRegistry => {
+export const createLaneRegistry = (session: SessionRecord, now: () => string): LaneRegistry => {
   const lanes = new Map<LaneId, LaneRecord>();
 
   const join = (input: LaneJoinInput): LaneResult<LaneRecord> => {
@@ -98,8 +95,7 @@ export const createLaneRegistry = (
     const capabilities = agentCapabilitiesSchema.safeParse(input.capabilities);
     if (!capabilities.success) return resultError("invalid-capabilities");
     if (session.state !== "open") return resultError("session-closed");
-    if (!isSessionPrincipal(session, input.actorId))
-      return resultError("actor-not-authorized");
+    if (!isSessionPrincipal(session, input.actorId)) return resultError("actor-not-authorized");
     if (lanes.has(input.laneId)) return resultError("lane-already-joined");
     const record: LaneRecord = {
       laneId: input.laneId,

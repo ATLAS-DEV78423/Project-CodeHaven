@@ -72,7 +72,12 @@ What has never happened, and therefore cannot be claimed:
 - **no agent has ever run.** No provider is installed or detected, no process is launched by the
   product, and no lane has been started, interrupted or resumed outside the fake. The loop the product
   exists for — a person, an agent, shared state, a review — has never been exercised end to end;
-- **CI has never executed.** Every green number in §7 came from this one Windows machine;
+  *(correction, 21:20: OpenCode v2.0.32 **is** installed on this machine and exposes an ACP server —
+  nothing in the product has used it, which is the fact that matters)*;
+- **CI runs, and has never passed.** Every push since this morning triggered it — five runs, all red,
+  all at the first step (`pnpm format:check`) and none of them reaching typecheck, tests, integration,
+  the build or the editor tests. §7's numbers are all from this one Windows machine; the CI numbers
+  do not exist yet;
 - **no editor has painted anything.** Every surface assertion is against a fake host; the
   editor-hosted tests have never had a display;
 - **two desktop clients have never converged.** The client half is reachable

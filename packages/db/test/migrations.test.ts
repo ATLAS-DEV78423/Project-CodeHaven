@@ -111,32 +111,29 @@ test("migration files follow the naming rule with unique versions", () => {
 });
 
 test("the migrations define the expected tables", () => {
-  assert.deepEqual(
-    allTables.map(({ name }) => name).sort(),
-    [
-      "account_credentials",
-      "activity_events",
-      "audit_events",
-      "comments",
-      "devices",
-      "email_challenges",
-      "invitations",
-      "lanes",
-      "memberships",
-      "memory_anchors",
-      "memory_events",
-      "memory_items",
-      "outbox_events",
-      "plan_steps",
-      "presence",
-      "repository_links",
-      "session_participants",
-      "sessions",
-      "step_dependencies",
-      "users",
-      "workspaces",
-    ],
-  );
+  assert.deepEqual(allTables.map(({ name }) => name).sort(), [
+    "account_credentials",
+    "activity_events",
+    "audit_events",
+    "comments",
+    "devices",
+    "email_challenges",
+    "invitations",
+    "lanes",
+    "memberships",
+    "memory_anchors",
+    "memory_events",
+    "memory_items",
+    "outbox_events",
+    "plan_steps",
+    "presence",
+    "repository_links",
+    "session_participants",
+    "sessions",
+    "step_dependencies",
+    "users",
+    "workspaces",
+  ]);
 });
 
 test("every table declares a uuid primary key", () => {
@@ -208,7 +205,14 @@ test("invitations store a token hash and never a raw token", () => {
   const columns = columnNames(invitations.body);
   assert.ok(columns.includes("token_hash"));
   assert.ok(!columns.includes("token"));
-  for (const column of ["role", "expires_at", "max_uses", "use_count", "revoked_at", "accepted_at"]) {
+  for (const column of [
+    "role",
+    "expires_at",
+    "max_uses",
+    "use_count",
+    "revoked_at",
+    "accepted_at",
+  ]) {
     assert.ok(columns.includes(column), `invitations must carry ${column}`);
   }
 });
@@ -265,7 +269,10 @@ test("lanes keeps the two lane states in two columns", () => {
   for (const column of ["agent_status", "coordination_state", "capabilities", "provider_id"]) {
     assert.ok(columns.has(column), `lanes must carry ${column}`);
   }
-  assert.match(tableBody("lanes"), /agent_status in \('idle', 'working', 'waiting', 'interrupted'\)/);
+  assert.match(
+    tableBody("lanes"),
+    /agent_status in \('idle', 'working', 'waiting', 'interrupted'\)/,
+  );
   assert.match(
     tableBody("lanes"),
     /coordination_state in \('active', 'waiting', 'paused', 'released', 'completed'\)/,
@@ -343,176 +350,170 @@ test("each migration file ends with a semicolon", () => {
   }
 });
 
-test(
-  "the migrations apply to an empty database",
-  { skip: SKIP_REASON },
-  async () => {
-    const driver = createPsqlDriver({ databaseUrl: process.env.DATABASE_URL as string });
-    const result = await applyMigrations({
-      migrationsDir: path.join(import.meta.dirname, "../migrations"),
-      execute: driver.execute,
-      readApplied: driver.readApplied,
-    });
-    assert.ok(result.applied.length >= 2);
-  },
-);
+test("the migrations apply to an empty database", { skip: SKIP_REASON }, async () => {
+  const driver = createPsqlDriver({ databaseUrl: process.env.DATABASE_URL as string });
+  const result = await applyMigrations({
+    migrationsDir: path.join(import.meta.dirname, "../migrations"),
+    execute: driver.execute,
+    readApplied: driver.readApplied,
+  });
+  assert.ok(result.applied.length >= 2);
+});
 
-test(
-  "duplicate memberships and unknown workspaces are rejected",
-  { skip: SKIP_REASON },
-  async () => {
-    const { execute } = createPsqlDriver({ databaseUrl: DATABASE_URL as string });
-    const userId = randomUUID();
-    const workspaceId = randomUUID();
+test("duplicate memberships and unknown workspaces are rejected", {
+  skip: SKIP_REASON,
+}, async () => {
+  const { execute } = createPsqlDriver({ databaseUrl: DATABASE_URL as string });
+  const userId = randomUUID();
+  const workspaceId = randomUUID();
 
-    /**
-     * Prefix a statement with the workspace context migration 0005 requires.
-     *
-     * `memberships` is one of the four tables under row-level security, and its
-     * policy reads `codehaven.workspace_id`. Each `execute` is its own
-     * `psql --single-transaction` process, so the setting has to travel in the
-     * same batch as the statement that needs it — a `set_config` issued in an
-     * earlier call would be gone by the next one. Without it the insert is
-     * refused with 42501 instead of reaching the constraint this test is about.
-     */
-    const inWorkspace = (sql: string): string =>
-      `select set_config('codehaven.workspace_id', '${workspaceId}', true);\n${sql}`;
+  /**
+   * Prefix a statement with the workspace context migration 0005 requires.
+   *
+   * `memberships` is one of the four tables under row-level security, and its
+   * policy reads `codehaven.workspace_id`. Each `execute` is its own
+   * `psql --single-transaction` process, so the setting has to travel in the
+   * same batch as the statement that needs it — a `set_config` issued in an
+   * earlier call would be gone by the next one. Without it the insert is
+   * refused with 42501 instead of reaching the constraint this test is about.
+   */
+  const inWorkspace = (sql: string): string =>
+    `select set_config('codehaven.workspace_id', '${workspaceId}', true);\n${sql}`;
 
-    await execute(
-      `insert into users (id, email, display_name) values ('${userId}', '${userId}@example.test', 'Test User')`,
-      "insert test user",
-    );
-    await execute(
-      `insert into workspaces (id, name, owner_user_id) values ('${workspaceId}', 'Test Workspace', '${userId}')`,
-      "insert test workspace",
-    );
-    await execute(
+  await execute(
+    `insert into users (id, email, display_name) values ('${userId}', '${userId}@example.test', 'Test User')`,
+    "insert test user",
+  );
+  await execute(
+    `insert into workspaces (id, name, owner_user_id) values ('${workspaceId}', 'Test Workspace', '${userId}')`,
+    "insert test workspace",
+  );
+  await execute(
+    inWorkspace(
+      `insert into memberships (id, workspace_id, user_id, role) values ('${randomUUID()}', '${workspaceId}', '${userId}', 'owner')`,
+    ),
+    "insert membership",
+  );
+
+  await assert.rejects(
+    execute(
       inWorkspace(
-        `insert into memberships (id, workspace_id, user_id, role) values ('${randomUUID()}', '${workspaceId}', '${userId}', 'owner')`,
+        `insert into memberships (id, workspace_id, user_id, role) values ('${randomUUID()}', '${workspaceId}', '${userId}', 'viewer')`,
       ),
-      "insert membership",
-    );
+      "insert duplicate membership",
+    ),
+    /duplicate key|unique constraint/i,
+  );
 
-    await assert.rejects(
-      execute(
-        inWorkspace(
-          `insert into memberships (id, workspace_id, user_id, role) values ('${randomUUID()}', '${workspaceId}', '${userId}', 'viewer')`,
-        ),
-        "insert duplicate membership",
+  await assert.rejects(
+    execute(
+      inWorkspace(
+        `insert into memberships (id, workspace_id, user_id, role) values ('${randomUUID()}', '${randomUUID()}', '${userId}', 'viewer')`,
       ),
-      /duplicate key|unique constraint/i,
-    );
+      "insert membership with unknown workspace",
+    ),
+    /foreign key/i,
+  );
+});
 
-    await assert.rejects(
-      execute(
-        inWorkspace(
-          `insert into memberships (id, workspace_id, user_id, role) values ('${randomUUID()}', '${randomUUID()}', '${userId}', 'viewer')`,
-        ),
-        "insert membership with unknown workspace",
-      ),
-      /foreign key/i,
-    );
-  },
-);
+test("the control plane refuses what it claims to refuse", { skip: SKIP_REASON }, async () => {
+  // The static assertions above prove the SQL *says* the right thing. This one
+  // proves the engine agrees, which is a different claim: a check constraint
+  // can be written and never applied, and a policy can be created and then
+  // ignored because the role connecting is a superuser.
+  //
+  // Everything runs in its own workspace, so the per-workspace sequence and the
+  // tenant policy are exercised against rows no other test shares.
+  const { execute } = createPsqlDriver({ databaseUrl: DATABASE_URL as string });
+  const userId = randomUUID();
+  const workspaceId = randomUUID();
+  const sessionId = randomUUID();
+  const laneId = randomUUID();
+  const stepId = randomUUID();
+  const stepTwoId = randomUUID();
+  const eventId = randomUUID();
 
-test(
-  "the control plane refuses what it claims to refuse",
-  { skip: SKIP_REASON },
-  async () => {
-    // The static assertions above prove the SQL *says* the right thing. This one
-    // proves the engine agrees, which is a different claim: a check constraint
-    // can be written and never applied, and a policy can be created and then
-    // ignored because the role connecting is a superuser.
-    //
-    // Everything runs in its own workspace, so the per-workspace sequence and the
-    // tenant policy are exercised against rows no other test shares.
-    const { execute } = createPsqlDriver({ databaseUrl: DATABASE_URL as string });
-    const userId = randomUUID();
-    const workspaceId = randomUUID();
-    const sessionId = randomUUID();
-    const laneId = randomUUID();
-    const stepId = randomUUID();
-    const stepTwoId = randomUUID();
-    const eventId = randomUUID();
+  const inWorkspace = (sql: string): string =>
+    `select set_config('codehaven.workspace_id', '${workspaceId}', true);\n${sql}`;
+  const run = (sql: string, label: string): Promise<void> => execute(inWorkspace(sql), label);
 
-    const inWorkspace = (sql: string): string =>
-      `select set_config('codehaven.workspace_id', '${workspaceId}', true);\n${sql}`;
-    const run = (sql: string, label: string): Promise<void> => execute(inWorkspace(sql), label);
+  await execute(
+    `insert into users (id, email, display_name) values ('${userId}', '${userId}@example.test', 'Control Plane')`,
+    "insert control-plane user",
+  );
+  await execute(
+    `insert into workspaces (id, name, owner_user_id) values ('${workspaceId}', 'Control Plane', '${userId}')`,
+    "insert control-plane workspace",
+  );
 
-    await execute(
-      `insert into users (id, email, display_name) values ('${userId}', '${userId}@example.test', 'Control Plane')`,
-      "insert control-plane user",
-    );
-    await execute(
-      `insert into workspaces (id, name, owner_user_id) values ('${workspaceId}', 'Control Plane', '${userId}')`,
-      "insert control-plane workspace",
-    );
-
-    await run(
-      `insert into sessions (id, workspace_id, goal, base_commit, created_by)
+  await run(
+    `insert into sessions (id, workspace_id, goal, base_commit, created_by)
        values ('${sessionId}', '${workspaceId}', 'ship CP3', '${"a".repeat(40)}', '${userId}')`,
-      "insert session",
-    );
+    "insert session",
+  );
 
-    // A goal longer than the contract's 500 and a base commit that is not an
-    // object id are both refused by the store, not only by the schema layer.
-    await assert.rejects(
-      run(
-        `insert into sessions (id, workspace_id, goal, base_commit, created_by)
+  // A goal longer than the contract's 500 and a base commit that is not an
+  // object id are both refused by the store, not only by the schema layer.
+  await assert.rejects(
+    run(
+      `insert into sessions (id, workspace_id, goal, base_commit, created_by)
          values ('${randomUUID()}', '${workspaceId}', '${"g".repeat(501)}', '${"a".repeat(40)}', '${userId}')`,
-        "insert session with an over-long goal",
-      ),
-      /check constraint/i,
-    );
-    await assert.rejects(
-      run(
-        `insert into sessions (id, workspace_id, goal, base_commit, created_by)
+      "insert session with an over-long goal",
+    ),
+    /check constraint/i,
+  );
+  await assert.rejects(
+    run(
+      `insert into sessions (id, workspace_id, goal, base_commit, created_by)
          values ('${randomUUID()}', '${workspaceId}', 'goal', 'HEAD', '${userId}')`,
-        "insert session with a symbolic base commit",
-      ),
-      /check constraint/i,
-    );
+      "insert session with a symbolic base commit",
+    ),
+    /check constraint/i,
+  );
 
-    await run(
-      `insert into session_participants (id, workspace_id, session_id, user_id, joined_as_role)
+  await run(
+    `insert into session_participants (id, workspace_id, session_id, user_id, joined_as_role)
        values ('${randomUUID()}', '${workspaceId}', '${sessionId}', '${userId}', 'owner')`,
-      "insert participant",
-    );
-    await assert.rejects(
-      run(
-        `insert into session_participants (id, workspace_id, session_id, user_id, joined_as_role)
+    "insert participant",
+  );
+  await assert.rejects(
+    run(
+      `insert into session_participants (id, workspace_id, session_id, user_id, joined_as_role)
          values ('${randomUUID()}', '${workspaceId}', '${sessionId}', '${userId}', 'editor')`,
-        "insert duplicate participant",
-      ),
-      /duplicate key|unique constraint/i,
-    );
+      "insert duplicate participant",
+    ),
+    /duplicate key|unique constraint/i,
+  );
 
-    await run(
-      `insert into lanes (id, workspace_id, session_id, actor_id, provider_id, capabilities)
+  await run(
+    `insert into lanes (id, workspace_id, session_id, actor_id, provider_id, capabilities)
        values ('${laneId}', '${workspaceId}', '${sessionId}', '${userId}', 'opencode', '{"structuredEvents":true}'::jsonb)`,
-      "insert lane",
-    );
-    await assert.rejects(
-      run(`update lanes set coordination_state = 'thinking' where id = '${laneId}'`, "bad lane state"),
-      /check constraint/i,
-    );
+    "insert lane",
+  );
+  await assert.rejects(
+    run(
+      `update lanes set coordination_state = 'thinking' where id = '${laneId}'`,
+      "bad lane state",
+    ),
+    /check constraint/i,
+  );
 
-    await run(
-      `insert into plan_steps (id, workspace_id, session_id, lane_id, ordinal, title, created_by)
+  await run(
+    `insert into plan_steps (id, workspace_id, session_id, lane_id, ordinal, title, created_by)
        values ('${stepId}', '${workspaceId}', '${sessionId}', '${laneId}', 0, 'first', '${userId}')`,
-      "insert plan step",
-    );
-    await run(
-      `insert into plan_steps (id, workspace_id, session_id, lane_id, ordinal, title, created_by)
+    "insert plan step",
+  );
+  await run(
+    `insert into plan_steps (id, workspace_id, session_id, lane_id, ordinal, title, created_by)
        values ('${stepTwoId}', '${workspaceId}', '${sessionId}', '${laneId}', 1, 'second', '${userId}')`,
-      "insert second plan step",
-    );
+    "insert second plan step",
+  );
 
-    // The D3 write shape, asserted where it matters: a stale version must match
-    // zero rows rather than overwrite the newer one. psql reports no row count,
-    // so the count is asserted inside the script.
-    await run(
-      `update plan_steps set title = 'first (edited)', version = version + 1
+  // The D3 write shape, asserted where it matters: a stale version must match
+  // zero rows rather than overwrite the newer one. psql reports no row count,
+  // so the count is asserted inside the script.
+  await run(
+    `update plan_steps set title = 'first (edited)', version = version + 1
        where id = '${stepId}' and version = 1;
        do $$
        declare affected integer;
@@ -524,71 +525,71 @@ test(
            raise exception 'a stale plan-step write matched % row(s)', affected;
          end if;
        end $$`,
-      "refuse a stale plan-step write",
-    );
+    "refuse a stale plan-step write",
+  );
 
-    await run(
-      `insert into step_dependencies (id, workspace_id, session_id, step_id, depends_on_step_id)
+  await run(
+    `insert into step_dependencies (id, workspace_id, session_id, step_id, depends_on_step_id)
        values ('${randomUUID()}', '${workspaceId}', '${sessionId}', '${stepTwoId}', '${stepId}')`,
-      "insert dependency",
-    );
-    await assert.rejects(
-      run(
-        `insert into step_dependencies (id, workspace_id, session_id, step_id, depends_on_step_id)
+    "insert dependency",
+  );
+  await assert.rejects(
+    run(
+      `insert into step_dependencies (id, workspace_id, session_id, step_id, depends_on_step_id)
          values ('${randomUUID()}', '${workspaceId}', '${sessionId}', '${stepId}', '${stepId}')`,
-        "insert self-dependency",
-      ),
-      /check constraint/i,
-    );
+      "insert self-dependency",
+    ),
+    /check constraint/i,
+  );
 
-    // Both sequences: per-workspace for the cursor, per-session for the engine.
-    await run(
-      `insert into activity_events
+  // Both sequences: per-workspace for the cursor, per-session for the engine.
+  await run(
+    `insert into activity_events
          (id, workspace_id, session_id, lane_id, actor_id, type, schema_version,
           workspace_sequence, session_sequence, occurred_at)
        values ('${eventId}', '${workspaceId}', '${sessionId}', '${laneId}', '${userId}',
           'intent.published', 1, 1, 1, now())`,
-      "insert first activity event",
-    );
-    await assert.rejects(
-      run(
-        `insert into activity_events
+    "insert first activity event",
+  );
+  await assert.rejects(
+    run(
+      `insert into activity_events
            (id, workspace_id, session_id, actor_id, type, schema_version,
             workspace_sequence, session_sequence, occurred_at)
          values ('${randomUUID()}', '${workspaceId}', '${sessionId}', '${userId}',
             'claim.requested', 1, 1, 2, now())`,
-        "insert an event reusing the workspace sequence",
-      ),
-      /duplicate key|unique constraint/i,
-    );
-    await assert.rejects(
-      run(
-        `insert into activity_events
+      "insert an event reusing the workspace sequence",
+    ),
+    /duplicate key|unique constraint/i,
+  );
+  await assert.rejects(
+    run(
+      `insert into activity_events
            (id, workspace_id, session_id, actor_id, type, schema_version,
             workspace_sequence, session_sequence, occurred_at)
          values ('${randomUUID()}', '${workspaceId}', '${sessionId}', '${userId}',
             'claim.requested', 1, 2, 1, now())`,
-        "insert an event reusing the session sequence",
-      ),
-      /duplicate key|unique constraint/i,
-    );
-    await assert.rejects(
-      run(
-        `insert into activity_events
+      "insert an event reusing the session sequence",
+    ),
+    /duplicate key|unique constraint/i,
+  );
+  await assert.rejects(
+    run(
+      `insert into activity_events
            (id, workspace_id, session_id, actor_id, type, schema_version,
             workspace_sequence, session_sequence, occurred_at)
          values ('${eventId}', '${workspaceId}', '${sessionId}', '${userId}',
             'intent.published', 1, 3, 3, now())`,
-        "insert a replayed event id",
-      ),
-      /duplicate key|unique constraint/i,
-    );
+      "insert a replayed event id",
+    ),
+    /duplicate key|unique constraint/i,
+  );
 
-    // Append-only, at the command level: no UPDATE and no DELETE policy means
-    // the statements affect zero rows. An event log that can be rewritten lets a
-    // writer change what a peer has already been told happened.
-    await run(
-      `do $$
+  // Append-only, at the command level: no UPDATE and no DELETE policy means
+  // the statements affect zero rows. An event log that can be rewritten lets a
+  // writer change what a peer has already been told happened.
+  await run(
+    `do $$
        declare affected integer;
        begin
          update activity_events set type = 'tampered';
@@ -602,28 +603,27 @@ test(
            raise exception 'activity_events accepted % delete(s)', affected;
          end if;
        end $$`,
-      "refuse rewriting the event log",
-    );
+    "refuse rewriting the event log",
+  );
 
-    await run(
-      `insert into outbox_events (id, workspace_id, event_id)
+  await run(
+    `insert into outbox_events (id, workspace_id, event_id)
        values ('${randomUUID()}', '${workspaceId}', '${eventId}')`,
-      "insert outbox row",
-    );
-    await assert.rejects(
-      run(
-        `insert into outbox_events (id, workspace_id, event_id)
+    "insert outbox row",
+  );
+  await assert.rejects(
+    run(
+      `insert into outbox_events (id, workspace_id, event_id)
          values ('${randomUUID()}', '${workspaceId}', '${eventId}')`,
-        "insert a second outbox row for one event",
-      ),
-      /duplicate key|unique constraint/i,
-    );
-    await assert.rejects(
-      run(
-        `update outbox_events set status = 'delivered' where event_id = '${eventId}'`,
-        "mark delivered with no delivery time",
-      ),
-      /check constraint/i,
-    );
-  },
-);
+      "insert a second outbox row for one event",
+    ),
+    /duplicate key|unique constraint/i,
+  );
+  await assert.rejects(
+    run(
+      `update outbox_events set status = 'delivered' where event_id = '${eventId}'`,
+      "mark delivered with no delivery time",
+    ),
+    /check constraint/i,
+  );
+});

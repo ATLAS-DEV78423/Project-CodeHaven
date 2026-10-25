@@ -45,9 +45,8 @@ const createFakeExecutor = (
     if (label === options.failOn) {
       throw new Error(`executor refused ${label}`);
     }
-    const recorded = /insert into schema_migrations \(version, name, applied_at\) values \('(\d{4})'/.exec(
-      sql,
-    );
+    const recorded =
+      /insert into schema_migrations \(version, name, applied_at\) values \('(\d{4})'/.exec(sql);
     const version = recorded?.[1];
     if (version !== undefined) {
       applied.add(version);
@@ -88,11 +87,7 @@ test("applies migrations in ascending version order and records each one", async
   );
 
   // Each migration call carries the whole file plus its ledger insert, in that order.
-  const bodies = [
-    "select 'first';\nselect 'first again';",
-    "select 'second';",
-    "select 'tenth';",
-  ];
+  const bodies = ["select 'first';\nselect 'first again';", "select 'second';", "select 'tenth';"];
   fake.calls.slice(1).forEach((call, index) => {
     assert.ok(call.sql.startsWith(`${bodies[index] as string}\n;\n`), call.label);
     assert.match(call.sql, /insert into schema_migrations \(version, name, applied_at\) values \(/);

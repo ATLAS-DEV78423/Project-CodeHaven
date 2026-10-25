@@ -109,7 +109,10 @@ test("the memory half is the package's approved memory, not a re-selection", () 
       entry.status,
     ]),
   );
-  assert.equal(preview.entries[0]?.statement, "The index is a cache and may be rebuilt at any time.");
+  assert.equal(
+    preview.entries[0]?.statement,
+    "The index is a cache and may be rebuilt at any time.",
+  );
   assert.equal(preview.entries[0]?.removed, false);
 });
 
@@ -124,10 +127,7 @@ test("the server's exclusions are shown as the server's", () => {
 
   // The proposed memory is not offered, and it is not silently dropped either:
   // the package says why, and the preview repeats the server's answer verbatim.
-  assert.deepEqual(
-    preview.excluded,
-    memoryPackage.excluded,
-  );
+  assert.deepEqual(preview.excluded, memoryPackage.excluded);
   assert.deepEqual(
     preview.excluded.map((entry) => [entry.memoryId, entry.reason]),
     [[PROPOSED_ID, "not_approved"]],
@@ -159,7 +159,10 @@ test("a removal marks the row and drops its bytes, and the two budgets stay apar
   const memoryPackage = buildAgentStartMemoryPackage(options());
   const preview = previewFromPackage({
     memoryPackage,
-    localIndexHits: [hit(), hit({ id: "src/b.ts#5-6", path: "src/b.ts", startLine: 5, endLine: 6 })],
+    localIndexHits: [
+      hit(),
+      hit({ id: "src/b.ts#5-6", path: "src/b.ts", startLine: 5, endLine: 6 }),
+    ],
     removedHitIds: ["src/a.ts#1-2"],
   });
 

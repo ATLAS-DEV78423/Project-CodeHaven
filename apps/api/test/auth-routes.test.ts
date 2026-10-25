@@ -238,12 +238,8 @@ const refresh = (api: Api, refreshToken: string): Promise<JsonResponse> =>
 const requestOtp = (api: Api, email: string, purpose: string): Promise<JsonResponse> =>
   postJson(`${api.baseUrl}/v1/auth/otp/request`, { email, purpose });
 
-const verifyOtp = (
-  api: Api,
-  email: string,
-  code: string,
-  purpose: string,
-): Promise<JsonResponse> => postJson(`${api.baseUrl}/v1/auth/otp/verify`, { email, code, purpose });
+const verifyOtp = (api: Api, email: string, code: string, purpose: string): Promise<JsonResponse> =>
+  postJson(`${api.baseUrl}/v1/auth/otp/verify`, { email, code, purpose });
 
 test("the create-account flow: register, verify, a user-scoped session, create, select", async (t) => {
   const api = await startApi(t);
@@ -316,7 +312,10 @@ test("the create-account flow: register, verify, a user-scoped session, create, 
   const device = api.store.devices.get(session.deviceId);
   assert.equal(device?.workspaceId, workspaceId);
   assert.equal(device?.role, "owner");
-  assert.equal(api.store.memberships.get(membershipKey(session.userId, workspaceId))?.role, "owner");
+  assert.equal(
+    api.store.memberships.get(membershipKey(session.userId, workspaceId))?.role,
+    "owner",
+  );
 });
 
 test("sign-in issues a session after verification, and every refusal shares one envelope", async (t) => {

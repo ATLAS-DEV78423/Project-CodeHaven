@@ -39,11 +39,7 @@ type JsonResponse = { readonly status: number; readonly body: unknown };
 const readJson = (response: Response): Promise<JsonResponse> =>
   response.json().then((body: unknown) => ({ status: response.status, body }));
 
-const post = (
-  url: string,
-  body: unknown,
-  token?: string,
-): Promise<JsonResponse> => {
+const post = (url: string, body: unknown, token?: string): Promise<JsonResponse> => {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token !== undefined) {
     headers.authorization = `Bearer ${token}`;
@@ -165,10 +161,7 @@ type Stream = {
  * A frame is everything between two blank lines, so `data:` and `id:` lines stay
  * together — which is what makes the assertions readable.
  */
-const openStream = async (
-  url: string,
-  headers: Record<string, string> = {},
-): Promise<Stream> => {
+const openStream = async (url: string, headers: Record<string, string> = {}): Promise<Stream> => {
   const controller = new AbortController();
   const response = await fetch(url, { headers, signal: controller.signal });
   const status = response.status;
@@ -351,9 +344,7 @@ test("a removed member is refused at subscribe, before any frame", async (t) => 
   assert.ok(live);
   api.memberships.memberships.set(key, { ...live, removedAt: START });
 
-  const response = await fetch(
-    `${api.baseUrl}/v1/workspaces/${WORKSPACE}/events?ticket=${ticket}`,
-  );
+  const response = await fetch(`${api.baseUrl}/v1/workspaces/${WORKSPACE}/events?ticket=${ticket}`);
   assert.equal(response.status, 403);
   assert.deepEqual(await response.json(), FORBIDDEN);
 });

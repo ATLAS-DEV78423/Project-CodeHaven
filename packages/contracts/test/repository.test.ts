@@ -119,9 +119,7 @@ test("a checkout with one remote is ready to confirm", () => {
   assert.equal(identity.remoteUrl, "github.com/codehaven/haven");
   assert.equal(identity.defaultBranch, "main");
   assert.equal(identity.headCommit, SHA);
-  assert.deepEqual(identity.remotes, [
-    { name: "origin", url: "github.com/codehaven/haven" },
-  ]);
+  assert.deepEqual(identity.remotes, [{ name: "origin", url: "github.com/codehaven/haven" }]);
   assert.equal(repositoryIdentitySchema.safeParse(identity).success, true);
 });
 

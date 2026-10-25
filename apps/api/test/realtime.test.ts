@@ -39,7 +39,10 @@ const UNSUPPORTED_REALTIME = {
 const iso = (offsetMs: number): string => new Date(Date.parse(START) + offsetMs).toISOString();
 
 /** A clock stuck at `START + offsetMs`, so every lifetime is exact. */
-const at = (offsetMs: number): (() => Date) => () => new Date(Date.parse(START) + offsetMs);
+const at =
+  (offsetMs: number): (() => Date) =>
+  () =>
+    new Date(Date.parse(START) + offsetMs);
 
 const claimsFor = (ticketId: string): RealtimeTicket => ({
   ticketId,
@@ -298,7 +301,8 @@ const mintSession = async (
   input: { readonly workspaceId?: WorkspaceId; readonly role?: WorkspaceRole },
 ): Promise<{ readonly accessToken: string; readonly deviceId: DeviceId }> => {
   deviceCounter += 1;
-  const deviceId = `44444444-4444-4444-8444-${deviceCounter.toString(16).padStart(12, "0")}` as DeviceId;
+  const deviceId =
+    `44444444-4444-4444-8444-${deviceCounter.toString(16).padStart(12, "0")}` as DeviceId;
   const issued = await api.tokens.issue({
     deviceId,
     userId: USER,

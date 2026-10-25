@@ -186,7 +186,10 @@ export const createControlPlaneReader = (client: ApiClient): ControlPlaneReader 
       client.get(request.accessToken, `${workspace}/sessions/${session}/lanes`),
       client.get(request.accessToken, `${workspace}/sessions/${session}/plan`),
       client.get(request.accessToken, `${workspace}/activity?after=0`),
-      client.get(request.accessToken, `${workspace}/sessions/${session}/comments?includeResolved=true`),
+      client.get(
+        request.accessToken,
+        `${workspace}/sessions/${session}/comments?includeResolved=true`,
+      ),
       client.get(request.accessToken, `${workspace}/presence?sessionId=${session}`),
     ]);
     for (const read of reads) {

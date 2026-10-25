@@ -147,8 +147,7 @@ export const createRoleMemoryPolicy = (options: {
       if (isPrivate(item.scope)) {
         return decideScope(caller, item.scope, "write", ownerOf(item));
       }
-      return authorize(caller, action, { kind: "memory", workspaceId: caller.workspaceId })
-        .allowed;
+      return authorize(caller, action, { kind: "memory", workspaceId: caller.workspaceId }).allowed;
     };
 
   return {

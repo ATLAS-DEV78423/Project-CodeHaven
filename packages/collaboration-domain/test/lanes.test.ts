@@ -125,10 +125,7 @@ const carryPrivateField = (word: string): LaneJoinInput => {
   return input as unknown as LaneJoinInput;
 };
 
-const expectRejection = (
-  result: LaneResult<LaneRecord>,
-  code: LaneRejectionCode,
-): void => {
+const expectRejection = (result: LaneResult<LaneRecord>, code: LaneRejectionCode): void => {
   assert.equal(result.status, "rejected");
   if (result.status === "rejected") assert.equal(result.code, code);
 };
@@ -168,10 +165,7 @@ const intentInput = (laneId: LaneId, actorId: UserId): IntentInput => ({
 test("rejects a join input that is not an object", () => {
   const registry = createLaneRegistry(openSession(), clock(JOINED_AT));
   for (const candidate of [null, undefined, "lane", 42, []]) {
-    expectRejection(
-      registry.join(candidate as unknown as LaneJoinInput),
-      "invalid-lane",
-    );
+    expectRejection(registry.join(candidate as unknown as LaneJoinInput), "invalid-lane");
   }
   assert.deepEqual(registry.lanes(), []);
 });
@@ -186,7 +180,10 @@ test("rejects a lane id the contracts schema refuses", () => {
 test("rejects an actor id the contracts schema refuses", () => {
   const registry = createLaneRegistry(openSession(), clock(JOINED_AT));
   expectRejection(registry.join(joinInput(ALEX_LANE, "not-a-user" as UserId)), "invalid-actor");
-  expectRejection(registry.join(joinInput(ALEX_LANE, undefined as unknown as UserId)), "invalid-actor");
+  expectRejection(
+    registry.join(joinInput(ALEX_LANE, undefined as unknown as UserId)),
+    "invalid-actor",
+  );
 });
 
 test("rejects a provider id the contracts schema refuses", () => {

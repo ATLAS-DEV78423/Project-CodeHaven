@@ -14,7 +14,9 @@ import {
  * thenable; this one settles immediately, which is what lets the toggle tests
  * be about the toggle rather than about a queue.
  */
-const createStore = (initial: readonly string[] = []): ExclusionStore & { readonly written: string[][] } => {
+const createStore = (
+  initial: readonly string[] = [],
+): ExclusionStore & { readonly written: string[][] } => {
   let current: readonly string[] = [...initial];
   const written: string[][] = [];
   return {

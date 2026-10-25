@@ -152,17 +152,39 @@ const SYMBOL_PATTERNS: readonly {
   readonly pattern: RegExp;
   readonly kind: SymbolKind;
 }[] = [
-  { pattern: /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([\p{L}_$][\p{L}\p{N}_$]*)/u, kind: "class" },
-  { pattern: /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?interface\s+([\p{L}_$][\p{L}\p{N}_$]*)/u, kind: "interface" },
+  {
+    pattern: /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([\p{L}_$][\p{L}\p{N}_$]*)/u,
+    kind: "class",
+  },
+  {
+    pattern:
+      /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?interface\s+([\p{L}_$][\p{L}\p{N}_$]*)/u,
+    kind: "interface",
+  },
   { pattern: /^\s*(?:export\s+)?type\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*=/u, kind: "type" },
   { pattern: /^\s*(?:export\s+)?(?:const\s+)?enum\s+([\p{L}_$][\p{L}\p{N}_$]*)/u, kind: "enum" },
-  { pattern: /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s+([\p{L}_$][\p{L}\p{N}_$]*)/u, kind: "function" },
-  { pattern: /^\s*(?:export\s+)?(?:const|let|var)\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*=\s*(?:async\s*)?(?:\(|function\b)/u, kind: "function" },
-  { pattern: /^\s*(?:export\s+)?(?:const|let|var)\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*[:=]/u, kind: "variable" },
+  {
+    pattern:
+      /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s+([\p{L}_$][\p{L}\p{N}_$]*)/u,
+    kind: "function",
+  },
+  {
+    pattern:
+      /^\s*(?:export\s+)?(?:const|let|var)\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*=\s*(?:async\s*)?(?:\(|function\b)/u,
+    kind: "function",
+  },
+  {
+    pattern: /^\s*(?:export\s+)?(?:const|let|var)\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*[:=]/u,
+    kind: "variable",
+  },
   // Python
   { pattern: /^\s*(?:async\s+)?def\s+([\p{L}_][\p{L}\p{N}_]*)/u, kind: "function" },
   // Rust
-  { pattern: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([\p{L}_][\p{L}\p{N}_]*)/u, kind: "function" },
+  {
+    pattern:
+      /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([\p{L}_][\p{L}\p{N}_]*)/u,
+    kind: "function",
+  },
   { pattern: /^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([\p{L}_][\p{L}\p{N}_]*)/u, kind: "struct" },
   { pattern: /^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+([\p{L}_][\p{L}\p{N}_]*)/u, kind: "trait" },
   // Go

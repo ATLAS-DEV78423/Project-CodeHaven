@@ -288,7 +288,10 @@ test("a member of another workspace cannot reach a session by its id", async (t)
   assert.equal((await post(sessionsUrl(api), createBody(), ownerToken)).status, 201);
 
   // The path names OTHER_WORKSPACE, where this caller holds no membership.
-  const foreign = await get(sessionUrl(api, SESSION).replace(WORKSPACE, OTHER_WORKSPACE), ownerToken);
+  const foreign = await get(
+    sessionUrl(api, SESSION).replace(WORKSPACE, OTHER_WORKSPACE),
+    ownerToken,
+  );
 
   assert.equal(foreign.status, 403);
   assert.deepEqual(foreign.body, FORBIDDEN);
@@ -324,11 +327,7 @@ test("participants are added, refused and removed over HTTP", async (t) => {
   assert.equal(stranger.status, 404);
   assert.deepEqual(stranger.body, NOT_FOUND);
 
-  const removed = await post(
-    `${sessionUrl(api)}/participants/${EDITOR}/remove`,
-    {},
-    ownerToken,
-  );
+  const removed = await post(`${sessionUrl(api)}/participants/${EDITOR}/remove`, {}, ownerToken);
   assert.equal(removed.status, 200);
   const after = asSessionView(removed.body);
   assert.ok(after.participants.find((entry) => entry.userId === EDITOR)?.removedAt);
@@ -369,7 +368,11 @@ test("a lane joins, reports status and leaves", async (t) => {
   assert.equal(lane.agentStatus, "idle");
   assert.equal(lane.coordinationState, "active");
 
-  const working = await post(`${sessionUrl(api)}/lanes/${LANE}/status`, { status: "working" }, ownerToken);
+  const working = await post(
+    `${sessionUrl(api)}/lanes/${LANE}/status`,
+    { status: "working" },
+    ownerToken,
+  );
   assert.equal(working.status, 200);
   assert.equal(asLane(working.body).agentStatus, "working");
   assert.equal(asLane(working.body).coordinationState, "active");
@@ -384,7 +387,11 @@ test("a lane joins, reports status and leaves", async (t) => {
   assert.ok(asLane(left.body).leftAt);
 
   // A heartbeat that arrives after the leave is a conflict, not a resurrection.
-  const stale = await post(`${sessionUrl(api)}/lanes/${LANE}/status`, { status: "idle" }, ownerToken);
+  const stale = await post(
+    `${sessionUrl(api)}/lanes/${LANE}/status`,
+    { status: "idle" },
+    ownerToken,
+  );
   assert.equal(stale.status, 409);
   assert.deepEqual(stale.body, CONFLICT);
 });
@@ -511,7 +518,11 @@ test("a viewer reads a session and its lanes but changes nothing", async (t) => 
 
   const join = await post(
     `${sessionUrl(api)}/lanes`,
-    { laneId: "99999999-9999-4999-8999-999999999999", providerId: "opencode", capabilities: CAPABILITIES },
+    {
+      laneId: "99999999-9999-4999-8999-999999999999",
+      providerId: "opencode",
+      capabilities: CAPABILITIES,
+    },
     viewerToken,
   );
   assert.equal(join.status, 403);

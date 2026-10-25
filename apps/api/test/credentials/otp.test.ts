@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createMemoryChallengePort, type MemoryChallengePort } from "../../src/adapters/memory-credentials.ts";
+import {
+  createMemoryChallengePort,
+  type MemoryChallengePort,
+} from "../../src/adapters/memory-credentials.ts";
 import {
   generateOtpCode,
   OTP_LENGTH,
@@ -26,11 +29,7 @@ const setup = () => {
     advance: (ms: number): void => {
       clock = new Date(clock.getTime() + ms);
     },
-    issue: (
-      normalizedEmail: string,
-      purpose: OtpPurpose = "email_verification",
-      ttlMs?: number,
-    ) =>
+    issue: (normalizedEmail: string, purpose: OtpPurpose = "email_verification", ttlMs?: number) =>
       port.issue({
         normalizedEmail,
         purpose,
@@ -38,12 +37,7 @@ const setup = () => {
         hmacKey: KEY,
         ...(ttlMs === undefined ? {} : { ttlMs }),
       }),
-    consume: (
-      normalizedEmail: string,
-      purpose: OtpPurpose,
-      code: string,
-      maxAttempts?: number,
-    ) =>
+    consume: (normalizedEmail: string, purpose: OtpPurpose, code: string, maxAttempts?: number) =>
       port.consume({
         normalizedEmail,
         purpose,
@@ -52,12 +46,8 @@ const setup = () => {
         hmacKey: KEY,
         ...(maxAttempts === undefined ? {} : { maxAttempts }),
       }),
-    consumeWithKey: (
-      normalizedEmail: string,
-      purpose: OtpPurpose,
-      code: string,
-      hmacKey: string,
-    ) => port.consume({ normalizedEmail, purpose, code, now: () => clock, hmacKey }),
+    consumeWithKey: (normalizedEmail: string, purpose: OtpPurpose, code: string, hmacKey: string) =>
+      port.consume({ normalizedEmail, purpose, code, now: () => clock, hmacKey }),
     /** A code that is certainly not the issued one. */
     wrongCodeFor: (code: string): string => (code === "000000" ? "000001" : "000000"),
   };

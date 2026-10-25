@@ -395,7 +395,12 @@ test("a memory approval cannot be appended by an editor", async () => {
       intentId: "cccc3333-cccc-4ccc-8ccc-cccc3333cccc",
       laneId: LANE,
       resourceKey: "memory:fact-1",
-      resource: { kind: "memory" as const, key: "fact-1", operation: "write" as const, mode: "shared" as const },
+      resource: {
+        kind: "memory" as const,
+        key: "fact-1",
+        operation: "write" as const,
+        mode: "shared" as const,
+      },
       requestedAt: START,
       updatedAt: START,
       memoryId: "dddd4444-dddd-4ddd-8ddd-dddd4444dddd",

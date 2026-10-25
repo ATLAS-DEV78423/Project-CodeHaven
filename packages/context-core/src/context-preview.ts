@@ -134,8 +134,14 @@ export const applyPreviewRemovals = (
     ...preview,
     entries,
     indexHits,
-    approxBytes: entries.reduce((total, entry) => total + (entry.removed ? 0 : entry.approxBytes), 0),
-    indexApproxBytes: indexHits.reduce((total, hit) => total + (hit.removed ? 0 : hit.approxBytes), 0),
+    approxBytes: entries.reduce(
+      (total, entry) => total + (entry.removed ? 0 : entry.approxBytes),
+      0,
+    ),
+    indexApproxBytes: indexHits.reduce(
+      (total, hit) => total + (hit.removed ? 0 : hit.approxBytes),
+      0,
+    ),
   };
 };
 

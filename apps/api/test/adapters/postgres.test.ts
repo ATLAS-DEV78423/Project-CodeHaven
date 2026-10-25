@@ -151,177 +151,165 @@ const storedDevice = (options: {
 
 const hashOf = (token: string): string => createHash("sha256").update(token, "utf8").digest("hex");
 
-test(
-  "a saved device round-trips and is found by access hash and by refresh hash",
-  { skip: SKIP_REASON },
-  async () => {
-    const userId = randomUUID() as UserId;
-    const workspaceId = randomUUID() as WorkspaceId;
-    await seed({ userId, workspaceId, role: "editor" });
+test("a saved device round-trips and is found by access hash and by refresh hash", {
+  skip: SKIP_REASON,
+}, async () => {
+  const userId = randomUUID() as UserId;
+  const workspaceId = randomUUID() as WorkspaceId;
+  await seed({ userId, workspaceId, role: "editor" });
 
-    const device = storedDevice({
-      deviceId: randomUUID() as DeviceId,
-      userId,
-      workspaceId,
-      accessToken: rawToken(),
-      refreshToken: rawToken(),
-    });
-    const { devices } = createPostgresPorts({ pool: db() });
-    await devices.saveDevice(device);
+  const device = storedDevice({
+    deviceId: randomUUID() as DeviceId,
+    userId,
+    workspaceId,
+    accessToken: rawToken(),
+    refreshToken: rawToken(),
+  });
+  const { devices } = createPostgresPorts({ pool: db() });
+  await devices.saveDevice(device);
 
-    assert.deepEqual(await devices.findDeviceByAccessHash(device.tokenHash), device);
-    assert.deepEqual(await devices.findDeviceByRefreshHash(device.refreshHash), device);
-    assert.equal(await devices.findDeviceByAccessHash(hash()), undefined);
-  },
-);
+  assert.deepEqual(await devices.findDeviceByAccessHash(device.tokenHash), device);
+  assert.deepEqual(await devices.findDeviceByRefreshHash(device.refreshHash), device);
+  assert.equal(await devices.findDeviceByAccessHash(hash()), undefined);
+});
 
-test(
-  "rotateDevice is a compare-and-swap: two concurrent rotations, one winner",
-  { skip: SKIP_REASON },
-  async () => {
-    const userId = randomUUID() as UserId;
-    const workspaceId = randomUUID() as WorkspaceId;
-    await seed({ userId, workspaceId, role: "editor" });
+test("rotateDevice is a compare-and-swap: two concurrent rotations, one winner", {
+  skip: SKIP_REASON,
+}, async () => {
+  const userId = randomUUID() as UserId;
+  const workspaceId = randomUUID() as WorkspaceId;
+  await seed({ userId, workspaceId, role: "editor" });
 
-    const device = storedDevice({
-      deviceId: randomUUID() as DeviceId,
-      userId,
-      workspaceId,
-      accessToken: rawToken(),
-      refreshToken: rawToken(),
-    });
-    const { devices } = createPostgresPorts({ pool: db() });
-    await devices.saveDevice(device);
+  const device = storedDevice({
+    deviceId: randomUUID() as DeviceId,
+    userId,
+    workspaceId,
+    accessToken: rawToken(),
+    refreshToken: rawToken(),
+  });
+  const { devices } = createPostgresPorts({ pool: db() });
+  await devices.saveDevice(device);
 
-    const first = { ...device, tokenHash: hash(), refreshHash: hash() };
-    const second = { ...device, tokenHash: hash(), refreshHash: hash() };
+  const first = { ...device, tokenHash: hash(), refreshHash: hash() };
+  const second = { ...device, tokenHash: hash(), refreshHash: hash() };
 
-    // Both updates race on the same row; the second blocks on the row lock,
-    // then re-evaluates `refresh_hash = $6` against the rotated row and
-    // matches nothing. Exactly one pair is ever minted from one token.
-    const results = await Promise.all([
-      devices.rotateDevice(first, { refreshHash: device.refreshHash }),
-      devices.rotateDevice(second, { refreshHash: device.refreshHash }),
-    ]);
+  // Both updates race on the same row; the second blocks on the row lock,
+  // then re-evaluates `refresh_hash = $6` against the rotated row and
+  // matches nothing. Exactly one pair is ever minted from one token.
+  const results = await Promise.all([
+    devices.rotateDevice(first, { refreshHash: device.refreshHash }),
+    devices.rotateDevice(second, { refreshHash: device.refreshHash }),
+  ]);
 
-    assert.equal(
-      results.filter((ok) => ok).length,
-      1,
-      "exactly one of two concurrent rotations may win",
-    );
-    const winner = results[0] === true ? first : second;
-    assert.deepEqual(await devices.findDeviceByRefreshHash(winner.refreshHash), winner);
+  assert.equal(
+    results.filter((ok) => ok).length,
+    1,
+    "exactly one of two concurrent rotations may win",
+  );
+  const winner = results[0] === true ? first : second;
+  assert.deepEqual(await devices.findDeviceByRefreshHash(winner.refreshHash), winner);
 
-    // The presented refresh token is spent: it neither rotates nor resolves.
-    assert.equal(await devices.findDeviceByRefreshHash(device.refreshHash), undefined);
-    assert.equal(await devices.rotateDevice(second, { refreshHash: device.refreshHash }), false);
-  },
-);
+  // The presented refresh token is spent: it neither rotates nor resolves.
+  assert.equal(await devices.findDeviceByRefreshHash(device.refreshHash), undefined);
+  assert.equal(await devices.rotateDevice(second, { refreshHash: device.refreshHash }), false);
+});
 
-test(
-  "a revoked device is still findable; the service layer refuses it",
-  { skip: SKIP_REASON },
-  async () => {
-    const userId = randomUUID() as UserId;
-    const workspaceId = randomUUID() as WorkspaceId;
-    await seed({ userId, workspaceId, role: "editor" });
+test("a revoked device is still findable; the service layer refuses it", {
+  skip: SKIP_REASON,
+}, async () => {
+  const userId = randomUUID() as UserId;
+  const workspaceId = randomUUID() as WorkspaceId;
+  await seed({ userId, workspaceId, role: "editor" });
 
-    const accessToken = rawToken();
-    const device = storedDevice({
-      deviceId: randomUUID() as DeviceId,
-      userId,
-      workspaceId,
-      accessToken,
-      refreshToken: rawToken(),
-    });
-    const ports = createPostgresPorts({ pool: db() });
-    await ports.devices.saveDevice(device);
+  const accessToken = rawToken();
+  const device = storedDevice({
+    deviceId: randomUUID() as DeviceId,
+    userId,
+    workspaceId,
+    accessToken,
+    refreshToken: rawToken(),
+  });
+  const ports = createPostgresPorts({ pool: db() });
+  await ports.devices.saveDevice(device);
 
-    await ports.devices.revokeDevice(device.deviceId, new Date().toISOString());
+  await ports.devices.revokeDevice(device.deviceId, new Date().toISOString());
 
-    // The port still returns the row; refusing it is the token service's job.
-    const found = await ports.devices.findDeviceByAccessHash(device.tokenHash);
-    assert.ok(found !== undefined);
-    assert.ok(found.revokedAt !== undefined);
+  // The port still returns the row; refusing it is the token service's job.
+  const found = await ports.devices.findDeviceByAccessHash(device.tokenHash);
+  assert.ok(found !== undefined);
+  assert.ok(found.revokedAt !== undefined);
 
-    const tokens = createTokenService({ port: ports.devices, now: () => new Date() });
-    assert.equal(await tokens.verifyAccess(accessToken), undefined);
-  },
-);
+  const tokens = createTokenService({ port: ports.devices, now: () => new Date() });
+  assert.equal(await tokens.verifyAccess(accessToken), undefined);
+});
 
-test(
-  "a device whose membership was removed surfaces removedAt",
-  { skip: SKIP_REASON },
-  async () => {
-    const userId = randomUUID() as UserId;
-    const workspaceId = randomUUID() as WorkspaceId;
-    const removedAt = new Date().toISOString();
-    await seed({ userId, workspaceId, role: "editor", removedAt });
+test("a device whose membership was removed surfaces removedAt", {
+  skip: SKIP_REASON,
+}, async () => {
+  const userId = randomUUID() as UserId;
+  const workspaceId = randomUUID() as WorkspaceId;
+  const removedAt = new Date().toISOString();
+  await seed({ userId, workspaceId, role: "editor", removedAt });
 
-    const accessToken = rawToken();
-    const device = storedDevice({
-      deviceId: randomUUID() as DeviceId,
-      userId,
-      workspaceId,
-      accessToken,
-      refreshToken: rawToken(),
-    });
-    const ports = createPostgresPorts({ pool: db() });
-    await ports.devices.saveDevice(device);
+  const accessToken = rawToken();
+  const device = storedDevice({
+    deviceId: randomUUID() as DeviceId,
+    userId,
+    workspaceId,
+    accessToken,
+    refreshToken: rawToken(),
+  });
+  const ports = createPostgresPorts({ pool: db() });
+  await ports.devices.saveDevice(device);
 
-    const found = await ports.devices.findDeviceByAccessHash(device.tokenHash);
-    assert.ok(found !== undefined);
-    assert.equal(found.removedAt, removedAt);
+  const found = await ports.devices.findDeviceByAccessHash(device.tokenHash);
+  assert.ok(found !== undefined);
+  assert.equal(found.removedAt, removedAt);
 
-    const tokens = createTokenService({ port: ports.devices, now: () => new Date() });
-    assert.equal(await tokens.verifyAccess(accessToken), undefined);
-  },
-);
+  const tokens = createTokenService({ port: ports.devices, now: () => new Date() });
+  assert.equal(await tokens.verifyAccess(accessToken), undefined);
+});
 
-test(
-  "findMembership cannot tell an unknown workspace from a non-member",
-  { skip: SKIP_REASON },
-  async () => {
-    const userId = randomUUID() as UserId;
-    const workspaceId = randomUUID() as WorkspaceId;
-    await seed({ userId, workspaceId, role: "editor" });
-    const { memberships } = createPostgresPorts({ pool: db() });
+test("findMembership cannot tell an unknown workspace from a non-member", {
+  skip: SKIP_REASON,
+}, async () => {
+  const userId = randomUUID() as UserId;
+  const workspaceId = randomUUID() as WorkspaceId;
+  await seed({ userId, workspaceId, role: "editor" });
+  const { memberships } = createPostgresPorts({ pool: db() });
 
-    const unknown = await memberships.findMembership(userId, randomUUID() as WorkspaceId);
-    const nonMember = await memberships.findMembership(randomUUID() as UserId, workspaceId);
-    assert.equal(unknown, undefined);
-    assert.equal(nonMember, undefined);
-    assert.deepEqual(unknown, nonMember);
+  const unknown = await memberships.findMembership(userId, randomUUID() as WorkspaceId);
+  const nonMember = await memberships.findMembership(randomUUID() as UserId, workspaceId);
+  assert.equal(unknown, undefined);
+  assert.equal(nonMember, undefined);
+  assert.deepEqual(unknown, nonMember);
 
-    const member = await memberships.findMembership(userId, workspaceId);
-    assert.ok(member !== undefined);
-    assert.equal(member.role, "editor");
-    assert.equal(member.removedAt, undefined);
-  },
-);
+  const member = await memberships.findMembership(userId, workspaceId);
+  assert.ok(member !== undefined);
+  assert.equal(member.role, "editor");
+  assert.equal(member.removedAt, undefined);
+});
 
-test(
-  "refresh rotates through the adapter and the spent token stops working",
-  { skip: SKIP_REASON },
-  async () => {
-    const userId = randomUUID() as UserId;
-    const workspaceId = randomUUID() as WorkspaceId;
-    await seed({ userId, workspaceId, role: "editor" });
+test("refresh rotates through the adapter and the spent token stops working", {
+  skip: SKIP_REASON,
+}, async () => {
+  const userId = randomUUID() as UserId;
+  const workspaceId = randomUUID() as WorkspaceId;
+  await seed({ userId, workspaceId, role: "editor" });
 
-    const ports = createPostgresPorts({ pool: db() });
-    const tokens = createTokenService({ port: ports.devices, now: () => new Date() });
-    const issued = await tokens.issue({
-      deviceId: randomUUID() as DeviceId,
-      userId,
-      workspaceId,
-      role: "editor",
-    });
+  const ports = createPostgresPorts({ pool: db() });
+  const tokens = createTokenService({ port: ports.devices, now: () => new Date() });
+  const issued = await tokens.issue({
+    deviceId: randomUUID() as DeviceId,
+    userId,
+    workspaceId,
+    role: "editor",
+  });
 
-    const rotated = await tokens.refresh(issued.refreshToken);
-    assert.ok(rotated !== undefined);
-    assert.equal(rotated.device.deviceId, issued.device.deviceId);
-    assert.ok(await tokens.verifyAccess(rotated.accessToken));
+  const rotated = await tokens.refresh(issued.refreshToken);
+  assert.ok(rotated !== undefined);
+  assert.equal(rotated.device.deviceId, issued.device.deviceId);
+  assert.ok(await tokens.verifyAccess(rotated.accessToken));
 
-    assert.equal(await tokens.refresh(issued.refreshToken), undefined);
-  },
-);
+  assert.equal(await tokens.refresh(issued.refreshToken), undefined);
+});

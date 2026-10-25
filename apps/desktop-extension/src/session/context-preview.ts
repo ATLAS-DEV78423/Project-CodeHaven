@@ -1,4 +1,8 @@
-import type { ContextPreview, ContextPreviewEntry, ContextPreviewHit } from "@codehaven/context-core";
+import type {
+  ContextPreview,
+  ContextPreviewEntry,
+  ContextPreviewHit,
+} from "@codehaven/context-core";
 import { MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
 import type { ExcludedContextEntry } from "@codehaven/contracts";
 import type { MissionControlSeverity } from "./mission-control.ts";
@@ -241,9 +245,7 @@ export const deriveContextPreview = (preview: ContextPreview): ContextPreviewPre
   const removedMemory = preview.entries.length - offeredMemory.length;
   const removedHits = preview.indexHits.length - offeredHits.length;
   const empty =
-    preview.entries.length === 0 &&
-    preview.indexHits.length === 0 &&
-    preview.excluded.length === 0;
+    preview.entries.length === 0 && preview.indexHits.length === 0 && preview.excluded.length === 0;
 
   const takenOut = [
     ...(removedMemory === 0 ? [] : [`${removedMemory} memory taken out`]),

@@ -7,7 +7,12 @@ const WINDOW_MS = 60_000;
 const setup = (limit = 2) => {
   let nowMs = 0;
   const limiter = createRateLimiter({ windowMs: WINDOW_MS, limit, now: () => nowMs });
-  return { limiter, advance: (ms: number): void => { nowMs += ms; } };
+  return {
+    limiter,
+    advance: (ms: number): void => {
+      nowMs += ms;
+    },
+  };
 };
 
 test("the limit allows exactly limit attempts inside the window", () => {

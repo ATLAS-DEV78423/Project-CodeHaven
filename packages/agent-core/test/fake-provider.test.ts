@@ -251,7 +251,10 @@ test("resume: a new run continues where the parked one stopped", async () => {
   assert.equal((await firstIterator.next()).value?.detail, "part one");
   assert.deepEqual(provider.control.waiting(), ["resume-1"]);
 
-  const second = await provider.adapter.start({ ...START, resume: { fromRunId: first.value.runId } });
+  const second = await provider.adapter.start({
+    ...START,
+    resume: { fromRunId: first.value.runId },
+  });
   assert.equal(second.ok, true);
   if (!second.ok) {
     return;

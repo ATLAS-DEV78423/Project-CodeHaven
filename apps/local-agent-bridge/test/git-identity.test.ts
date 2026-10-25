@@ -12,10 +12,7 @@ const git = (args: string[], cwd: string): string =>
   execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 const commit = (cwd: string, message: string): void => {
-  git(
-    ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", message],
-    cwd,
-  );
+  git(["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", message], cwd);
 };
 
 /** A repository with one commit on `main`. */
