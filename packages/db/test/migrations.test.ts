@@ -405,11 +405,16 @@ test("duplicate memberships and unknown workspaces are rejected", {
     /duplicate key|unique constraint/i,
   );
 
+  // The policy compares the row's workspace to the setting, so both have to be
+  // the SAME unknown workspace for the insert to reach the foreign key. With
+  // two different random values the policy refuses first (42501) and this
+  // assertion would be pinning the wrong refusal — which is exactly what CI
+  // found the first time this test ran anywhere with `psql` available.
+  const unknownWorkspaceId = randomUUID();
   await assert.rejects(
     execute(
-      inWorkspace(
-        `insert into memberships (id, workspace_id, user_id, role) values ('${randomUUID()}', '${randomUUID()}', '${userId}', 'viewer')`,
-      ),
+      `select set_config('codehaven.workspace_id', '${unknownWorkspaceId}', true);\n` +
+        `insert into memberships (id, workspace_id, user_id, role) values ('${randomUUID()}', '${unknownWorkspaceId}', '${userId}', 'viewer')`,
       "insert membership with unknown workspace",
     ),
     /foreign key/i,

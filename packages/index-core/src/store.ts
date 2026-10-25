@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { type IndexChunk, type IndexSymbol, lexicalBody } from "./chunk.ts";
 import type { IndexedFile } from "./scan.ts";
 
@@ -322,6 +322,26 @@ limit ?`,
     }
   };
 
+  /**
+   * Execute a statement whose result nobody reads.
+   *
+   * WHY NOT `run()` — AND WHY THIS IS NOT A MICRO-OPTIMISATION
+   *
+   * `run()` reports `lastInsertRowid`, and Node 26 converts that value to a
+   * JavaScript number. SQLite's FTS5 `contentless_delete` writes a tombstone
+   * whose rowid is 9,007,336,693,694,464 — past `Number.MAX_SAFE_INTEGER` — so
+   * the *next* `run()` on that connection throws `ERR_OUT_OF_RANGE`, even for a
+   * DELETE on an ordinary table. Node 22 and 24 read the value lossily and never
+   * noticed; CI runs Node 26 and did. `all()` does not read it, and for a
+   * statement with no result rows it costs nothing.
+   *
+   * `insertChunk` keeps `run()`: its rowid is the whole point of that call, and
+   * an INSERT resets the value to a small number before it is read.
+   */
+  const execute = (statement: StatementSync, ...params: SQLInputValue[]): void => {
+    statement.all(...params);
+  };
+
   return {
     upsert: (files) => {
       const now = Date.now();
@@ -329,7 +349,7 @@ limit ?`,
       // looks like a complete index of a tree it only half read.
       transaction(() => {
         for (const file of files) {
-          upsertStatement.run(file.path, file.contentHash, file.size, file.modifiedAt, now);
+          execute(upsertStatement, file.path, file.contentHash, file.size, file.modifiedAt, now);
         }
       });
     },
@@ -344,7 +364,7 @@ limit ?`,
       }
       transaction(() => {
         for (const path of stale) {
-          deleteStatement.run(path);
+          execute(deleteStatement, path);
         }
       });
       return stale.length;
@@ -363,14 +383,14 @@ limit ?`,
     },
 
     setMeta: (key, value) => {
-      upsertMeta.run(key, value);
+      execute(upsertMeta, key, value);
     },
 
     replaceChunks: (path, contentHash, chunks, symbols) => {
       transaction(() => {
-        deleteChunkBodies.run(path);
-        deleteChunksOfPath.run(path);
-        deleteSymbolsOfPath.run(path);
+        execute(deleteChunkBodies, path);
+        execute(deleteChunksOfPath, path);
+        execute(deleteSymbolsOfPath, path);
 
         chunks.forEach((chunk, index) => {
           const inserted = insertChunk.run(
@@ -381,11 +401,12 @@ limit ?`,
             contentHash,
             chunk.text,
           );
-          insertChunkBody.run(inserted.lastInsertRowid, lexicalBody(chunk.text));
+          execute(insertChunkBody, inserted.lastInsertRowid, lexicalBody(chunk.text));
         });
 
         for (const symbol of symbols) {
-          insertSymbol.run(
+          execute(
+            insertSymbol,
             path,
             symbol.name,
             symbol.name.toLowerCase(),
@@ -405,9 +426,9 @@ limit ?`,
       transaction(() => {
         for (const path of paths) {
           removed += (countChunksOfPath.get(path) as { count: number }).count;
-          deleteChunkBodies.run(path);
-          deleteChunksOfPath.run(path);
-          deleteSymbolsOfPath.run(path);
+          execute(deleteChunkBodies, path);
+          execute(deleteChunksOfPath, path);
+          execute(deleteSymbolsOfPath, path);
         }
       });
       return removed;
@@ -417,9 +438,9 @@ limit ?`,
       let removed = 0;
       transaction(() => {
         const before = (countChunks.get() as { count: number }).count;
-        pruneChunkBodies.run();
-        pruneChunks.run();
-        pruneSymbols.run();
+        execute(pruneChunkBodies);
+        execute(pruneChunks);
+        execute(pruneSymbols);
         const after = (countChunks.get() as { count: number }).count;
         removed = before - after;
       });
