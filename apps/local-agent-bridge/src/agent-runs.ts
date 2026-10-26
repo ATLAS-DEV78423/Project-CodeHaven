@@ -273,7 +273,13 @@ export const createAgentRuns = (options: AgentRunsOptions): AgentRuns => {
       return { ok: false, reason: "unknown_run" };
     }
     const stopped = await run.adapter.stop({ run: run.handle });
-    return stopped;
+    if (!stopped.ok) {
+      return stopped;
+    }
+    // The adapter answers with ITS handle, because that is all it was given.
+    // A caller of this registry knows the run by the bridge's id, so the two
+    // must not be confused: the id in the answer is the one that was asked for.
+    return { ok: true, value: { ...stopped.value, runId: input.runId } };
   };
 
   const terminateAll = async (): Promise<void> => {

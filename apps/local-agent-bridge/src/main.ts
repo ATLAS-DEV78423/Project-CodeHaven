@@ -176,7 +176,10 @@ const main = async (): Promise<void> => {
   const logger = createLogger((line) => {
     process.stderr.write(`${line}\n`);
   });
-  const server = createBridgeServer({ token, workspaces, logger });
+  // No provider is composed yet, so `agent.start` answers `unsupported` and
+  // `agent.detect` answers `available: false` — the honest state of a bridge
+  // that has no adapter. The OpenCode factory is composed here when L1 lands.
+  const server = createBridgeServer({ token, workspaces, logger, agentAdapters: [] });
 
   // The session file appears when it is written; a signal that arrives before
   // that leaves nothing to remove.

@@ -17,7 +17,12 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import { createFakeAdapter, type FakeScript, fakeScripts } from "@codehaven/agent-core";
 import {
+  agentDetectionResultSchema,
+  agentPollResultSchema,
+  agentStartResultSchema,
+  agentStopResultSchema,
   BRIDGE_PROTOCOL_VERSION,
   type BridgeResponse,
   createLogger,
@@ -26,6 +31,7 @@ import {
   processLaunchResultSchema,
   processStopResultSchema,
 } from "@codehaven/contracts";
+import type { AgentAdapterFactory } from "../src/agent-runs.ts";
 import { ProcessRegistry } from "../src/process-registry.ts";
 import { createBridgeServer } from "../src/server.ts";
 import { readSessionFile } from "../src/session-file.ts";
@@ -38,6 +44,9 @@ const ANSWER_TIMEOUT_MS = 5000;
 
 /** A launch declares its whole environment; this is the least a child needs. */
 const LAUNCH_ENV = { PATH: process.env.PATH ?? "" };
+
+/** A lane id for a start that is not about lanes. A UUID, because the wire requires one. */
+const LANE_ID = "8f14e45f-ceea-467a-9d1c-3f1c0e2f7a11";
 
 const tempDir = (t: TestContext): string => {
   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
@@ -139,7 +148,23 @@ interface RunningBridge {
   workspaceId: (index: number) => string;
 }
 
-const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBridge> => {
+/**
+ * A provider the bridge can host in a test.
+ *
+ * The repo's fake provider is the fixture, not a second stub: what these tests
+ * prove is the handlers, and an adapter's own behaviour is `agent-core`'s test
+ * surface. `generic` is the provider id the fake answers to.
+ */
+const fakeAdapters = (script: FakeScript = fakeScripts.completion()): AgentAdapterFactory[] => {
+  const fake = createFakeAdapter({ script });
+  return [{ providerId: "generic", create: () => fake.adapter }];
+};
+
+const startBridge = async (
+  t: TestContext,
+  roots: string[],
+  agentAdapters: readonly AgentAdapterFactory[] = fakeAdapters(),
+): Promise<RunningBridge> => {
   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const socketPath = path.join(base, "bridge.sock");
@@ -148,6 +173,7 @@ const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBrid
     token: TOKEN,
     workspaces: registry,
     logger: createLogger(() => {}),
+    agentAdapters,
   });
   await server.listen(socketPath);
   t.after(() => server.close());
@@ -1123,4 +1149,185 @@ test("the bridge accepts a socket in a nested directory of the session directory
 
   assert.equal(sessionFile, path.join(sessionDirectory, "session.json"));
   assert.equal(existsSync(path.join(nested, "bridge.sock")), true);
+});
+
+test("agent.detect answers availability through the result, not an error", async (t) => {
+  const bridge = await startBridge(t, [workspaceRoot(t)]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+
+  client.send({ id: "r1", command: "agent.detect", payload: { providerId: "generic" } });
+  const hosted = await client.next();
+
+  assert.equal(hosted.status, "ok");
+  assert.equal(agentDetectionResultSchema.parse(hosted.payload).available, true);
+
+  // A provider this bridge does not host is an answer too: "not installed" is
+  // what a surface displays, not a failure it has to interpret.
+  client.send({ id: "r2", command: "agent.detect", payload: { providerId: "codex" } });
+  const absent = await client.next();
+
+  assert.equal(absent.status, "ok");
+  assert.equal(agentDetectionResultSchema.parse(absent.payload).available, false);
+});
+
+test("agent.start refuses a client-named cwd, an unapproved workspace and an unhosted provider", async (t) => {
+  const root = workspaceRoot(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+
+  const start = (id: string, payload: Record<string, unknown>): void => {
+    client.send({ id, command: "agent.start", payload });
+  };
+
+  // The bridge resolves the root; a payload that names a cwd is not the shape
+  // of a start at all, so the request is refused before any handler runs.
+  start("r1", {
+    providerId: "generic",
+    workspaceId: bridge.workspaceId(0),
+    laneId: LANE_ID,
+    instructions: "read the plan",
+    cwd: root,
+  });
+  const withCwd = await client.next();
+  assert.equal(withCwd.status, "error");
+  assert.equal(withCwd.error?.code, "invalid_request");
+
+  start("r2", {
+    providerId: "generic",
+    workspaceId: "6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    laneId: LANE_ID,
+    instructions: "read the plan",
+  });
+  const unapproved = await client.next();
+  assert.equal(unapproved.status, "error");
+  assert.equal(unapproved.error?.code, "invalid_request");
+
+  // A provider with no adapter in this bridge is `unsupported`: understood,
+  // and not something this bridge can do.
+  start("r3", {
+    providerId: "codex",
+    workspaceId: bridge.workspaceId(0),
+    laneId: LANE_ID,
+    instructions: "read the plan",
+  });
+  const unhosted = await client.next();
+  assert.equal(unhosted.status, "error");
+  assert.equal(unhosted.error?.code, "unsupported");
+});
+
+test("a started run is polled with a cursor and ends as finished", async (t) => {
+  const root = workspaceRoot(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+
+  client.send({
+    id: "r1",
+    command: "agent.start",
+    payload: {
+      providerId: "generic",
+      workspaceId: bridge.workspaceId(0),
+      laneId: LANE_ID,
+      instructions: "read the plan",
+    },
+  });
+  const started = await client.next();
+  assert.equal(started.status, "ok");
+  const { runId, providerId } = agentStartResultSchema.parse(started.payload);
+  assert.equal(providerId, "generic");
+
+  // The provider runs ahead of the reader, so a poll returns whatever has
+  // arrived. The loop waits for the condition the assertion checks instead of
+  // sleeping for a guessed interval.
+  const seen: string[] = [];
+  let cursor = 0;
+  let finished = false;
+  for (let attempt = 0; attempt < 200 && !finished; attempt += 1) {
+    client.send({
+      id: `p${attempt}`,
+      command: "agent.poll",
+      payload: { runId, afterSequence: cursor },
+    });
+    const polled = agentPollResultSchema.parse((await client.next()).payload);
+    for (const record of polled.events) {
+      assert.ok(record.sequence > cursor, "a poll repeated an event the cursor had passed");
+      cursor = record.sequence;
+      seen.push(record.event.type);
+    }
+    finished = polled.finished;
+  }
+
+  assert.equal(finished, true);
+  assert.deepEqual(seen, ["session_started", "session_finished"]);
+
+  // The cursor is exclusive: everything after it, and nothing again.
+  client.send({ id: "again", command: "agent.poll", payload: { runId, afterSequence: cursor } });
+  const again = agentPollResultSchema.parse((await client.next()).payload);
+  assert.deepEqual(again.events, []);
+  assert.equal(again.finished, true);
+
+  client.send({
+    id: "never",
+    command: "agent.poll",
+    payload: { runId: "never-issued", afterSequence: 0 },
+  });
+  const missing = await client.next();
+  assert.equal(missing.status, "error");
+  assert.equal(missing.error?.code, "not_found");
+});
+
+test("a live run takes a message and a stop, and an unknown run is not found", async (t) => {
+  const root = workspaceRoot(t);
+  // The run parks at a gate, so it is still running when the message arrives.
+  const bridge = await startBridge(t, [root], fakeAdapters(fakeScripts.hang()));
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+
+  client.send({
+    id: "r1",
+    command: "agent.start",
+    payload: {
+      providerId: "generic",
+      workspaceId: bridge.workspaceId(0),
+      laneId: LANE_ID,
+      instructions: "read the plan",
+    },
+  });
+  const started = await client.next();
+  assert.equal(started.status, "ok");
+  const { runId } = agentStartResultSchema.parse(started.payload);
+
+  client.send({
+    id: "m1",
+    command: "agent.send",
+    payload: { runId, message: { kind: "text", text: "keep going" } },
+  });
+  const sent = await client.next();
+  assert.equal(sent.status, "ok");
+  assert.deepEqual(sent.payload, {});
+
+  client.send({ id: "s1", command: "agent.stop", payload: { runId } });
+  const stopped = await client.next();
+  assert.equal(stopped.status, "ok");
+  const stopResult = agentStopResultSchema.parse(stopped.payload);
+  assert.equal(stopResult.runId, runId);
+  assert.equal(stopResult.state, "cancelled");
+
+  // A run this bridge never issued is `not_found` for both, and the refusal
+  // says the same thing either way.
+  client.send({
+    id: "m2",
+    command: "agent.send",
+    payload: { runId: "never-issued", message: { kind: "text", text: "hi" } },
+  });
+  const unknownSend = await client.next();
+  assert.equal(unknownSend.status, "error");
+  assert.equal(unknownSend.error?.code, "not_found");
+
+  client.send({ id: "s2", command: "agent.stop", payload: { runId: "never-issued" } });
+  const unknownStop = await client.next();
+  assert.equal(unknownStop.status, "error");
+  assert.equal(unknownStop.error?.code, "not_found");
 });
