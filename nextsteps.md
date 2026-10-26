@@ -230,18 +230,26 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
 ### 3.3 Left to integrate
 
 - [ ] **Adapter ↔ bridge.** `process.launch` can start a process; no adapter calls it.
-- [ ] **Adapter events ↔ API.** The lane-event route is E8.2's open design point; it needs an ADR
-      before code.
+- [ ] **Adapter events ↔ API.** ADR-0009 is accepted and the route is planned
+      (`docs/superpowers/plans/2026-10-26-e8.2-lane-event-route.md`); it is not built. The ADR's
+      "thin adapter over `append`" was wrong — `append` parses a closed union — and the plan's Task 0
+      records the correction before any route code.
 - [ ] **Coordination engine ↔ lane UI.** The model exists; no surface reads it.
 - [ ] **Memory proposals ↔ review queue.** The fabric can hold a proposal; nothing reviews it.
-- [ ] **Worktree ↔ lane.** CP6.2. Until then a lane points at the checkout, so two lanes would share
-      one working tree.
+- [ ] **Worktree ↔ lane.** CP6.2. Note that `lanes` has no path column at all (migration 0010), so
+      this starts with a migration, not a field assignment; until then two lanes share one working
+      tree.
 - [ ] **Index ↔ memory drift.** The freshness resolver has an input it does not yet receive.
 - [ ] **The realtime stream ↔ the lane surface** (the extension holds a ticket; no lane consumes it).
 
 ---
 
 ## 4. The order, and why
+
+> **Superseded as the order on 2026-10-26** by
+> [`docs/superpowers/plans/2026-10-26-road-to-the-loop.md`](docs/superpowers/plans/2026-10-26-road-to-the-loop.md)
+> §2 (waves), §3 (lanes and claims) and §9 (the first three actions). The table below is the order as
+> it stood when this file was written; it is kept so the change is legible, not as instruction.
 
 | Wave | Slices | Why this order | Gate |
 |---|---|---|---|

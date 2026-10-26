@@ -7,6 +7,12 @@
 **Written:** 2026-10-26, after a full read of the tree, `progress.md`, every handoff, every ADR, every
 evidence bundle and the code the next slice touches.
 
+> **Superseded as the sequencing authority the same day** by
+> [`2026-10-26-road-to-the-loop.md`](2026-10-26-road-to-the-loop.md), which keeps this document's
+> parallel-safety argument, corrects two dependency claims (§1.3, §1.4 there), and restates the
+> execution protocol as it is actually run. Read this file for how the lanes were argued; take the
+> order from the newer one.
+
 **State lives in [`nextsteps.md`](../../../nextsteps.md).** This document carries no counts and no
 percentages — that duplication is what rotted here twice (AGENTS.md §5.4). What it carries is the
 sequencing, the parallel-safety argument, and the decisions that must exist before code.
