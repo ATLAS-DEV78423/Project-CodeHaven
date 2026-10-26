@@ -2183,6 +2183,67 @@ directly); `cancellation` and disconnect recovery are unexercised; the approval'
 "a person is shown the exact command" is still unbuilt — what exists is that the approval and the
 command are one object, which is the part the bridge can guarantee.
 
+### 6.37 The handoff — a clone did not work, and four documents were lying
+
+The question was "is everything pushed, because my teammate will clone it". It was pushed. It was not
+clonable, and four documents would have misled him. Found by cloning it, not by reading it.
+
+**1. A clone could not check out** (`7b629d4e`). The vendored editor brings
+`vscode/extensions/copilot/.gitattributes` with `*.sqlite filter=lfs`. Its 98 simulation-cache fixtures
+were committed as **133-byte pointers**, and the objects were never pushed — `git lfs fetch origin`
+answers **404 for every oid**, and they are absent locally too, so the index has always held pointer
+text and never a database. Checkout therefore asked the smudge filter for content that does not exist:
+
+```
+error: external filter 'git-lfs filter-process' failed
+warning: Clone succeeded, but checkout failed.
+```
+
+Git left 21,200 files on disk and an **empty index** — the worst possible state, because the tree looks
+present. Fixed with a deeper `.gitattributes` turning the filter off for those fixtures. **No blob
+changed**: the pointer text is what the index already held. Deleting the fixtures was the alternative,
+and it would change a vendored working tree to fix a transport problem.
+
+**2. There was no README** (`41d512d8`). The first thing a new contributor opens did not exist, so
+nothing said what the project is, how to run it, or where the honest status lives.
+
+**3. `CONTRIBUTING.md` said the dependency tree was committed.** `git ls-files node_modules` returns
+**0**. Anyone following that line would clone, run `pnpm test`, and get `MODULE_NOT_FOUND` with no
+explanation. Corrected, with the reason the tree is excluded, and a layout block that predated four
+packages.
+
+**4. `AGENTS.md` — the file an agent reads first — was the worst of them.** It opened with *"Here are
+the capabilities I can help you with"*, a pasted conversation; it called CP1 the current checkpoint;
+it listed Memory Fabric tasks as pending that had shipped two days earlier; and it said the
+coordination slice was "uncommitted in the working tree". An agent starting there begins from a false
+map. Rewritten (`0e987580`) as a rulebook: read order → what "done" means → where the next task is →
+**what not to do** → environment traps → layout → verification → open items. Its status is now
+pointers, never copies. `CLAUDE.md` was added because Claude Code reads that filename and would
+otherwise never see the rules.
+
+**Two environment facts this produced, now in `AGENTS.md` §6:**
+
+- **Windows cannot create symlinks without Developer Mode.** pnpm links with symlinks and Windows
+  refuses them **silently**: the install reports success, `node_modules` gets `.bin` and `.pnpm` but no
+  package links, and every command then fails with `Cannot find module …typescript/bin/tsc`. Junction
+  creation needs no privilege; symlink creation does. This is why the maintainer's tree has hand-made
+  junctions — and why "the build is broken" was the wrong reading of it.
+- **The 39 Windows failures were counted, not assumed**: 25 bridge server, 11 extension bridge client,
+  3 bridge session-file (POSIX modes, not a socket), plus 14 integration. They pass on Linux.
+
+**The handoff set itself.** `docs/handoffs/` had six handoffs and no index, and
+`2026-10-23-unified-status-and-plan.md` still declared itself the single source of truth and said it
+won every disagreement — four days and several slices out of date (`1700992d`). It now carries a
+superseded banner (the body is untouched: it records how those decisions were reached), and the folder
+has a `README.md` stating the rule it lacked — **a handoff is a snapshot of one session, never the
+authority.** The first prompt for a new session is
+`docs/handoffs/2026-10-26-pick-up-here.md`: read order, the exact baseline counts, the traps, the
+rules, and a first reply that is a report rather than code.
+
+**What this does not prove:** a clone was verified on this machine (21,300 files, clean checkout) and
+on Linux by CI, not on the teammate's machine; and none of this makes CI *enforced*, which remains a
+plan setting (§6.36).
+
 
 ## 7. Verification
 
@@ -2207,7 +2268,7 @@ command are one object, which is the part the bridge can guarantee.
 | `node --test apps/api/test/memory-routes.test.ts` | **11 pass, 0 fail** — the five memory routes, the role split, the private-scope refusal, and the package's stale and not-approved exclusions |
 | `DATABASE_URL=… node --test apps/api/test/memory-agent-start-live.test.ts` | **1 pass, 0 fail** — two servers over one database: a memory approved on one reaches the other's agent-start package |
 | `biome check --formatter-enabled=false .` | clean, 284 files |
-| **CI** — `ubuntu-latest`, Node 26, `postgres:16` as a non-superuser role | **green 2026-10-25 21:53** — `40218345043`, 3m29s, all 26 steps including the editor-hosted smoke tests under xvfb · **green again 2026-10-26** — `40262947619`, every step, with CP5.4's tests running for the first time |
+| **CI** — `ubuntu-latest`, Node 26, `postgres:16` as a non-superuser role | **green 2026-10-25 21:53** — `40218345043`, 3m29s, all 26 steps including the editor-hosted smoke tests under xvfb · **green on every push of 2026-10-26** — six runs, the latest `40321977462`; CP5.4's tests ran for the first time in `40262947619` |
 
 Per adapter file with a database: `postgres-collaboration` 32 · `postgres-ports-live` 34 ·
 `postgres-two-clients-live` 3 · `postgres` 6 · `postgres-ports` 33 · `postgres-workspace-context` 3 ·
