@@ -3,7 +3,8 @@
 **Written:** 2026-10-26 · **Commit:** `6e3639fd` · **Branch:** `main`, clean
 **Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
 by session) · `docs/superpowers/plans/2026-10-25-forward-roadmap.md` (the slices, argued) ·
-`docs/evidence/` (one bundle per closed gate)
+`docs/evidence/` (one bundle per closed gate) · `docs/handoffs/2026-10-26-pick-up-here.md` (the first
+prompt for a new session)
 
 **How to read this file.** Every checkbox below is one of three things, and the label says which:
 
