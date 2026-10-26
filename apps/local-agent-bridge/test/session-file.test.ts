@@ -14,13 +14,13 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { bridgeSessionFileSchema } from "@codehaven/contracts";
+import { BRIDGE_PROTOCOL_VERSION, bridgeSessionFileSchema } from "@codehaven/contracts";
 import { readSessionFile, removeSessionFile, writeSessionFile } from "../src/session-file.ts";
 
 const SESSION = bridgeSessionFileSchema.parse({
   socketPath: "/tmp/bridge.sock",
   token: "0123456789abcdef0123456789abcdef",
-  protocolVersion: 1,
+  protocolVersion: BRIDGE_PROTOCOL_VERSION,
   bridgeVersion: "0.1.0",
   pid: 4242,
   workspaces: [{ workspaceId: "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55", root: "/tmp/ws" }],

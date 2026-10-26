@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
+import type { AgentLaunch, AgentRefusalReason } from "@codehaven/agent-core";
 import {
+  agentDetectionResultSchema,
+  agentPollResultSchema,
+  agentSendResultSchema,
+  agentStartResultSchema,
+  agentStopResultSchema,
   BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_PROTOCOL_VERSION,
   type BridgeResponse,
@@ -11,12 +17,15 @@ import {
   gitIdentityResultSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
+  LAUNCH_ENV_ALLOWLIST,
   type Logger,
+  launchEnvSchema,
   parseContract,
   processLaunchResultSchema,
   processStopResultSchema,
   workspaceListResultSchema,
 } from "@codehaven/contracts";
+import { type AgentAdapterFactory, createAgentRuns } from "./agent-runs.ts";
 import { tokensMatch } from "./auth.ts";
 import { gitIdentity, gitStatus } from "./commands/git.ts";
 import { ProcessRegistry, ProcessSpawnError, type StoppedProcess } from "./process-registry.ts";
@@ -76,6 +85,25 @@ const isInside = (root: string, candidate: string): boolean => {
 };
 
 /**
+ * How an adapter's refusal becomes a response.
+ *
+ * No new error code is introduced (ADR-0008): the eight the protocol already
+ * has are enough, and every message is written here rather than taken from a
+ * provider. The map is total over the reasons, so a new reason cannot be
+ * forgotten and silently answered as `internal`.
+ */
+const REFUSAL = {
+  not_available: { code: "unsupported", message: "the provider is not available" },
+  unsupported_capability: {
+    code: "unsupported",
+    message: "the provider does not declare that capability",
+  },
+  unknown_run: { code: "not_found", message: "the agent run is not known" },
+  already_finished: { code: "conflict", message: "the agent run has already finished" },
+  invalid_input: { code: "invalid_request", message: "the provider cannot honour the request" },
+} as const satisfies Record<AgentRefusalReason, { code: ErrorCode; message: string }>;
+
+/**
  * The bridge's NDJSON server.
  *
  * A connection that has not completed a handshake reaches no handler. The
@@ -85,11 +113,91 @@ export const createBridgeServer = (options: {
   token: string;
   workspaces: WorkspaceRegistry;
   logger: Logger;
+  /** The providers this bridge can host. Empty until a real adapter is composed. */
+  agentAdapters?: readonly AgentAdapterFactory[];
 }): BridgeServer => {
-  const { token, workspaces, logger } = options;
+  const { token, workspaces, logger, agentAdapters = [] } = options;
   const processes = new ProcessRegistry();
   const sockets = new Set<Socket>();
   let server: Server | undefined;
+
+  /**
+   * The environment an agent is launched with.
+   *
+   * The closed allowlist applied to the bridge's own environment: a provider
+   * finds its tools, its config roots and its locale, and nothing that carries
+   * a credential is handed on.
+   */
+  const agentEnvironment = (): Record<string, string> => {
+    const env: Record<string, string> = {};
+    for (const name of LAUNCH_ENV_ALLOWLIST) {
+      const value = process.env[name];
+      if (value !== undefined) {
+        env[name] = value;
+      }
+    }
+    return env;
+  };
+
+  /**
+   * How an adapter starts its provider.
+   *
+   * The adapter never spawns: it is given this function, and every launch
+   * passes the same two checks a client's launch does — the closed
+   * environment allowlist and the registry that makes the child stoppable. An
+   * adapter has no more authority over what runs than a client does, so its
+   * own environment declarations are merged on top and validated against the
+   * same schema rather than trusted.
+   */
+  const agentLaunch: AgentLaunch = async (input) => {
+    const env = parseContract(launchEnvSchema, { ...agentEnvironment(), ...input.env });
+    const launched = processes.launchInteractive({
+      executable: input.executable,
+      args: [...input.args],
+      cwd: input.cwd,
+      env,
+      logger,
+    });
+    await processes.waitForSpawn(launched.processId);
+    return {
+      processId: launched.processId,
+      input: launched.stdin,
+      output: launched.stdout,
+      exited: launched.exited,
+      kill: launched.kill,
+    };
+  };
+
+  const agentRuns = createAgentRuns({
+    adapters: agentAdapters,
+    host: { launch: agentLaunch, logger },
+    logger,
+  });
+
+  /**
+   * The real root of an approved workspace, or null.
+   *
+   * A start names no cwd — the lane works in the workspace's root — so the
+   * containment `process.launch` decides from a client-named path has nothing
+   * left to decide here. What remains is the same filesystem resolution: an
+   * adapter is handed the directory the approval resolves to, never a link
+   * that points somewhere else.
+   */
+  const approvedRoot = (workspaceId: string): string | null => {
+    const workspace = workspaces.workspaces.find((entry) => entry.workspaceId === workspaceId);
+    if (workspace === undefined) {
+      return null;
+    }
+    const resolved = workspaces.resolveCwd(workspaceId, workspace.root);
+    if (resolved === null) {
+      return null;
+    }
+    try {
+      return realpathSync(resolved);
+    } catch {
+      return null;
+    }
+  };
 
   const send = (socket: Socket, response: BridgeResponse): void => {
     socket.write(`${JSON.stringify(response)}\n`);
@@ -305,6 +413,86 @@ export const createBridgeServer = (options: {
           send(socket, { id: requestId, status: "ok", payload: result });
           return;
         }
+        case "agent.detect": {
+          // Not being installed is an answer, not an error: the result says
+          // so, and the surface has something to display instead of a failure
+          // it has to interpret.
+          const detection = await agentRuns.detect(payload.providerId);
+          const result = parseContract(agentDetectionResultSchema, detection);
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "agent.start": {
+          const root = approvedRoot(payload.workspaceId);
+          if (root === null) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          const started = await agentRuns.start({
+            providerId: payload.providerId,
+            laneId: payload.laneId,
+            workspaceRoot: root,
+            instructions: payload.instructions,
+            ...(payload.model === undefined ? {} : { model: payload.model }),
+            ...(payload.resume === undefined ? {} : { resume: payload.resume }),
+          });
+          if (!started.ok) {
+            const refusal = REFUSAL[started.reason];
+            refuse(socket, requestId, refusal.code, refusal.message, false);
+            return;
+          }
+          const result = parseContract(agentStartResultSchema, {
+            runId: started.value.runId,
+            providerId: payload.providerId,
+          });
+          send(socket, { id: requestId, status: "ok", payload: result });
+          // The provider and the run are named; the instructions are not, and
+          // neither is anything the provider has said.
+          logger.info("bridge.agent.started", {
+            providerId: result.providerId,
+            runId: result.runId,
+          });
+          return;
+        }
+        case "agent.poll": {
+          const polled = agentRuns.poll({
+            runId: payload.runId,
+            afterSequence: payload.afterSequence,
+          });
+          if (polled === undefined) {
+            refuse(socket, requestId, "not_found", "the agent run is not known", false);
+            return;
+          }
+          const result = parseContract(agentPollResultSchema, {
+            events: [...polled.events],
+            finished: polled.finished,
+          });
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "agent.send": {
+          const sent = await agentRuns.send({ runId: payload.runId, message: payload.message });
+          if (!sent.ok) {
+            const refusal = REFUSAL[sent.reason];
+            refuse(socket, requestId, refusal.code, refusal.message, false);
+            return;
+          }
+          const result = parseContract(agentSendResultSchema, {});
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "agent.stop": {
+          const stopped = await agentRuns.stop({ runId: payload.runId });
+          if (!stopped.ok) {
+            const refusal = REFUSAL[stopped.reason];
+            refuse(socket, requestId, refusal.code, refusal.message, false);
+            return;
+          }
+          const result = parseContract(agentStopResultSchema, stopped.value);
+          send(socket, { id: requestId, status: "ok", payload: result });
+          logger.info("bridge.agent.stopped", { runId: result.runId, state: result.state });
+          return;
+        }
         default: {
           // A command the contract knows but this server does not answer is
           // refused, so the client never waits for a response that never comes.
@@ -397,6 +585,10 @@ export const createBridgeServer = (options: {
         created.close(() => resolve());
       });
     }
+    // Runs are stopped through their adapters first, so a provider gets the
+    // chance to end its own conversation; the registry then ends whatever is
+    // still running.
+    await agentRuns.terminateAll();
     await processes.terminateAll();
   };
 

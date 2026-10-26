@@ -784,7 +784,9 @@ export type SessionPorts = {
  *   happened here since N", across every session.
  * - `sessionSequence` is the producer's number, carried verbatim from the
  *   coordination engine, which stamps `events.length + 1` and refuses anything
- *   else on replay. It is `undefined` for an event that belongs to no session.
+ *   else on replay. It is `undefined` for an event that belongs to no session,
+ *   and for an agent event: that is reported TO a session rather than produced
+ *   by the engine, so it takes no position in the engine's sequence (ADR-0009).
  *
  * The log assigns one and validates the other. It cannot assign the second: a
  * renumbered event would not replay into the engine that produced it.

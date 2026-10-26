@@ -62,8 +62,41 @@ export const agentEventSchema = z.strictObject({
   changedPaths: z.array(repoRelativePathSchema).max(200).optional(),
 });
 
+/**
+ * What a detection says about this machine.
+ *
+ * The shape lives here, beside the capability manifest it is reported with,
+ * because it crosses a process boundary: the adapter answers it in the bridge
+ * and the surface reads it through the bridge protocol.
+ */
+export const agentDetectionSchema = z.strictObject({
+  available: z.boolean(),
+  /** Absent until a handshake reports one; a path is never a version. */
+  version: z.string().min(1).max(64).optional(),
+});
+
+/** The most characters one text message may carry: one bridge frame. */
+export const AGENT_MESSAGE_MAX_TEXT = 65_536;
+
+/**
+ * One inbound message to a running agent.
+ *
+ * A decision is one of two literals, not prose: the adapter maps it to whatever
+ * its provider calls approval, and a sentence would have to be parsed again.
+ */
+export const agentMessageSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("text"), text: z.string().min(1).max(AGENT_MESSAGE_MAX_TEXT) }),
+  z.strictObject({
+    kind: z.literal("approval"),
+    approvalId: z.string().min(1).max(64),
+    decision: z.enum(["approve", "deny"]),
+  }),
+]);
+
 export type ProviderId = z.infer<typeof providerIdSchema>;
 export type AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>;
 export type AgentCapabilityManifest = z.infer<typeof agentCapabilityManifestSchema>;
+export type AgentDetection = z.infer<typeof agentDetectionSchema>;
+export type AgentMessage = z.infer<typeof agentMessageSchema>;
 export type AgentState = z.infer<typeof agentStateSchema>;
 export type AgentEvent = z.infer<typeof agentEventSchema>;

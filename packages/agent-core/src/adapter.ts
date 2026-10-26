@@ -1,7 +1,10 @@
+/// <reference types="node" />
 import type {
   AgentCapabilities,
   AgentCapabilityManifest,
+  AgentDetection,
   AgentEvent,
+  AgentMessage,
   AgentState,
   LaneId,
   ProviderId,
@@ -32,13 +35,15 @@ import type {
  * instructions forces the caller to have chosen the reviewed channel.
  */
 
-/** What a detection says about this machine. */
-export type AgentDetection = {
-  /** Whether the provider can be run here at all. */
-  readonly available: boolean;
-  /** The provider's version, when it reports one. */
-  readonly version?: string;
-};
+/**
+ * What a detection says about this machine, and what a message may carry.
+ *
+ * Both are wire shapes — a detection crosses the bridge, and a message reaches
+ * the bridge from the surface — so both are derived from their schema in
+ * `@codehaven/contracts` rather than declared again here. Two declarations of
+ * one shape is how a manifest and its reader drift apart.
+ */
+export type { AgentDetection, AgentMessage } from "@codehaven/contracts";
 
 /**
  * One run of an agent in one lane.
@@ -88,17 +93,6 @@ export type AgentStartInput = {
   readonly resume?: { readonly fromRunId: string };
 };
 
-/** One inbound message to a running agent. */
-export type AgentMessage =
-  /** An instruction, typed by the person or sent by the shell. */
-  | { readonly kind: "text"; readonly text: string }
-  /** A decision on an `approval_waiting` event, when the provider declares `approvals`. */
-  | {
-      readonly kind: "approval";
-      readonly approvalId: string;
-      readonly decision: "approve" | "deny";
-    };
-
 export type AgentSendInput = {
   readonly run: AgentRun;
   readonly message: AgentMessage;
@@ -120,6 +114,39 @@ export type AgentStopResult = {
    */
   readonly graceful: boolean;
 };
+
+/**
+ * What an adapter asks a launcher to start.
+ *
+ * The adapter never spawns: the bridge holds the launch monopoly (AGENTS.md
+ * §5.3), so the process is injected as a function. The three types below live
+ * here rather than in one provider's package because both sides of that seam
+ * need the same definition — the bridge builds the launcher, the adapter
+ * consumes it, and a second copy would be a second rule about what a launch is.
+ */
+export type AgentLaunchInput = {
+  readonly executable: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+};
+
+/** A started child whose stdin and stdout belong to the adapter's conversation. */
+export type LaunchedAgentProcess = {
+  readonly processId: string;
+  readonly input: NodeJS.WritableStream;
+  readonly output: NodeJS.ReadableStream;
+  readonly exited: Promise<{ readonly code: number | null; readonly signal: string | null }>;
+  readonly kill: () => void;
+};
+
+/**
+ * How a process is started on this machine.
+ *
+ * Injectable rather than imported: the adapter package must not know how a
+ * process is launched, and the bridge must not know how a provider speaks.
+ */
+export type AgentLaunch = (input: AgentLaunchInput) => Promise<LaunchedAgentProcess>;
 
 /**
  * The frozen interface — CP5.1.

@@ -1,4 +1,12 @@
 export type {
+  AgentDetectPayload,
+  AgentPollPayload,
+  AgentPollResult,
+  AgentSendPayload,
+  AgentStartPayload,
+  AgentStartResult,
+  AgentStopPayload,
+  AgentStopResult,
   BridgeApproval,
   BridgeCommand,
   BridgeRequest,
@@ -18,6 +26,18 @@ export type {
   WorkspaceListResult,
 } from "./bridge.ts";
 export {
+  AGENT_EVENT_BUFFER_MAX,
+  AGENT_INSTRUCTIONS_MAX,
+  agentDetectionResultSchema,
+  agentDetectPayloadSchema,
+  agentPollPayloadSchema,
+  agentPollResultSchema,
+  agentSendPayloadSchema,
+  agentSendResultSchema,
+  agentStartPayloadSchema,
+  agentStartResultSchema,
+  agentStopPayloadSchema,
+  agentStopResultSchema,
   BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_MAX_WORKSPACE_ROOT_LENGTH,
   BRIDGE_MAX_WORKSPACES,
@@ -49,14 +69,19 @@ export {
 export type {
   AgentCapabilities,
   AgentCapabilityManifest,
+  AgentDetection,
   AgentEvent,
+  AgentMessage,
   AgentState,
   ProviderId,
 } from "./capabilities.ts";
 export {
+  AGENT_MESSAGE_MAX_TEXT,
   agentCapabilitiesSchema,
   agentCapabilityManifestSchema,
+  agentDetectionSchema,
   agentEventSchema,
+  agentMessageSchema,
   agentStateSchema,
   providerIdSchema,
 } from "./capabilities.ts";
@@ -168,6 +193,13 @@ export {
   workspaceIdentitySchema,
   workspaceIdSchema,
 } from "./ids.ts";
+export type { LaneAgentEvent, LaneAgentEventsBody } from "./lane-events.ts";
+export {
+  LANE_AGENT_EVENTS_MAX,
+  LANE_AGENT_EVENTS_MAX_BYTES,
+  laneAgentEventSchema,
+  laneAgentEventsBodySchema,
+} from "./lane-events.ts";
 export type { Logger } from "./logging.ts";
 export { createLogger, REDACTED, redactText, redactValue } from "./logging.ts";
 export type {

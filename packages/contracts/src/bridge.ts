@@ -1,11 +1,24 @@
 import { z } from "zod";
+import {
+  agentDetectionSchema,
+  agentEventSchema,
+  agentMessageSchema,
+  agentStateSchema,
+  providerIdSchema,
+} from "./capabilities.ts";
 import { errorEnvelopeSchema } from "./errors.ts";
-import { workspaceIdSchema } from "./ids.ts";
+import { laneIdSchema, workspaceIdSchema } from "./ids.ts";
 import { repositoryIdentitySchema } from "./repository.ts";
 import { isoTimestampSchema } from "./schemas.ts";
 
-/** The protocol version the bridge and the desktop extension agree on. */
-export const BRIDGE_PROTOCOL_VERSION = 1;
+/**
+ * The protocol version the bridge and the desktop extension agree on.
+ *
+ * `2` added the `agent.*` commands (ADR-0008). A bump rather than a silent
+ * addition: an old client must be refused at the handshake, not fail on its
+ * first agent call.
+ */
+export const BRIDGE_PROTOCOL_VERSION = 2;
 
 /** The maximum length of one frame line on the wire. */
 export const BRIDGE_MAX_MESSAGE_BYTES = 65_536;
@@ -33,6 +46,11 @@ export const bridgeCommandSchema = z.enum([
   "process.stop",
   "git.status",
   "git.identity",
+  "agent.detect",
+  "agent.start",
+  "agent.poll",
+  "agent.send",
+  "agent.stop",
 ]);
 
 export const bridgeWorkspaceSchema = z.strictObject({
@@ -233,6 +251,103 @@ export const gitIdentityResultSchema = z.strictObject({
   identity: repositoryIdentitySchema,
 });
 
+/**
+ * The agent commands, and their shapes — ADR-0008.
+ *
+ * The adapter runs in this bridge, so the process is launched here and its
+ * events are read with a cursor rather than pushed: the protocol remains one
+ * request and one answer, and the client's framing model is unchanged.
+ */
+
+/**
+ * The longest instruction set one start may carry.
+ *
+ * It matches the memory prompt budget in `packages/context-core`
+ * (`MEMORY_PROMPT_MAX_BYTES`), so a package the preview built always fits the
+ * frame it is delivered in. Contracts is a dependency leaf and may not import
+ * that package, so the number is repeated here deliberately and pinned by a
+ * test — a silent divergence would refuse a package that was already shown to
+ * a person.
+ */
+export const AGENT_INSTRUCTIONS_MAX = 32_000;
+
+/**
+ * The most events one poll returns, and the most one run keeps.
+ *
+ * One number on purpose: the wire must not be able to carry less than the
+ * buffer holds, or a legal run would produce an illegal answer.
+ */
+export const AGENT_EVENT_BUFFER_MAX = 256;
+
+/** A run id is the bridge's own handle, never a provider's thread id. */
+const runIdSchema = z.string().min(1).max(64);
+
+export const agentDetectPayloadSchema = z.strictObject({
+  providerId: providerIdSchema,
+});
+
+/** "Not installed" is an answer, not an error: the result says unavailable. */
+export const agentDetectionResultSchema = agentDetectionSchema;
+
+/**
+ * A start names a workspace, never a cwd or an environment.
+ *
+ * The bridge resolves the approved root, and the launch's environment comes
+ * from the process-launch contract. A client that could name a cwd would be
+ * choosing what runs where.
+ */
+export const agentStartPayloadSchema = z.strictObject({
+  providerId: providerIdSchema,
+  workspaceId: workspaceIdSchema,
+  laneId: laneIdSchema,
+  instructions: z.string().min(1).max(AGENT_INSTRUCTIONS_MAX),
+  model: z.string().min(1).max(128).optional(),
+  resume: z.strictObject({ fromRunId: runIdSchema }).optional(),
+});
+
+export const agentStartResultSchema = z.strictObject({
+  runId: runIdSchema,
+  providerId: providerIdSchema,
+});
+
+export const agentPollPayloadSchema = z.strictObject({
+  runId: runIdSchema,
+  afterSequence: z.number().int().nonnegative(),
+});
+
+/**
+ * The events after the cursor, and whether the run ended.
+ *
+ * `sequence` is the run's own number, from 1. It is not the session sequence of
+ * ADR-0004, and the two must never be compared.
+ */
+export const agentPollResultSchema = z.strictObject({
+  events: z
+    .array(
+      z.strictObject({
+        sequence: z.number().int().positive(),
+        event: agentEventSchema,
+      }),
+    )
+    .max(AGENT_EVENT_BUFFER_MAX),
+  finished: z.boolean(),
+});
+
+export const agentSendPayloadSchema = z.strictObject({
+  runId: runIdSchema,
+  message: agentMessageSchema,
+});
+
+export const agentSendResultSchema = z.strictObject({});
+
+export const agentStopPayloadSchema = z.strictObject({ runId: runIdSchema });
+
+export const agentStopResultSchema = z.strictObject({
+  runId: runIdSchema,
+  state: agentStateSchema,
+  graceful: z.boolean(),
+});
+
 /** The identifier a request and its response share. */
 const requestIdSchema = z.string().min(1).max(64);
 export const bridgeRequestSchema = z.discriminatedUnion("command", [
@@ -265,6 +380,31 @@ export const bridgeRequestSchema = z.discriminatedUnion("command", [
     id: requestIdSchema,
     command: z.literal("git.identity"),
     payload: gitIdentityPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("agent.detect"),
+    payload: agentDetectPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("agent.start"),
+    payload: agentStartPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("agent.poll"),
+    payload: agentPollPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("agent.send"),
+    payload: agentSendPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("agent.stop"),
+    payload: agentStopPayloadSchema,
   }),
 ]);
 
@@ -311,6 +451,14 @@ export type GitStatusPayload = z.infer<typeof gitStatusPayloadSchema>;
 export type GitStatusResult = z.infer<typeof gitStatusResultSchema>;
 export type GitIdentityPayload = z.infer<typeof gitIdentityPayloadSchema>;
 export type GitIdentityResult = z.infer<typeof gitIdentityResultSchema>;
+export type AgentDetectPayload = z.infer<typeof agentDetectPayloadSchema>;
+export type AgentStartPayload = z.infer<typeof agentStartPayloadSchema>;
+export type AgentStartResult = z.infer<typeof agentStartResultSchema>;
+export type AgentPollPayload = z.infer<typeof agentPollPayloadSchema>;
+export type AgentPollResult = z.infer<typeof agentPollResultSchema>;
+export type AgentSendPayload = z.infer<typeof agentSendPayloadSchema>;
+export type AgentStopPayload = z.infer<typeof agentStopPayloadSchema>;
+export type AgentStopResult = z.infer<typeof agentStopResultSchema>;
 export type BridgeRequest = z.infer<typeof bridgeRequestSchema>;
 export type BridgeResponse = z.infer<typeof bridgeResponseSchema>;
 export type BridgeSessionFile = z.infer<typeof bridgeSessionFileSchema>;

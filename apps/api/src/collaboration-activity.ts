@@ -1,5 +1,10 @@
 import type { WorkspaceAction } from "@codehaven/collaboration-domain";
-import { coordinationEventSchema } from "@codehaven/contracts";
+import type { AgentEvent, EventId, LaneId, SessionId } from "@codehaven/contracts";
+import {
+  coordinationEventSchema,
+  eventSchemaVersionSchema,
+  LANE_AGENT_EVENTS_MAX,
+} from "@codehaven/contracts";
 import { allowedFor, type ServiceActor } from "./authorization.ts";
 import type {
   ActivityPort,
@@ -7,6 +12,7 @@ import type {
   MembershipPort,
   SessionPort,
   StoredActivityEvent,
+  StoredLane,
 } from "./ports.ts";
 
 /**
@@ -82,8 +88,35 @@ export type ReadActivityInput = ServiceActor & {
   readonly limit: number;
 };
 
+/**
+ * A batch of one lane's agent events — ADR-0009, amended.
+ *
+ * The session and the lane are named once, for the batch, because every event in
+ * it belongs to the same run. Each event carries its own id so a client that
+ * lost an answer can retry the batch without writing a second line.
+ */
+export type AppendAgentEventsInput = ServiceActor & {
+  readonly sessionId: SessionId;
+  readonly laneId: LaneId;
+  readonly events: readonly {
+    readonly eventId: EventId;
+    readonly outboxId: string;
+    readonly event: AgentEvent;
+  }[];
+};
+
+export type AppendAgentEventsResult = {
+  readonly appended: number;
+  readonly duplicates: number;
+  /** The highest `workspaceSequence` this batch produced, when it produced one. */
+  readonly lastSequence?: number;
+};
+
 export type CollaborationActivityService = {
   readonly append: (input: AppendEventInput) => Promise<ActivityOutcome<StoredActivityEvent>>;
+  readonly appendAgentEvents: (
+    input: AppendAgentEventsInput,
+  ) => Promise<ActivityOutcome<AppendAgentEventsResult>>;
   readonly read: (input: ReadActivityInput) => Promise<ActivityOutcome<ActivityPage>>;
 };
 
@@ -102,6 +135,14 @@ export const MAX_ACTIVITY_LIMIT = 500;
 
 const ok = <T>(value: T): ActivityOutcome<T> => ({ ok: true, value });
 const refuse = <T>(reason: ActivityRejection): ActivityOutcome<T> => ({ ok: false, reason });
+
+/**
+ * The only event schema version there is.
+ *
+ * Parsed once, at module load, so a future bump that forgets this file fails
+ * loudly here rather than writing rows the readers cannot interpret.
+ */
+const EVENT_SCHEMA_VERSION = eventSchemaVersionSchema.parse(1);
 
 /**
  * The action an event of this type required.
@@ -128,6 +169,25 @@ export const createCollaborationActivityService = (
 ): CollaborationActivityService => {
   const { activity, sessions, lanes, memberships } = options;
 
+  // The three decisions both append shapes make. They are extracted rather than
+  // copied: a second copy of an authorization rule is how the two paths come to
+  // disagree about who may write.
+  const authorizedFor = (input: ServiceActor, action: WorkspaceAction): Promise<boolean> =>
+    allowedFor(memberships, input, action, "activity");
+
+  const sessionOf = (input: ServiceActor, sessionId: SessionId) =>
+    sessions.findSession(input.workspaceId, sessionId);
+
+  /** The lane, only when it belongs to that session. */
+  const laneInSession = async (
+    input: ServiceActor,
+    laneId: LaneId,
+    sessionId: SessionId,
+  ): Promise<StoredLane | undefined> => {
+    const lane = await lanes.findLane(input.workspaceId, laneId);
+    return lane === undefined || lane.sessionId !== sessionId ? undefined : lane;
+  };
+
   const append = async (input: AppendEventInput): Promise<ActivityOutcome<StoredActivityEvent>> => {
     // The schema is the authority on what an event is. Parsing rather than
     // trusting the declared type is not paranoia: the eventual producer is the
@@ -148,11 +208,11 @@ export const createCollaborationActivityService = (
       return refuse("forbidden");
     }
 
-    if (!(await allowedFor(memberships, input, actionForType(event.type), "activity"))) {
+    if (!(await authorizedFor(input, actionForType(event.type)))) {
       return refuse("forbidden");
     }
 
-    const session = await sessions.findSession(input.workspaceId, event.sessionId);
+    const session = await sessionOf(input, event.sessionId);
     if (session === undefined) {
       return refuse("not_found");
     }
@@ -161,8 +221,8 @@ export const createCollaborationActivityService = (
 
     const laneId = "laneId" in event.payload ? event.payload.laneId : undefined;
     if (laneId !== undefined) {
-      const lane = await lanes.findLane(input.workspaceId, laneId);
-      if (lane === undefined || lane.sessionId !== event.sessionId) {
+      const lane = await laneInSession(input, laneId, event.sessionId);
+      if (lane === undefined) {
         return refuse("not_found");
       }
     }
@@ -194,6 +254,79 @@ export const createCollaborationActivityService = (
     }
   };
 
+  /**
+   * One lane's agent events, appended as activity events.
+   *
+   * The shape differs from a coordination event in one decisive way: there is no
+   * engine sequence, because the coordination engine never produced these and a
+   * renumbered event would break its replay. Everything that decides authority
+   * and existence is the same code `append` runs.
+   */
+  const appendAgentEvents = async (
+    input: AppendAgentEventsInput,
+  ): Promise<ActivityOutcome<AppendAgentEventsResult>> => {
+    if (input.events.length === 0 || input.events.length > LANE_AGENT_EVENTS_MAX) {
+      return refuse("invalid");
+    }
+    if (!(await authorizedFor(input, "session.update"))) {
+      return refuse("forbidden");
+    }
+    const session = await sessionOf(input, input.sessionId);
+    if (session === undefined) {
+      return refuse("not_found");
+    }
+    const lane = await laneInSession(input, input.laneId, input.sessionId);
+    if (lane === undefined) {
+      return refuse("not_found");
+    }
+    // Accountability, not identity: an agent is not a user, so its work is
+    // attributed to the person who owns the lane (ADR-0009). An editor holding
+    // `session.update` still may not write into someone else's lane.
+    if (lane.actorId !== input.actorUserId) {
+      return refuse("forbidden");
+    }
+
+    let appended = 0;
+    let duplicates = 0;
+    let lastSequence: number | undefined;
+
+    for (const item of input.events) {
+      const result = await activity.append({
+        outboxId: item.outboxId,
+        eventId: item.eventId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        laneId: input.laneId,
+        actorId: input.actorUserId,
+        type: `agent.${item.event.type}`,
+        schemaVersion: EVENT_SCHEMA_VERSION,
+        payload: item.event,
+        occurredAt: item.event.occurredAt,
+        // No `sessionSequence`: this is not an engine event.
+      });
+
+      switch (result.status) {
+        case "appended":
+          appended += 1;
+          lastSequence = result.event.workspaceSequence;
+          break;
+        case "duplicate":
+          // The client retried a batch whose answer it lost. The events it
+          // retried are the events that are stored.
+          duplicates += 1;
+          break;
+        case "event-id-reused":
+          return refuse("event_id_reused");
+        case "session-sequence":
+          // Unreachable while nothing here carries a sequence. Reported rather
+          // than thrown, so a future caller that adds one fails its own test.
+          return { ok: false, reason: "not_monotonic", expected: result.expected };
+      }
+    }
+
+    return ok({ appended, duplicates, ...(lastSequence === undefined ? {} : { lastSequence }) });
+  };
+
   const read = async (input: ReadActivityInput): Promise<ActivityOutcome<ActivityPage>> => {
     if (!(await allowedFor(memberships, input, "activity.read", "activity"))) {
       return refuse("forbidden");
@@ -213,7 +346,7 @@ export const createCollaborationActivityService = (
     return ok({ events, nextCursor, latest, caughtUp: nextCursor >= latest });
   };
 
-  return { append, read };
+  return { append, appendAgentEvents, read };
 };
 
 /** Exported for the route's cursor parsing, so the two cannot disagree. */

@@ -1642,3 +1642,59 @@ test("presence in one workspace is invisible from another", { skip: SKIP_REASON 
     1,
   );
 });
+
+// ---------------------------------------------------------------------------
+// Migration 0014 — the lane index, and a session without an engine number
+// ---------------------------------------------------------------------------
+
+test("the lane index exists, so a lane's history is not a workspace scan", {
+  skip: SKIP_REASON,
+}, async () => {
+  const rows = await db().query<{ indexdef: string }>(
+    `select indexdef from pg_indexes
+       where schemaname = current_schema()
+         and tablename = 'activity_events'
+         and indexname = 'activity_events_lane_sequence_idx'`,
+  );
+  assert.equal(rows.rowCount, 1, "migration 0014 did not apply");
+  assert.match(String(rows.rows[0]?.indexdef), /where \(lane_id is not null\)/i);
+});
+
+test("a session-bound row with no engine number is accepted, and a sequence without a session is not", {
+  skip: SKIP_REASON,
+}, async () => {
+  const userId = randomUUID() as UserId;
+  const workspaceId = randomUUID() as WorkspaceId;
+  await seed({ userId, workspaceId, role: "owner" });
+
+  const sessionId = randomUUID();
+  await db().query(
+    `insert into sessions (id, workspace_id, goal, base_commit, created_by)
+     values ($1, $2, 'migration 0014', $3, $4)`,
+    [sessionId, workspaceId, "a".repeat(40), userId],
+  );
+
+  // The row an agent event writes: a session, no position in the engine's log.
+  // Before 0014 the paired check refused this, so every lane write failed
+  // against Postgres while the in-memory port accepted it.
+  await db().query(
+    `insert into activity_events
+       (id, workspace_id, session_id, actor_id, type, schema_version, workspace_sequence, payload, occurred_at)
+     values ($1, $2, $3, $4, 'agent.progress_summary', 1, 1, '{}'::jsonb, now())`,
+    [randomUUID(), workspaceId, sessionId, userId],
+  );
+
+  // The rule that was kept: a number still cannot exist without a session.
+  await assert.rejects(
+    db().query(
+      `insert into activity_events
+         (id, workspace_id, session_id, session_sequence, actor_id, type, schema_version, workspace_sequence, payload, occurred_at)
+       values ($1, $2, null, 3, $3, 'agent.progress_summary', 1, 2, '{}'::jsonb, now())`,
+      [randomUUID(), workspaceId, userId],
+    ),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "23514", "the check did not refuse it");
+      return true;
+    },
+  );
+});

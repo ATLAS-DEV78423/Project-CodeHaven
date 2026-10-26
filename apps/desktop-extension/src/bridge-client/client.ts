@@ -2,6 +2,19 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import {
+  type AgentDetection,
+  type AgentPollPayload,
+  type AgentPollResult,
+  type AgentSendPayload,
+  type AgentStartPayload,
+  type AgentStartResult,
+  type AgentStopPayload,
+  type AgentStopResult,
+  agentDetectionResultSchema,
+  agentPollResultSchema,
+  agentSendResultSchema,
+  agentStartResultSchema,
+  agentStopResultSchema,
   BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_PROTOCOL_VERSION,
   type BridgeCommand,
@@ -18,6 +31,7 @@ import {
   handshakeResultSchema,
   type ProcessLaunchResult,
   type ProcessStopResult,
+  type ProviderId,
   parseContract,
   processLaunchResultSchema,
   processStopResultSchema,
@@ -48,6 +62,12 @@ export interface BridgeClient {
   stopProcess(processId: string): Promise<ProcessStopResult>;
   gitStatus(workspaceId: string): Promise<GitStatusResult>;
   gitIdentity(workspaceId: string): Promise<GitIdentityResult>;
+  /** Whether this machine has the provider. "No" is an answer, not an error. */
+  agentDetect(providerId: ProviderId): Promise<AgentDetection>;
+  agentStart(input: AgentStartPayload): Promise<AgentStartResult>;
+  agentPoll(input: AgentPollPayload): Promise<AgentPollResult>;
+  agentSend(input: AgentSendPayload): Promise<void>;
+  agentStop(input: AgentStopPayload): Promise<AgentStopResult>;
   close(): Promise<void>;
 }
 
@@ -342,6 +362,36 @@ export const connectBridge = async (options: {
     return parseResult(() => parseContract(gitIdentityResultSchema, payload));
   };
 
+  // The agent commands take the contract's own payload types: unlike a launch,
+  // there is nothing for the client to compose, and a second input shape would
+  // be a second rule for what a start is.
+  const agentDetect = async (providerId: ProviderId): Promise<AgentDetection> => {
+    const payload = await request("agent.detect", { providerId });
+    return parseResult(() => parseContract(agentDetectionResultSchema, payload));
+  };
+
+  const agentStart = async (input: AgentStartPayload): Promise<AgentStartResult> => {
+    const payload = await request("agent.start", input);
+    return parseResult(() => parseContract(agentStartResultSchema, payload));
+  };
+
+  const agentPoll = async (input: AgentPollPayload): Promise<AgentPollResult> => {
+    const payload = await request("agent.poll", input);
+    return parseResult(() => parseContract(agentPollResultSchema, payload));
+  };
+
+  const agentSend = async (input: AgentSendPayload): Promise<void> => {
+    const payload = await request("agent.send", input);
+    // The answer carries nothing, but it is still checked: a bridge that
+    // answered with a shape the protocol does not allow has failed.
+    parseResult(() => parseContract(agentSendResultSchema, payload));
+  };
+
+  const agentStop = async (input: AgentStopPayload): Promise<AgentStopResult> => {
+    const payload = await request("agent.stop", input);
+    return parseResult(() => parseContract(agentStopResultSchema, payload));
+  };
+
   const close = async (): Promise<void> => {
     closed = true;
     failPending(new BridgeError("internal", "the bridge client was closed"));
@@ -354,5 +404,17 @@ export const connectBridge = async (options: {
     });
   };
 
-  return { listWorkspaces, launchProcess, stopProcess, gitStatus, gitIdentity, close };
+  return {
+    listWorkspaces,
+    launchProcess,
+    stopProcess,
+    gitStatus,
+    gitIdentity,
+    agentDetect,
+    agentStart,
+    agentPoll,
+    agentSend,
+    agentStop,
+    close,
+  };
 };

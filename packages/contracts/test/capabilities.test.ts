@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   agentCapabilitiesSchema,
   agentCapabilityManifestSchema,
+  agentDetectionSchema,
   agentEventSchema,
+  agentMessageSchema,
   agentStateSchema,
   providerIdSchema,
 } from "../src/capabilities.ts";
@@ -141,6 +143,45 @@ test("agentEventSchema rejects unknown event types", () => {
       agentState: "running",
       occurredAt: "2026-10-19T10:00:00.000Z",
     }).success,
+    false,
+  );
+});
+
+test("a detection without a version is valid", () => {
+  assert.deepEqual(agentDetectionSchema.parse({ available: false }), { available: false });
+});
+
+test("a detection carries no path, and a path is refused rather than carried", () => {
+  assert.equal(
+    agentDetectionSchema.safeParse({ available: true, executable: "/usr/bin/opencode" }).success,
+    false,
+  );
+});
+
+test("an approval message without an approval id is refused", () => {
+  assert.equal(agentMessageSchema.safeParse({ kind: "approval", decision: "approve" }).success, false);
+});
+
+test("a text message carries text and nothing else", () => {
+  assert.equal(agentMessageSchema.safeParse({ kind: "text", text: "hi" }).success, true);
+  assert.equal(agentMessageSchema.safeParse({ kind: "text", text: "hi", runId: "x" }).success, false);
+});
+
+test("a text message longer than one bridge frame is refused", () => {
+  assert.equal(
+    agentMessageSchema.safeParse({ kind: "text", text: "x".repeat(65_537) }).success,
+    false,
+  );
+});
+
+test("an approval decision is approve or deny, never a sentence", () => {
+  assert.equal(
+    agentMessageSchema.safeParse({ kind: "approval", approvalId: "a1", decision: "approve" }).success,
+    true,
+  );
+  assert.equal(
+    agentMessageSchema.safeParse({ kind: "approval", approvalId: "a1", decision: "yes please" })
+      .success,
     false,
   );
 });

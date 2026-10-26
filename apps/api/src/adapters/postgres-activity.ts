@@ -176,11 +176,16 @@ export const createPostgresActivityPort = (options: {
         // The producer's number, validated rather than assigned. A session-less
         // event may not claim one: the table's paired check refuses it, and
         // reporting it here means the caller gets a reason instead of a 23514.
+        //
+        // A session-bound row with NO number is an agent event (ADR-0009,
+        // amended): it is reported to the session rather than produced by the
+        // engine, so it takes no position in the engine's sequence and is not
+        // checked against it.
         if (input.sessionId === undefined) {
           if (input.sessionSequence !== undefined) {
             return { status: "session-sequence", expected: 0 };
           }
-        } else {
+        } else if (input.sessionSequence !== undefined) {
           const highest = await client.query<{ latest: string }>(
             `select coalesce(max(session_sequence), 0) as latest
      from activity_events
