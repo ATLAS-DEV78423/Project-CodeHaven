@@ -187,7 +187,10 @@ export const createBridgeServer = (options: {
             refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
             return;
           }
-          const resolved = workspaces.resolveCwd(payload.workspaceId, payload.cwd);
+          // The command is read from the approval and from nowhere else: what a
+          // person approved and what this process starts are one object.
+          const { executable, args, cwd } = payload.approval;
+          const resolved = workspaces.resolveCwd(payload.workspaceId, cwd);
           if (resolved === null) {
             refuse(
               socket,
@@ -221,9 +224,13 @@ export const createBridgeServer = (options: {
             return;
           }
           const launched = processes.launch({
-            executable: payload.executable,
-            args: payload.args,
+            executable,
+            args,
             cwd: realCwd,
+            // The declared environment, never the bridge's: a child that
+            // inherited this process's environment would inherit every
+            // credential exported into it.
+            env: payload.env,
             logger,
           });
           try {

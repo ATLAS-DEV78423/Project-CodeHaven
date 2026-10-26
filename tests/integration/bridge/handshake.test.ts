@@ -28,6 +28,9 @@ const BRIDGE_ENTRY = fileURLToPath(
   import.meta.resolve("@codehaven/local-agent-bridge/src/main.ts"),
 );
 
+/** A launch declares its whole environment; this is the least a child needs. */
+const LAUNCH_ENV = { PATH: process.env.PATH ?? "" };
+
 /** A frame the bridge answered with. */
 interface BridgeFrame {
   id: string;
@@ -373,14 +376,13 @@ test("a launch inside the approved workspace succeeds and a launch outside it is
   const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
   t.after(() => client.close());
   const workspaceId = (await client.listWorkspaces())[0]?.workspaceId ?? "";
-  const approval = { approvedAt: new Date().toISOString(), approvedBy: "user" } as const;
 
   const launched = await client.launchProcess({
     workspaceId,
     executable: process.execPath,
     args: ["-e", "setTimeout(() => {}, 60000)"],
     cwd: root,
-    approval,
+    env: LAUNCH_ENV,
   });
   assert.ok(launched.pid > 0);
 
@@ -394,7 +396,7 @@ test("a launch inside the approved workspace succeeds and a launch outside it is
       executable: process.execPath,
       args: ["-e", "setTimeout(() => {}, 60000)"],
       cwd: outside,
-      approval,
+      env: LAUNCH_ENV,
     }),
     isBridgeError("invalid_request"),
   );
@@ -437,7 +439,7 @@ test("a shell metacharacter argument reaches the child as one literal argument",
       "a; rm -rf /",
     ],
     cwd: root,
-    approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+    env: LAUNCH_ENV,
   });
 
   await waitForFile(file);
@@ -517,7 +519,7 @@ test("a secret-shaped argument never reaches the bridge's output", async (t) => 
     executable: process.execPath,
     args: ["-e", "setTimeout(() => {}, 60000)", secret],
     cwd: root,
-    approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+    env: LAUNCH_ENV,
   });
 
   assert.equal(bridge.stdout().includes(secret), false);

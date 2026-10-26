@@ -35,6 +35,9 @@ const CLIENT_VERSION = "1.0.0";
 const MAIN = path.join(import.meta.dirname, "..", "src", "main.ts");
 const ANSWER_TIMEOUT_MS = 5000;
 
+/** A launch declares its whole environment; this is the least a child needs. */
+const LAUNCH_ENV = { PATH: process.env.PATH ?? "" };
+
 const tempDir = (t: TestContext): string => {
   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -399,10 +402,14 @@ test("a launch inside the workspace starts a process that can be stopped", async
     command: "process.launch",
     payload: {
       workspaceId: bridge.workspaceId(0),
-      executable: process.execPath,
-      args: ["-e", "setTimeout(() => {}, 60000)"],
-      cwd: sub,
-      approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+      env: LAUNCH_ENV,
+      approval: {
+        approvedAt: new Date().toISOString(),
+        approvedBy: "user",
+        executable: process.execPath,
+        args: ["-e", "setTimeout(() => {}, 60000)"],
+        cwd: sub,
+      },
     },
   });
   const response = await client.next();
@@ -420,6 +427,94 @@ test("a launch inside the workspace starts a process that can be stopped", async
   assert.ok(result.exitCode !== null || result.signal !== null);
 });
 
+test("a launch whose environment carries a variable outside the allowlist is refused", async (t) => {
+  const root = workspaceRoot(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+
+  client.send({
+    id: "r1",
+    command: "process.launch",
+    payload: {
+      workspaceId: bridge.workspaceId(0),
+      // The second variable is the whole point: it is refused, not dropped.
+      env: { ...LAUNCH_ENV, SUPER_SECRET_TOKEN: "do-not-pass-this-on" },
+      approval: {
+        approvedAt: new Date().toISOString(),
+        approvedBy: "user",
+        executable: process.execPath,
+        args: ["-e", "setTimeout(() => {}, 60000)"],
+        cwd: root,
+      },
+    },
+  });
+  const response = await client.next();
+
+  assert.equal(response.status, "error");
+  assert.equal(response.error?.code, "invalid_request");
+  assert.equal(response.payload, undefined);
+});
+
+test("a launched child receives the declared environment and nothing else", async (t) => {
+  const root = workspaceRoot(t);
+  // The bridge runs in this process, so this variable is in the environment a
+  // child would inherit if the launch did not pass one explicitly.
+  const leaked = "CODEHAVEN_BRIDGE_SECRET";
+  const previous = process.env[leaked];
+  process.env[leaked] = "must-not-reach-a-child";
+  t.after(() => {
+    if (previous === undefined) {
+      delete process.env[leaked];
+    } else {
+      process.env[leaked] = previous;
+    }
+  });
+
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+
+  client.send({
+    id: "r1",
+    command: "process.launch",
+    payload: {
+      workspaceId: bridge.workspaceId(0),
+      env: { ...LAUNCH_ENV, LANG: "declared-by-the-launch" },
+      approval: {
+        approvedAt: new Date().toISOString(),
+        approvedBy: "user",
+        executable: process.execPath,
+        // The child writes what it received, because its output is discarded.
+        args: ["-e", 'require("node:fs").writeFileSync("env.json", JSON.stringify(process.env))'],
+        cwd: root,
+      },
+    },
+  });
+  const response = await client.next();
+  assert.equal(response.status, "ok");
+
+  const written = path.join(root, "env.json");
+  const seen = await withTimeout(
+    (async () => {
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        if (existsSync(written)) {
+          return JSON.parse(readFileSync(written, "utf8")) as Record<string, string>;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error("the child never wrote its environment");
+    })(),
+    10_000,
+    "the child never wrote its environment",
+  );
+
+  assert.equal(seen.LANG, "declared-by-the-launch");
+  assert.equal(seen[leaked], undefined);
+  // The declared PATH is the one that arrives, not a merged one.
+  assert.equal(seen.PATH, LAUNCH_ENV.PATH);
+});
+
 test("a launch outside the workspace is refused and starts nothing", async (t) => {
   const root = workspaceRoot(t);
   const bridge = await startBridge(t, [root]);
@@ -431,10 +526,14 @@ test("a launch outside the workspace is refused and starts nothing", async (t) =
     command: "process.launch",
     payload: {
       workspaceId: bridge.workspaceId(0),
-      executable: process.execPath,
-      args: ["-e", "setTimeout(() => {}, 60000)"],
-      cwd: path.join(root, "..", "outside"),
-      approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+      env: LAUNCH_ENV,
+      approval: {
+        approvedAt: new Date().toISOString(),
+        approvedBy: "user",
+        executable: process.execPath,
+        args: ["-e", "setTimeout(() => {}, 60000)"],
+        cwd: path.join(root, "..", "outside"),
+      },
     },
   });
   const response = await client.next();
@@ -458,10 +557,14 @@ test("a launch through a symlink that leaves the workspace is refused", async (t
     command: "process.launch",
     payload: {
       workspaceId: bridge.workspaceId(0),
-      executable: process.execPath,
-      args: ["-e", "setTimeout(() => {}, 60000)"],
-      cwd: path.join(root, "escape"),
-      approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+      env: LAUNCH_ENV,
+      approval: {
+        approvedAt: new Date().toISOString(),
+        approvedBy: "user",
+        executable: process.execPath,
+        args: ["-e", "setTimeout(() => {}, 60000)"],
+        cwd: path.join(root, "escape"),
+      },
     },
   });
   const response = await client.next();
@@ -482,10 +585,14 @@ test("a launch of an executable that does not exist is refused", async (t) => {
     command: "process.launch",
     payload: {
       workspaceId: bridge.workspaceId(0),
-      executable: path.join(root, "not-an-executable"),
-      args: [],
-      cwd: root,
-      approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+      env: LAUNCH_ENV,
+      approval: {
+        approvedAt: new Date().toISOString(),
+        approvedBy: "user",
+        executable: path.join(root, "not-an-executable"),
+        args: [],
+        cwd: root,
+      },
     },
   });
   const response = await client.next();
@@ -568,6 +675,7 @@ test("stopping a child that ignores SIGTERM settles on the kill deadline", async
     executable: process.execPath,
     args: ["-e", script, pidFile],
     cwd: root,
+    env: LAUNCH_ENV,
     logger: createLogger(() => {}),
   });
   const grandchild = await readPidFile(pidFile);
@@ -587,6 +695,51 @@ test("stopping a child that ignores SIGTERM settles on the kill deadline", async
 
   assert.equal(stopped.exitCode, null);
   assert.equal(stopped.signal, "SIGKILL");
+});
+
+test("the registry passes the declared environment and nothing else", async (t) => {
+  const root = workspaceRoot(t);
+  // This variable is in the registry's own environment, so a spawn without an
+  // explicit env would hand it to the child.
+  const leaked = "CODEHAVEN_BRIDGE_SECRET";
+  const previous = process.env[leaked];
+  process.env[leaked] = "must-not-reach-a-child";
+  t.after(() => {
+    if (previous === undefined) {
+      delete process.env[leaked];
+    } else {
+      process.env[leaked] = previous;
+    }
+  });
+
+  const registry = new ProcessRegistry();
+  t.after(() => registry.terminateAll());
+  registry.launch({
+    executable: process.execPath,
+    args: ["-e", 'require("node:fs").writeFileSync("env.json", JSON.stringify(process.env))'],
+    cwd: root,
+    env: { ...LAUNCH_ENV, LANG: "declared-by-the-launch" },
+    logger: createLogger(() => {}),
+  });
+
+  const written = path.join(root, "env.json");
+  const seen = await withTimeout(
+    (async () => {
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        if (existsSync(written)) {
+          return JSON.parse(readFileSync(written, "utf8")) as Record<string, string>;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error("the child never wrote its environment");
+    })(),
+    10_000,
+    "the child never wrote its environment",
+  );
+
+  assert.equal(seen.LANG, "declared-by-the-launch");
+  assert.equal(seen[leaked], undefined);
+  assert.equal(seen.PATH, LAUNCH_ENV.PATH);
 });
 
 test("the bridge keeps its session file in a private session directory", async (t) => {

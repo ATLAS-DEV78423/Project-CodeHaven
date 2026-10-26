@@ -169,14 +169,18 @@ signing and provenance, and the privacy/operations documents.
 ## 11. The first three things to run tomorrow
 
 1. ~~Make CI run.~~ **Done 2026-10-25 21:53** — green at `40218345043` after four commits (§6.35 of
-   `progress.md`). Next: mark the check required on `main`, and treat a red run as a stop-the-line
-   event from here on.
-2. **CP5.4's first test:** a launch whose environment carries a variable outside the allowlist is
-   refused — written before the allowlist exists. The gap is precise: `process-registry.ts` spawns
-   without an `env`, so a child inherits the bridge's whole environment today; and
-   `bridgeApprovalSchema` carries only `approvedAt`/`approvedBy`, so an approval names nothing about
-   what was approved.
-3. **CP5.5's `detect`:** OpenCode v2.0.32 is installed here and exposes `opencode acp` ("Start an
-   Agent Client Protocol server") and `--session`/`--continue`. Record what `detect` sees, and check
-   which of the manifest's flags the ACP interface actually offers — approvals, resume, structured
-   events — before declaring any of them true.
+   `progress.md`). ~~Next: mark the check required on `main`.~~ **Blocked 2026-10-26:** the repository
+   is private on a Free plan, and the branch-protection API answers `403 Upgrade to GitHub Pro or make
+   this repository public`. A required check is a plan setting here, not a commit — the choice between
+   going public, upgrading, or gating inside the workflow is a person's. Treat a red run as a
+   stop-the-line event by convention in the meantime (§6.36).
+2. ~~**CP5.4's first test:** a launch whose environment carries a variable outside the allowlist is
+   refused — written before the allowlist exists.~~ **Done 2026-10-26** (§6.36): the launch declares
+   its environment and inherits nothing, the allowlist is closed and refusal is total, and the approval
+   now carries the exact `executable`/`args`/`cwd` — as the only copy of the command in the frame.
+3. ~~**CP5.5's `detect`:** check which of the manifest's flags the ACP interface actually offers.~~
+   **Done 2026-10-26** — `docs/compatibility/opencode-acp.md`. `structuredEvents` true, `resume` true
+   (`session/load` replayed a session across processes), **`approvals` false** (a tool call ran with no
+   permission request), `modelSelection` true, `cancellation` unproven. Also: `--session`/`--continue`
+   are top-level CLI flags, not ACP flags, and `localOnly: true` cannot be honest for a provider that
+   sends the prompt to a hosted model.

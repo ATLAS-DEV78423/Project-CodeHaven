@@ -19,6 +19,9 @@ import { BridgeError } from "../../src/bridge-client/errors.ts";
 
 const TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+/** A launch declares its whole environment; this is the least a child needs. */
+const LAUNCH_ENV = { PATH: process.env.PATH ?? "" };
+
 const tempDir = (t: TestContext): string => {
   const base = mkdtempSync(path.join(tmpdir(), "codehaven-client-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -204,7 +207,7 @@ test("launchProcess refuses a cwd outside the workspace", async (t) => {
       executable: process.execPath,
       args: ["-e", "setTimeout(() => {}, 60000)"],
       cwd: path.join(root, "..", "outside"),
-      approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+      env: LAUNCH_ENV,
     }),
     isBridgeError("invalid_request"),
   );
@@ -221,7 +224,7 @@ test("launchProcess starts a process that stopProcess ends", async (t) => {
     executable: process.execPath,
     args: ["-e", "setTimeout(() => {}, 60000)"],
     cwd: root,
-    approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+    env: LAUNCH_ENV,
   });
   assert.ok(launched.pid > 0);
 
@@ -314,7 +317,7 @@ test("the client refuses a request that is longer than the frame limit", async (
       executable: process.execPath,
       args: ["-e", "setTimeout(() => {}, 60000)", "x".repeat(BRIDGE_MAX_MESSAGE_BYTES)],
       cwd: root,
-      approval: { approvedAt: new Date().toISOString(), approvedBy: "user" },
+      env: LAUNCH_ENV,
     }),
     (error: unknown) => {
       assert.ok(error instanceof BridgeError, `expected a BridgeError, got ${String(error)}`);

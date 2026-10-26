@@ -54,6 +54,11 @@ export class ProcessRegistry {
    * argument can never be interpreted as a command. The child's output is piped
    * and discarded: it reaches neither the client nor a log line.
    *
+   * The child receives `env` and nothing else. Spawning without an `env` would
+   * hand the child the bridge's whole environment — every credential the person
+   * running the bridge has exported — so the environment is always passed
+   * explicitly, even when it is empty.
+   *
    * A spawn that fails has no pid, so the returned pid is 0 in that case. The
    * failure is reported through {@link ProcessRegistry.waitForSpawn}, and the
    * placeholder is never sent to a client.
@@ -62,11 +67,13 @@ export class ProcessRegistry {
     executable: string;
     args: string[];
     cwd: string;
+    env: Record<string, string>;
     logger: Logger;
   }): LaunchedProcess {
     const child = spawn(input.executable, input.args, {
       cwd: input.cwd,
       shell: false,
+      env: input.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout?.resume();

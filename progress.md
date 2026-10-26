@@ -2097,6 +2097,86 @@ exercised with a display — and the database assertion that proves the live sui
 CP8.1; and green-on-Linux does not retire the Windows socket failures, it explains them. The workflow
 is not yet a required check — that is a repository setting, not a commit.
 
+### 6.36 CP5.4 secure launch, the ACP facts, and why CI still is not required
+
+**The CI required check cannot be set by this session, and not because of a missing decision.** The
+repository is private and the account is on GitHub Free; the branch-protection API refuses outright:
+
+```
+gh api repos/ATLAS-DEV78423/Project-CodeHaven/branches/main/protection
+→ 403 {"message":"Upgrade to GitHub Pro or make this repository public to enable this feature."}
+```
+
+Three ways out, all of them a person's: make the repository public, upgrade the plan, or move the
+gate into the workflow itself (a scheduled run that fails loudly). Until one happens, "CI is green" is
+a fact and "CI must be green" is not. The 26-step green run stands on its own; it is simply not
+enforced.
+
+**CP5.4 — the environment allowlist.** `process-registry.ts` spawned without an `env`, so every child
+inherited the bridge's entire environment. Two changes, in this order of importance:
+
+1. **The launch declares its environment; nothing is inherited.** `processLaunchPayloadSchema` carries
+   `env`, and `ProcessRegistry.launch` always passes it — an absent `env` means an empty environment,
+   never an inherited one. The names a launch may use are closed (`LAUNCH_ENV_ALLOWLIST`, 23 names:
+   tool discovery, home, scratch, locale, and the three providers' config roots). A name outside the
+   list makes the frame invalid, so the launch is **refused, not filtered** — the roadmap's own
+   done-when. No credential-shaped name and no code-injection name is on the list, and a contract test
+   asserts both by pattern.
+2. **The approval names what it approves.** `bridgeApprovalSchema` was
+   `{approvedAt, approvedBy}` — an approval that described nothing. The command now lives *inside* the
+   approval (`executable`, `args`, `cwd`) and nowhere else in the frame: the payload's top-level
+   `executable`/`args`/`cwd` are gone. This was chosen over repeating the command beside the approval
+   because a second copy could disagree with the first, and over a digest because the bridge and the
+   client would then each need their own implementation of the same rule. One copy makes "approved one
+   command, ran another" unrepresentable rather than checked.
+
+   It also keeps the frame legal: the largest legal launch (32 KiB of arguments, 16 KiB of
+   environment, a 4 KiB executable and cwd) is 57 KB against the 64 KiB cap, and a contract test
+   builds exactly that frame and measures it.
+
+**What the Windows run could and could not show.** The three new protocol tests need the Unix socket,
+which fails here with the documented `EACCES`; the same wall as the other 23. One new test does not:
+`the registry passes the declared environment and nothing else` spawns a child directly, sets a
+`CODEHAVEN_BRIDGE_SECRET` in the bridge's own environment, and asserts the child's environment does not
+contain it — **it passes here**. The two socket-bound tests are first exercised by CI, which is why the
+push after this commit matters.
+
+The unit baseline moves from 1548 (1447 pass / 37 fail / 64 skip) to 1557 (1454 pass / **39** fail /
+64 skip). The two extra failures are the two new socket-bound tests; no existing test changed state,
+and the integration suite is identical at 60 (46 pass / 14 fail) before and after.
+
+**CP5.5 — what OpenCode's ACP interface actually offers.** Probed against `v2.0.32` by speaking
+JSON-RPC to `opencode acp`; the frames and the full table are in
+`docs/compatibility/opencode-acp.md`. The three flags the roadmap asked about:
+
+| Flag | Verdict | How it was established |
+|---|---|---|
+| `structuredEvents` | **true** | six `session/update` kinds observed during a real prompt |
+| `resume` | **true** | `session/load` in a *second process* replayed the first session, including its tool result |
+| `approvals` | **false** | the `shell` tool call went pending → completed with **no** `session/request_permission` |
+
+Two corrections to what this session had been assuming:
+
+- **`--session`/`--continue` are not ACP flags.** `opencode acp --help` lists `--login` and global
+  flags only; `--session` and `--continue` belong to the top-level CLI. Resume over ACP is
+  `session/load`, which is what was actually tested.
+- **The provider's credential is not in the environment.** `authMethods` offers only
+  `opencode auth login`, so CP5.4's closed allowlist does not cut a provider off from its own
+  credentials — a cross-check that arrived from the other side of the slice.
+
+**A finding that outranks the slice.** The manifest's `localOnly` is `z.literal(true)`: every provider
+must claim it. OpenCode with a hosted model (its `model` select lists hosted models) sends the prompt —
+and therefore repository code — to that model's provider. If `localOnly` means "the agent process runs
+on this machine" the claim holds; if it means "no repository content leaves this machine" it does not,
+and the contract cannot say which. Recorded in the compatibility document; it is a design decision for
+CP5.5, and the roadmap's §10 stop condition is the one that applies.
+
+**What this does not prove:** no provider has been started through the bridge (the probe spoke ACP
+directly); `cancellation` and disconnect recovery are unexercised; the approval's display is CP5.7, so
+"a person is shown the exact command" is still unbuilt — what exists is that the approval and the
+command are one object, which is the part the bridge can guarantee.
+
+
 ## 7. Verification
 
 ### 7.1 What has been run
@@ -2105,8 +2185,8 @@ is not yet a required check — that is a repository setting, not a commit.
 |---|---|
 | `tsc --build` | clean |
 | `tsc -p tsconfig.test.json` | clean |
-| `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` — no `DATABASE_URL` | 1548 tests — **1447 pass, 37 fail, 64 skip** |
-| the same command **with** `DATABASE_URL` | 1548 tests — **1506 pass, 41 fail, 1 skip** |
+| `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` — no `DATABASE_URL` | 1557 tests — **1454 pass, 39 fail, 64 skip** (2026-10-26; 1548/1447/37 before CP5.4) |
+| the same command **with** `DATABASE_URL` | 1548 tests — **1506 pass, 41 fail, 1 skip** (2026-10-25; **not re-run** after CP5.4) |
 | `node --test "tests/integration/**/*.test.ts"` | 60 tests — **46 pass, 14 fail** |
 | `node --test "apps/desktop-extension/test/**/*.test.ts"` | 238 tests — **227 pass, 11 fail** (the same Unix-socket limitation) |
 | `DATABASE_URL=… node --test "apps/api/test/adapters/*.test.ts"` | **119 pass, 0 fail** — against PostgreSQL 16.14 as `codehaven` (`nosuperuser nobypassrls`) |
@@ -2126,8 +2206,10 @@ Per adapter file with a database: `postgres-collaboration` 32 · `postgres-ports
 `postgres-two-clients-live` 3 · `postgres` 6 · `postgres-ports` 33 · `postgres-workspace-context` 3 ·
 `memory` 3 · `postgres-memory-fabric-live` 5.
 
-The 37 failures in both runs are the bridge suite. The 4 additional failures with a database are
-`packages/db`'s `psql`-driven tests — `spawn psql ENOENT`, no binary on this machine; the 10 un-skipped
+The 39 failures in the run without a database are the bridge suite: 23 pre-existing Unix-socket
+`EACCES` failures plus the two socket-bound tests CP5.4 added. The 4 additional failures with a
+database are `packages/db`'s `psql`-driven tests — `spawn psql ENOENT`, no binary on this machine; the
+10 un-skipped
 db tests are 4 of those plus 6 that fail at the same setup step. Setting `DATABASE_URL` therefore makes
 the run *worse* here for one reason only, and it is a missing binary rather than a defect.
 
@@ -2400,8 +2482,9 @@ node node_modules/@biomejs/biome/bin/biome check --formatter-enabled=false .
 node node_modules/@biomejs/biome/bin/biome format .
 ```
 
-Expected on this machine today: everything green except the 37 bridge-dependent tests, the 4
-`packages/db` tests that spawn `psql` (no binary here) when `DATABASE_URL` is set, and `format` (CRLF
+Expected on this machine today: everything green except the 39 bridge-dependent tests (23 of them
+pre-existing socket `EACCES`, 2 added by CP5.4 that hit the same wall), the 4 `packages/db` tests that
+spawn `psql` (no binary here) when `DATABASE_URL` is set, and `format` (CRLF
 from `core.autocrlf=true` makes pre-existing files "unformatted"; set `core.autocrlf=input` and
 re-checkout to fix locally). On CI (`ubuntu-latest`), all seven stable commands are expected green once
 wave A supplies `DATABASE_URL` — and that run is now the last unproven thing in the ladder.

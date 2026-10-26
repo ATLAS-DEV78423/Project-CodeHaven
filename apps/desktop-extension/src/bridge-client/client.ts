@@ -4,7 +4,6 @@ import { connect, type Socket } from "node:net";
 import {
   BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_PROTOCOL_VERSION,
-  type BridgeApproval,
   type BridgeCommand,
   type BridgeResponse,
   type BridgeSessionFile,
@@ -38,7 +37,8 @@ export interface LaunchProcessInput {
   executable: string;
   args: string[];
   cwd: string;
-  approval: BridgeApproval;
+  /** The environment to pass. Nothing is inherited from this process. */
+  env: Record<string, string>;
 }
 
 /** The client's view of a bridge. */
@@ -312,10 +312,17 @@ export const connectBridge = async (options: {
   const launchProcess = async (input: LaunchProcessInput): Promise<ProcessLaunchResult> => {
     const payload = await request("process.launch", {
       workspaceId: input.workspaceId,
-      executable: input.executable,
-      args: input.args,
-      cwd: input.cwd,
-      approval: input.approval,
+      env: input.env,
+      // The approval is built from the same values that are sent, so the
+      // command a surface displayed and the command the bridge starts cannot
+      // be two different commands.
+      approval: {
+        approvedAt: new Date().toISOString(),
+        approvedBy: "user",
+        executable: input.executable,
+        args: input.args,
+        cwd: input.cwd,
+      },
     });
     return parseResult(() => parseContract(processLaunchResultSchema, payload));
   };

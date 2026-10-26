@@ -40,10 +40,117 @@ export const bridgeWorkspaceSchema = z.strictObject({
   root: z.string().min(1).max(BRIDGE_MAX_WORKSPACE_ROOT_LENGTH),
 });
 
-/** A launch is approved by a person, never by the bridge itself. */
+/**
+ * The environment variables a launch may pass to a child.
+ *
+ * A launch declares its whole environment and inherits nothing: a child that
+ * received the bridge's environment would receive every credential the person
+ * running the bridge happens to have exported. The list is names only, and it
+ * is deliberately closed:
+ *
+ * - what a child needs to find and run its own tools (`PATH`, `PATHEXT`,
+ *   `COMSPEC`, `SYSTEMROOT`, `WINDIR`);
+ * - the user's home and scratch space, which is where a provider keeps its
+ *   config and its temporary files;
+ * - locale and time zone, which change what a provider prints;
+ * - the config roots of the three providers this repository targets.
+ *
+ * Nothing that carries a credential is here — a provider authenticates through
+ * its own config file, not through an inherited API key. Nothing that injects
+ * code is here either (`NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_*`), and neither is
+ * `GIT_*`, which could redirect the repository a child operates on.
+ */
+export const LAUNCH_ENV_ALLOWLIST = [
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "SYSTEMROOT",
+  "WINDIR",
+  "HOME",
+  "USERPROFILE",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_STATE_HOME",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "OPENCODE_CONFIG",
+  "OPENCODE_CONFIG_DIR",
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+] as const;
+
+/** The most variables one launch may declare. */
+export const LAUNCH_ENV_MAX_VARIABLES = 32;
+
+/**
+ * The most characters the declared environment may occupy, names and values
+ * together.
+ *
+ * A per-variable cap alone would either refuse a real `PATH` or let 32 long
+ * variables overflow the frame; one budget over the whole environment keeps
+ * the largest legal launch inside `BRIDGE_MAX_MESSAGE_BYTES`.
+ */
+export const LAUNCH_ENV_MAX_LENGTH = 16_384;
+
+/**
+ * The environment a launch declares.
+ *
+ * A variable outside {@link LAUNCH_ENV_ALLOWLIST} makes the whole launch
+ * invalid rather than being dropped: a caller that believes it passed a value
+ * must learn that it did not, and a silently filtered environment is the
+ * failure this shape exists to prevent.
+ */
+export const launchEnvSchema = z
+  .record(z.string().min(1).max(64), z.string().max(LAUNCH_ENV_MAX_LENGTH))
+  .superRefine((env, context) => {
+    const names = Object.keys(env);
+    if (names.length > LAUNCH_ENV_MAX_VARIABLES) {
+      context.addIssue({
+        code: "custom",
+        message: `a launch declares at most ${LAUNCH_ENV_MAX_VARIABLES} variables`,
+      });
+    }
+    for (const name of names) {
+      if (!(LAUNCH_ENV_ALLOWLIST as readonly string[]).includes(name)) {
+        // The name is not a value, so naming it here is safe: this message is
+        // local to the process that built the frame, never sent to a client.
+        context.addIssue({ code: "custom", message: `${name} is not an allowlisted variable` });
+      }
+    }
+    const length = Object.entries(env).reduce(
+      (total, [name, value]) => total + name.length + value.length,
+      0,
+    );
+    if (length > LAUNCH_ENV_MAX_LENGTH) {
+      context.addIssue({
+        code: "custom",
+        message: `a launch environment is at most ${LAUNCH_ENV_MAX_LENGTH} characters`,
+      });
+    }
+  });
+
+/**
+ * A launch is approved by a person, and the approval names the command.
+ *
+ * The command lives here and nowhere else in the frame. When the approval
+ * carried only `approvedAt`/`approvedBy` it named nothing about what it
+ * approved; when the command was repeated beside it, the two copies could
+ * disagree. Keeping one copy makes "approved one command, ran another"
+ * unrepresentable instead of merely checked.
+ */
 export const bridgeApprovalSchema = z.strictObject({
   approvedAt: isoTimestampSchema,
   approvedBy: z.literal("user"),
+  executable: z.string().min(1).max(4096),
+  args: z.array(z.string().max(1024)).max(32),
+  cwd: z.string().min(1).max(4096),
 });
 
 export const handshakePayloadSchema = z.strictObject({
@@ -65,11 +172,17 @@ export const workspaceListResultSchema = z.strictObject({
   workspaces: z.array(bridgeWorkspaceSchema).max(BRIDGE_MAX_WORKSPACES),
 });
 
+/**
+ * A launch request: which workspace, what environment, and the approved
+ * command.
+ *
+ * There is no top-level `executable`, `args` or `cwd`. They exist once, inside
+ * the approval, so the thing a person approves and the thing the bridge runs
+ * are the same bytes.
+ */
 export const processLaunchPayloadSchema = z.strictObject({
   workspaceId: workspaceIdSchema,
-  executable: z.string().min(1).max(4096),
-  args: z.array(z.string().max(1024)).max(32),
-  cwd: z.string().min(1).max(4096),
+  env: launchEnvSchema.default({}),
   approval: bridgeApprovalSchema,
 });
 

@@ -13,6 +13,9 @@ import {
   bridgeSessionFileSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
+  LAUNCH_ENV_ALLOWLIST,
+  LAUNCH_ENV_MAX_LENGTH,
+  LAUNCH_ENV_MAX_VARIABLES,
   processLaunchPayloadSchema,
 } from "../src/bridge.ts";
 
@@ -28,10 +31,14 @@ const HANDSHAKE_PAYLOAD = {
 
 const LAUNCH_PAYLOAD = {
   workspaceId: UUID,
-  executable: "/bin/echo",
-  args: ["a", "b"],
-  cwd: "/tmp/ws",
-  approval: { approvedAt: "2026-10-20T10:00:00.000Z", approvedBy: "user" },
+  env: { PATH: "/bin" },
+  approval: {
+    approvedAt: "2026-10-20T10:00:00.000Z",
+    approvedBy: "user",
+    executable: "/bin/echo",
+    args: ["a", "b"],
+    cwd: "/tmp/ws",
+  },
 };
 
 test("the protocol version is 1", () => {
@@ -182,8 +189,9 @@ test("a workspace list request carries no payload fields", () => {
 test("a launch payload parses", () => {
   const payload = processLaunchPayloadSchema.parse(LAUNCH_PAYLOAD);
 
-  assert.equal(payload.executable, "/bin/echo");
+  assert.equal(payload.approval.executable, "/bin/echo");
   assert.equal(payload.approval.approvedBy, "user");
+  assert.deepEqual(payload.approval.args, ["a", "b"]);
 });
 
 test("a launch payload needs an approval", () => {
@@ -201,16 +209,80 @@ test("a launch payload is approved by a user only", () => {
   assert.equal(result.success, false);
 });
 
-test("a launch payload carries no environment", () => {
-  const result = processLaunchPayloadSchema.safeParse({ ...LAUNCH_PAYLOAD, env: { PATH: "/bin" } });
+test("the approval names the command, so a launch has no second copy of it", () => {
+  // A top-level executable is not part of the shape: the command exists once.
+  const result = processLaunchPayloadSchema.safeParse({
+    ...LAUNCH_PAYLOAD,
+    executable: "/bin/sh",
+  });
 
   assert.equal(result.success, false);
+});
+
+test("a launch defaults to an empty environment, never an inherited one", () => {
+  const { env: _env, ...withoutEnv } = LAUNCH_PAYLOAD;
+  const payload = processLaunchPayloadSchema.parse(withoutEnv);
+
+  assert.deepEqual(payload.env, {});
+});
+
+test("a launch refuses a variable outside the allowlist", () => {
+  const result = processLaunchPayloadSchema.safeParse({
+    ...LAUNCH_PAYLOAD,
+    env: { PATH: "/bin", AWS_SECRET_ACCESS_KEY: "x" },
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("a launch refuses a variable that injects code or redirects git", () => {
+  for (const name of ["NODE_OPTIONS", "LD_PRELOAD", "GIT_DIR"]) {
+    const result = processLaunchPayloadSchema.safeParse({
+      ...LAUNCH_PAYLOAD,
+      env: { [name]: "x" },
+    });
+    assert.equal(result.success, false, name);
+  }
+});
+
+test("a launch carries a bounded number of variables", () => {
+  const env = Object.fromEntries(
+    Array.from({ length: LAUNCH_ENV_MAX_VARIABLES + 1 }, (_unused, index) => [
+      // A long name is legal in shape; the count is what refuses it.
+      `PATH${index}`,
+      "x",
+    ]),
+  );
+  const result = processLaunchPayloadSchema.safeParse({ ...LAUNCH_PAYLOAD, env });
+
+  assert.equal(result.success, false);
+});
+
+test("a launch environment is bounded in total length", () => {
+  const result = processLaunchPayloadSchema.safeParse({
+    ...LAUNCH_PAYLOAD,
+    env: { PATH: "x".repeat(LAUNCH_ENV_MAX_LENGTH) },
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("the allowlist carries no credential and no injection variable", () => {
+  const names = LAUNCH_ENV_ALLOWLIST as readonly string[];
+
+  for (const name of names) {
+    assert.equal(/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/.test(name), false, name);
+  }
+  for (const name of ["NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "GIT_DIR"]) {
+    assert.equal(names.includes(name), false, name);
+  }
+  assert.equal(names.includes("PATH"), true);
 });
 
 test("a launch argument is capped in length", () => {
   const result = processLaunchPayloadSchema.safeParse({
     ...LAUNCH_PAYLOAD,
-    args: ["x".repeat(1025)],
+    approval: { ...LAUNCH_PAYLOAD.approval, args: ["x".repeat(1025)] },
   });
 
   assert.equal(result.success, false);
@@ -219,16 +291,26 @@ test("a launch argument is capped in length", () => {
 test("a launch carries a bounded number of arguments", () => {
   const result = processLaunchPayloadSchema.safeParse({
     ...LAUNCH_PAYLOAD,
-    args: Array.from({ length: 33 }, () => "x"),
+    approval: {
+      ...LAUNCH_PAYLOAD.approval,
+      args: Array.from({ length: 33 }, () => "x"),
+    },
   });
 
   assert.equal(result.success, false);
 });
 
 test("a legal launch payload fits a legal frame", () => {
+  // The largest legal command and the largest legal environment at once.
   const payload = {
     ...LAUNCH_PAYLOAD,
-    args: Array.from({ length: 32 }, () => "x".repeat(1024)),
+    env: { PATH: "x".repeat(LAUNCH_ENV_MAX_LENGTH - 4) },
+    approval: {
+      ...LAUNCH_PAYLOAD.approval,
+      executable: "x".repeat(4096),
+      cwd: "x".repeat(4096),
+      args: Array.from({ length: 32 }, () => "x".repeat(1024)),
+    },
   };
 
   const frame = JSON.stringify({ id: "r1", command: "process.launch", payload });
