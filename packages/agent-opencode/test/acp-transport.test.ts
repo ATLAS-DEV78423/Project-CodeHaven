@@ -37,6 +37,7 @@ test("a JSON-RPC error rejects the request with its code and message", async () 
   const { transport, sent, reply } = peer();
   const pending = transport.request("session/load", {});
   const id = sent[0]?.id;
+  assert.equal(typeof id, "number", "the request must have been sent with a numeric id");
   reply({ jsonrpc: "2.0", id, error: { code: -32_602, message: "session not found" } });
   await assert.rejects(pending, /session not found/);
 });
@@ -71,6 +72,102 @@ test("a frame larger than the limit closes the transport instead of buffering it
   });
   const pending = transport.request("session/prompt", {});
   fromPeer.write("x".repeat(1_048_577));
+  await assert.rejects(pending, /closed/);
+  assert.equal(closed, true);
+});
+
+test("a peer request reaches onRequest and is answered with respond", async () => {
+  const { transport, sent, reply } = peer();
+  const requests: unknown[] = [];
+  transport.onRequest((request) => requests.push(request));
+
+  const ours = transport.request("session/prompt", { prompt: [] });
+  const ourId = sent[0]?.id as number;
+
+  // The peer's ids start at 1 too, so this id collides with our pending request.
+  reply({ jsonrpc: "2.0", id: ourId, method: "session/request_permission", params: { sessionId: "s" } });
+
+  assert.deepEqual(requests, [
+    { id: ourId, method: "session/request_permission", params: { sessionId: "s" } },
+  ]);
+
+  transport.respond(ourId, { outcome: { outcome: "selected", optionId: "allow" } });
+  assert.deepEqual(sent[sent.length - 1], {
+    jsonrpc: "2.0",
+    id: ourId,
+    result: { outcome: { outcome: "selected", optionId: "allow" } },
+  });
+
+  // Still correlated to our own request: had the request frame resolved it, this
+  // await would yield `undefined` and the response below would be dropped.
+  reply({ jsonrpc: "2.0", id: ourId, result: { stopReason: "end_turn" } });
+  assert.deepEqual(await ours, { stopReason: "end_turn" });
+});
+
+test("a peer request with no handler is answered method-not-supported instead of hanging", () => {
+  const { sent, reply } = peer();
+  reply({ jsonrpc: "2.0", id: 7, method: "session/request_permission", params: {} });
+  assert.deepEqual(sent[sent.length - 1], {
+    jsonrpc: "2.0",
+    id: 7,
+    error: { code: -32_601, message: "method not supported" },
+  });
+});
+
+test("notify sends a frame with a method and no id", () => {
+  const { transport, sent } = peer();
+  transport.notify("session/cancel", { sessionId: "ses_1" });
+  assert.deepEqual(sent, [{ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "ses_1" } }]);
+});
+
+test("an explicit close rejects what is pending, fires close once, and throws on notify", async () => {
+  const { transport } = peer();
+  let closes = 0;
+  transport.onClose(() => {
+    closes += 1;
+  });
+  const pending = transport.request("session/prompt", {});
+  transport.close();
+  transport.close();
+  await assert.rejects(pending, /closed/);
+  assert.equal(closes, 1);
+  await assert.rejects(transport.request("session/prompt", {}), /closed/);
+  assert.throws(() => transport.notify("session/cancel", {}), /closed/);
+});
+
+test("a frame that is not JSON is dropped and the next frame in the chunk still arrives", () => {
+  const { transport, fromPeer } = peer();
+  const seen: string[] = [];
+  transport.onNotification((notification) => seen.push(notification.method));
+  fromPeer.write(`{"not":"a frame"\n${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: {} })}\n`);
+  assert.deepEqual(seen, ["session/update"]);
+});
+
+test("a throwing notification handler does not lose the rest of the chunk", () => {
+  const { transport, fromPeer } = peer();
+  const seen: string[] = [];
+  transport.onNotification(() => {
+    throw new Error("handler bug");
+  });
+  transport.onNotification((notification) => seen.push(notification.method));
+  const first = JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: {} });
+  const second = JSON.stringify({ jsonrpc: "2.0", method: "session/update_again", params: {} });
+  fromPeer.write(`${first}\n${second}\n`);
+  assert.deepEqual(seen, ["session/update", "session/update_again"]);
+});
+
+test("an error on the child's stdin closes the transport instead of crashing the process", async () => {
+  const toPeer = new PassThrough();
+  const fromPeer = new PassThrough();
+  const transport = createAcpTransport({ input: toPeer, output: fromPeer });
+  let closed = false;
+  transport.onClose(() => {
+    closed = true;
+  });
+  const pending = transport.request("session/prompt", {});
+  // A dead child's stdin: writing to it emits EPIPE, which with no listener is an
+  // uncaught 'error' event and takes the extension host down.
+  toPeer.destroy(new Error("write EPIPE"));
   await assert.rejects(pending, /closed/);
   assert.equal(closed, true);
 });

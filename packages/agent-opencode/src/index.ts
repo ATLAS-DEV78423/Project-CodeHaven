@@ -7,6 +7,7 @@
 export {
   ACP_MAX_FRAME_BYTES,
   type AcpNotification,
+  type AcpRequest,
   type AcpStreams,
   type AcpTransport,
   createAcpTransport,
