@@ -18,9 +18,11 @@ export type DetectOptions = {
 /**
  * Every place OpenCode may be, in probe order, filtered to what is actually there.
  *
- * An explicit `OPENCODE_BIN` comes first and does not suppress the rest: a user
- * who points at a path that has since been removed should still get the binary
- * their package manager installed, rather than "not available".
+ * An explicit `OPENCODE_BIN` is exclusive: when it is set to a non-empty value
+ * it is the only candidate, and a missing override reports "not available"
+ * rather than falling through to an install location. A launch names its exact
+ * executable (AGENTS.md §5.3), so substituting a different binary than the one
+ * the operator pinned would be a silent change of what runs.
  *
  * On Windows the candidate is the npm-installed binary, not the `.cmd` shim
  * beside it: Windows cannot spawn a `.cmd` without a shell, and a shell string
@@ -33,14 +35,12 @@ export function openCodeCandidates(options: DetectOptions = {}): readonly string
   const env = options.env ?? process.env;
   const exists = options.exists ?? existsSync;
 
+  const override = env.OPENCODE_BIN;
   const candidates: string[] = [];
 
-  const override = env.OPENCODE_BIN;
   if (override !== undefined && override.length > 0) {
     candidates.push(override);
-  }
-
-  if (platform === "win32") {
+  } else if (platform === "win32") {
     const appData = env.APPDATA;
     if (appData !== undefined && appData.length > 0) {
       candidates.push(`${appData}/npm/node_modules/@opencode/cli/bin/opencode.exe`);
