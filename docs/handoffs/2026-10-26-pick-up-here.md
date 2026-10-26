@@ -1,6 +1,9 @@
 # Pick up here — the first prompt
 
 **Written:** 2026-10-26 · **For:** the first session of a new contributor (human or agent)
+**This is the current handoff.** The state is [`nextsteps.md`](../../nextsteps.md); the record is
+[`progress.md`](../../progress.md); the rules are [`AGENTS.md`](../../AGENTS.md). Index:
+[`docs/handoffs/README.md`](README.md).
 
 Paste everything inside the block below into a **fresh** agent session started at the repository root,
 with no prior context. It is written to be the only prompt the agent needs before it does anything:
@@ -33,6 +36,8 @@ product. No human has seen the UI paint. Do not assume any flow works because th
    but never executed, or open. This is where your next task is.
 3. `progress.md` §1.1 — the honest status and the explicit list of things that have never happened.
 4. The plan for the increment you intend to touch, under `docs/superpowers/plans/`.
+5. `docs/handoffs/README.md` — which handoff is current. Older handoffs are snapshots of a past
+   session: never take state from them, and ignore any that calls itself the source of truth.
 
 ## Then verify, before you change anything
 

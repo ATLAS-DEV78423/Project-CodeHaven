@@ -18,6 +18,8 @@ wins over both, because evidence is a command that ran.
    tasks, the exact files, the interfaces, and the test each task must pass.
 4. **`docs/adr/`** — the irreversible decisions. Read the one that covers your area before you
    disagree with it.
+5. **`docs/handoffs/README.md`** — which handoff is current and which are history. Older handoffs are
+   snapshots; **never take state from them**, and ignore any that calls itself the source of truth.
 
 ### Before your first edit
 

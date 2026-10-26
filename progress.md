@@ -18,6 +18,7 @@ Goals, the user loop, the MVP definition and the explicit non-goals are §2.
 |---|---|
 | **`progress.md`** (this file) | Where we are, how it got built, what is proven |
 | **`nextsteps.md`** | The same state as checklists: present / tested / connected / integrated, and what is left of each |
+| `docs/handoffs/README.md` | Which handoff is current, which are history, and the **first prompt** for a new session |
 | `docs/superpowers/plans/2026-10-24-cp2-proof-to-memory-persistence.md` | What happens next, in waves, with gates |
 | `docs/handoffs/2026-10-23-unified-status-and-plan.md` | What was decided, when, and why |
 | `docs/adr/` | The irreversible decisions, one file each |

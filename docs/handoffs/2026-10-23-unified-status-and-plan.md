@@ -1,5 +1,12 @@
 # Unified status and next course of action — 2026-10-23
 
+> **SUPERSEDED 2026-10-26 — this is a historical snapshot, not current state.**
+> Read [`nextsteps.md`](../../nextsteps.md) for the state and [`progress.md`](../../progress.md) for the
+> record. Since this was written, CP4's preview, CP5.1–CP5.4 and two green CI runs landed; the
+> checkpoint states, counts and "next course" below are stale. The "this document wins" rule holds
+> only for the day it was written — for what wins now, see [`AGENTS.md`](../../AGENTS.md).
+> Kept unedited below because it records how these decisions were reached.
+
 This is the **single source of truth** for where the project actually stands and what happens next.
 It supersedes the status sections of `AGENTS.md`, the deleted `IMPLEMENTATION_SUMMARY.md` and
 `README-integration.md`, and the in-flight paragraphs of the roadmap. Where this document and
