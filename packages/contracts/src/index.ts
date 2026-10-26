@@ -193,6 +193,13 @@ export {
   workspaceIdentitySchema,
   workspaceIdSchema,
 } from "./ids.ts";
+export type { LaneAgentEvent, LaneAgentEventsBody } from "./lane-events.ts";
+export {
+  LANE_AGENT_EVENTS_MAX,
+  LANE_AGENT_EVENTS_MAX_BYTES,
+  laneAgentEventSchema,
+  laneAgentEventsBodySchema,
+} from "./lane-events.ts";
 export type { Logger } from "./logging.ts";
 export { createLogger, REDACTED, redactText, redactValue } from "./logging.ts";
 export type {
