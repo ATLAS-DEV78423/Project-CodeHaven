@@ -152,12 +152,21 @@ own space — the engine's replay would then break on rows it never produced.
 **Decision.** An agent event is stored with `session_sequence` null and `session_id` set, and the
 `session_sequence` is never allocated.
 
-That required a schema change this ADR did not anticipate.
+That required two changes this ADR did not anticipate, because the same rule was written three times.
+**Both activity adapters** — `memory-activity.ts` and `postgres-activity.ts` — computed
+`highest + 1` for every session-bound row, so a sequence-less row bound to a session was refused by
+the in-process store before Postgres ever saw it. The rule in each is now "only a row that *claims* a
+position in the engine's log is checked against it". The third copy is the constraint below.
 `0010_durable_control_plane.sql` line 212 asserts
 `check ((session_id is null) = (session_sequence is null))`, so a row with a session and no sequence
-is **rejected by the database** — every write in the plan would have failed against Postgres while the
-memory ports accepted it. The migration therefore also replaces that check with
+is **rejected by the database**. The migration therefore also replaces that check with
 `check (session_sequence is null or session_id is not null)`.
+
+Two implementations of one rule is why this was two defects rather than one: the memory adapter and the
+Postgres adapter each encoded "session implies the next engine number", and the memory one refused the
+row before Postgres could — so a green memory test and a failing database were both possible, depending
+on which pair of the three you read. The constraint was the third place, and it is the one that would
+have surfaced in production.
 
 **What this costs.** The constraint no longer enforces "a row with a session has an engine number". An
 engine event that forgot its sequence would now be accepted by the database; only

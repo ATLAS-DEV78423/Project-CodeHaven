@@ -80,7 +80,11 @@ export const createMemoryActivityPort = (options?: {
           // part of. The table's paired check refuses this; so does the port.
           return { status: "session-sequence", expected: 0 };
         }
-      } else {
+      } else if (input.sessionSequence !== undefined) {
+        // Only a row that CLAIMS a position in the engine's log is checked
+        // against it. A session-bound row with no number is an agent event: it
+        // is reported to the session, not produced by the engine, so it takes no
+        // position in the engine's sequence (ADR-0009, amended).
         const highest = inScope
           .filter((event) => event.sessionId === input.sessionId)
           .reduce((top, event) => Math.max(top, event.sessionSequence ?? 0), 0);
