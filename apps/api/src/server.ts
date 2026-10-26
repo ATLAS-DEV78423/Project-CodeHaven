@@ -10,6 +10,7 @@ import {
   commentIdSchema,
   type DeviceId,
   type LaneId,
+  laneAgentEventsBodySchema,
   laneIdSchema,
   type MemoryAnchor,
   type MemoryClaimInput,
@@ -1178,7 +1179,7 @@ const WORKSPACE_SESSION_PARTICIPANT_TAIL = new RegExp(
   `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/participants/(${UUID_SEGMENT})/remove$`,
 );
 const WORKSPACE_SESSION_LANE_ACTION_TAIL = new RegExp(
-  `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/(leave|status)$`,
+  `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/(leave|status|events)$`,
 );
 
 /**
@@ -3493,6 +3494,49 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           return;
         }
         sendJson(response, 200, laneDto(result.value));
+        return;
+      }
+
+      // The one append exception (ADR-0009, amended): a report from a process
+      // the bridge launched, not a coordination event the engine produced. The
+      // lane and the session are in the path, so a body that disagreed with them
+      // would be a second source of truth.
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/events": {
+        const caller = await sessionCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const sessionId = sessionIdOf(matched);
+        const laneId = laneIdOf(matched);
+        if (sessionId === undefined || laneId === undefined) {
+          sendError(response, apiError("invalid_request", "the lane id is not valid"));
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", "the body is not valid JSON"));
+          return;
+        }
+        const parsed = laneAgentEventsBodySchema.safeParse(body.value);
+        if (!parsed.success) {
+          // The rejected value never appears in the message: a path can be a
+          // secret, and an event carries repository content.
+          sendError(response, apiError("invalid_request", ACTIVITY_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.activity.appendAgentEvents({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId,
+          laneId,
+          events: parsed.data.events.map((item) => ({ ...item, outboxId: nextId() })),
+        });
+        if (!result.ok) {
+          sendError(response, activityError(result.reason, result.expected));
+          return;
+        }
+        sendJson(response, 200, result.value);
         return;
       }
 
