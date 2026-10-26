@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@codehaven/agent-core": "workspace:*",
+    "@codehaven/agent-opencode": "workspace:*",
     "@codehaven/contracts": "workspace:*"
   }
 }
