@@ -11,7 +11,9 @@ import {
 import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { createOpenCodeAdapter } from "@codehaven/agent-opencode";
 import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
+import type { AgentAdapterFactory } from "./agent-runs.ts";
 import { BRIDGE_VERSION, createBridgeServer } from "./server.ts";
 import { removeSessionFile, SESSION_FILE_NAME, writeSessionFile } from "./session-file.ts";
 import { createWorkspaceRegistry, type WorkspaceRegistry } from "./workspace.ts";
@@ -176,7 +178,15 @@ const main = async (): Promise<void> => {
   const logger = createLogger((line) => {
     process.stderr.write(`${line}\n`);
   });
-  const server = createBridgeServer({ token, workspaces, logger });
+  // The one provider this bridge hosts. Its launcher is the server's, so an
+  // adapter cannot start a process beside the registry that approves launches.
+  const agentAdapters: AgentAdapterFactory[] = [
+    {
+      providerId: "opencode",
+      create: (tools) => createOpenCodeAdapter({ launch: tools.launch }),
+    },
+  ];
+  const server = createBridgeServer({ token, workspaces, logger, agentAdapters });
 
   // The session file appears when it is written; a signal that arrives before
   // that leaves nothing to remove.
