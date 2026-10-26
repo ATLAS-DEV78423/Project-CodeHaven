@@ -2138,8 +2138,9 @@ inherited the bridge's entire environment. Two changes, in this order of importa
 which fails here with the documented `EACCES`; the same wall as the other 23. One new test does not:
 `the registry passes the declared environment and nothing else` spawns a child directly, sets a
 `CODEHAVEN_BRIDGE_SECRET` in the bridge's own environment, and asserts the child's environment does not
-contain it — **it passes here**. The two socket-bound tests are first exercised by CI, which is why the
-push after this commit matters.
+contain it — **it passes here**. The two socket-bound tests were first exercised by CI, in run
+`40262947619` — green, every step, `pnpm test` and `pnpm test:integration` included. So the refusal and
+the non-inheritance are now facts on both platforms, established by different tests on each.
 
 The unit baseline moves from 1548 (1447 pass / 37 fail / 64 skip) to 1557 (1454 pass / **39** fail /
 64 skip). The two extra failures are the two new socket-bound tests; no existing test changed state,
@@ -2200,7 +2201,7 @@ command are one object, which is the part the bridge can guarantee.
 | `node --test apps/api/test/memory-routes.test.ts` | **11 pass, 0 fail** — the five memory routes, the role split, the private-scope refusal, and the package's stale and not-approved exclusions |
 | `DATABASE_URL=… node --test apps/api/test/memory-agent-start-live.test.ts` | **1 pass, 0 fail** — two servers over one database: a memory approved on one reaches the other's agent-start package |
 | `biome check --formatter-enabled=false .` | clean, 284 files |
-| **CI** — `ubuntu-latest`, Node 26, `postgres:16` as a non-superuser role | **green 2026-10-25 21:53** — `40218345043`, 3m29s, all 26 steps including the editor-hosted smoke tests under xvfb |
+| **CI** — `ubuntu-latest`, Node 26, `postgres:16` as a non-superuser role | **green 2026-10-25 21:53** — `40218345043`, 3m29s, all 26 steps including the editor-hosted smoke tests under xvfb · **green again 2026-10-26** — `40262947619`, every step, with CP5.4's tests running for the first time |
 
 Per adapter file with a database: `postgres-collaboration` 32 · `postgres-ports-live` 34 ·
 `postgres-two-clients-live` 3 · `postgres` 6 · `postgres-ports` 33 · `postgres-workspace-context` 3 ·

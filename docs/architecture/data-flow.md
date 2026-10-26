@@ -37,7 +37,7 @@ desktop A                                          desktop B
 | 1 | User acts | Editor command or file edit | A command id, a workspace id | impl (4 commands: connect, disconnect, sign in, open Mission Control) | `apps/desktop-extension/src/shell/commands.ts:8`; roadmap CP1.3 |
 | 2 | Extension authenticates to the bridge | Extension → local bridge | `handshake` frame: token, protocol version, client version | impl | `packages/contracts/src/bridge.ts:47`; `server.ts:155` |
 | 3 | Bridge answers with its bound workspaces | Bridge → extension | `handshake` result: protocol version, bridge version, workspace list | impl | `server.ts:164`; `bridge.ts:56` |
-| 4 | User starts an agent for a lane | Extension → bridge → OS | `process.launch`: executable, argv array, cwd, explicit `approvedBy: "user"` record | impl for launch; **design** for the lane worktree and its creation | `server.ts:181`; `bridge.ts:66`; roadmap CP6.1 |
+| 4 | User starts an agent for a lane | Extension → bridge → OS | `process.launch`: a declared `env`, and the approved command (`executable`, argv array, cwd) — the command exists only inside the approval | impl for launch, including the closed environment allowlist; **design** for the lane worktree and its creation | `server.ts:182`; `bridge.ts:44`; roadmap CP5.4, CP6.1 |
 | 5 | Agent edits files in its worktree | Local filesystem | File bytes — local only | **design** (no adapter exists; CP5) | roadmap CP5.1, CP5.2 |
 | 6 | Local index notices the change | Local SQLite | Paths, hashes, symbols | **design** | roadmap CP4.1, CP4.2 |
 | 7 | Context and memory are assembled for the next agent start | Local, pure functions | Memory items, freshness verdicts, prompt package — in memory only | impl as pure domain; **design** as a bridge command | `docs/architecture/shared-memory-fabric.md` §2–§4; T5 deferred |
@@ -53,7 +53,7 @@ no platform traffic. That is the whole point of the boundary (roadmap §1.3, §2
 | Boundary | Crosses | Direction | Form | Authenticated | Status |
 |---|---|---|---|---|---|
 | Editor ↔ local bridge | Commands and results | both | NDJSON line frames, ≤ 64 KiB each | Per-run token from the bridge's `session.json`; connection unauthenticated until `handshake` succeeds | impl (`bridge.ts:10`, `server.ts:148`) |
-| Bridge ↔ agent process | Executable, argv, cwd, pid, exit code, signal | both | Argument array, never a shell string; stdio pipes | OS user plus the `approvedBy: "user"` record | impl (`bridge.ts:42`, `server.ts:222`) |
+| Bridge ↔ agent process | Executable, argv, cwd, declared environment, pid, exit code, signal | both | Argument array, never a shell string; stdio pipes; an explicit `env` — nothing inherited | OS user plus the approval, which names the exact command | impl (`bridge.ts:44`, `server.ts:182`) |
 | **Desktop ↔ Git host** | **Refs, commits, trees, blobs — the source itself** | **both, direct** | **Git protocol** | **The user's Git credential. The platform is not a party and holds no credential** | **design** (`git.status` is the only Git command implemented) |
 | **Desktop → platform** | **Workspace, session, plan, comment, memory, activity, snapshot and Git *metadata*** | **up** | **Typed JSON over HTTPS** | **Device token (CP2.2), workspace-scoped authorization (CP2.3)** | **design** |
 | Platform → desktop | The same records, plus realtime fan-out | down | Sequenced durable events; ephemeral presence frames | Same token; subscription re-checked on revocation | design (CP3.3, CP3.4) |

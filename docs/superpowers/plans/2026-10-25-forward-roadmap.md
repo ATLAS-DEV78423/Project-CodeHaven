@@ -16,7 +16,7 @@ making it run, in the order that closes the largest unproven gap first.
 | CP2 — identity, workspaces, roles | gate satisfied 2026-10-24 | CI never ran; `psql` absent here |
 | CP3 — sessions, plan, activity, comments, presence | gate satisfied 2026-10-24 | the second desktop client |
 | CP4 — index, context assembly | code-complete 2026-10-25 | a display, and an agent to give it to |
-| CP5 — agent adapters | **1–3 of 8 done 2026-10-25** | a real provider behind the contract |
+| CP5 — agent adapters | **1–4 of 8 done 2026-10-26** | a real provider behind the contract |
 | CP6 — Git worktrees, snapshots, apply | not started | — |
 | CP7 — collaboration UX, memory loop, notifications | fabric done, surface not | the outbox consumer |
 | CP8 — hardening, packaging, beta | not started | — |
@@ -45,6 +45,13 @@ the exact executable, argv and cwd that will run; a stop terminates a child that
 
 **Risk.** Windows process semantics: the bridge's kill path is the only part of this repo that has
 been exercised against a real child on this machine, and CP5.4 must not weaken it.
+
+**State 2026-10-26** (`d05783af`, §6.36 of `progress.md`). The allowlist and the approval are done and
+green on Linux; three of the four done-whens hold. The fourth — "the approval is shown with the exact
+executable, argv and cwd that will run" — is half done: the approval *is* the command now, so the
+surface has one object to display and cannot display a different one, but the surface itself is CP5.7.
+Also worth noting for the worktree half: `SIGTERM`-then-kill cannot be proven on Windows at all — there
+is no `SIGTERM` to ignore — so that test is Linux-only evidence.
 
 ## 3. CP5.5 — OpenCode over its documented interface
 
