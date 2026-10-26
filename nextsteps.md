@@ -1,8 +1,8 @@
 # Next steps — the roadmap, and what is actually done
 
 **Written:** 2026-10-26 · **Commit:** `6e3639fd` · **Branch:** `main`, clean
-**Companions:** `progress.md` (how it was built, session by session) ·
-`docs/superpowers/plans/2026-10-25-forward-roadmap.md` (the slices, argued) ·
+**Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
+by session) · `docs/superpowers/plans/2026-10-25-forward-roadmap.md` (the slices, argued) ·
 `docs/evidence/` (one bundle per closed gate)
 
 **How to read this file.** Every checkbox below is one of three things, and the label says which:

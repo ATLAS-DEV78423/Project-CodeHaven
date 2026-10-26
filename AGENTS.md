@@ -1,181 +1,223 @@
-Here are the capabilities I can help you with:
+# AGENTS.md — the rules for this repository
 
-**Implementation Strategy for Memory Fabric + Safe Parallel Change Integration:**
+**Read this before you change anything.** It is the authority for an AI agent (or a human) working
+here. Where this file and any other document disagree, this file wins — except that `docs/evidence/`
+wins over both, because evidence is a command that ran.
 
-**Phase 1: Continue Memory Fabric Implementation**
-- **Task 5.1**: Update coordination contracts to support memory resource coordination
-- **Task 5.2**: Add memory-specific overlap rules (resource-overlap.ts)
-- **Task 5.3**: Create integration tests for memory + coordination workflows
-- **Task 5.4**: Implement memory coordination event schemas
+---
 
-**Phase 2: Complete Safe Parallel Change**
-- **Task 6.1**: Finish coordination engine implementation
-- **Task 6.2**: Add memory resource-specific coordination logic
-- **Task 6.3**: Verify deterministic replay with memory + coordination events
-- **Task 6.4**: Create end-to-end integration scenarios
+## 1. If you are an agent picking this up
 
-**Phase 3: Full Integration**
-- **Task 7.1**: Create unified conflict resolution (memory + coordination)
-- **Task 7.2**: Implement memory lifecycle coordination (Intent → Memory items)
-- **Task 7.3**: Build cross-system replay and synchronization
-- **Task 7.4**: Add documentation and examples for integrated workflows
+### Read, in this order
 
-**Current Implementation Status:**
+1. **`nextsteps.md`** — what is present, tested, connected and integrated, and what is left of each.
+   Every line is marked `[P]` proven, `[W]` written, or open. **This is where you find your next task.**
+2. **`progress.md` §1.1** — the honest status: what works, and the list of things that have never
+   happened. Do not skip it; it is the difference between "the code exists" and "it runs".
+3. **`docs/superpowers/plans/`** — the plan for the increment you are about to touch. Plans list the
+   tasks, the exact files, the interfaces, and the test each task must pass.
+4. **`docs/adr/`** — the irreversible decisions. Read the one that covers your area before you
+   disagree with it.
 
-**Memory Fabric (Shared Memory Fabric)** ✅ READY FOR COORDINATION
-- **Tasks 1-5 (Pure Domain Wave - COMPLETED):**
-  - Task 1: Strict memory contracts (49 tests passing)
-  - Task 2: Memory domain core (all tests passing)
-  - Task 3: Anchor freshness resolution (14 tests passing)
-  - Task 4: Agent-start memory prompt package (31 tests passing)
-  - Task 5: MemPalace import/export (all tests passing)
+### Before your first edit
 
-- **Tasks 6-11 (DEFERRED):**
-  - T5 bridge/extension memory commands
-  - T6 adapter delivery
-  - T7 backend persistence + authorization
-  - T8 two-user/two-agent synchronization
-  - T9 memory review-queue UI
-  - T11 security/ops evidence
+```bash
+pnpm install --frozen-lockfile     # required; nothing under node_modules/ is committed
+pnpm typecheck && pnpm lint && pnpm test
+```
 
-**Safe Parallel Change (Coordination)** ✅ STARTED
-- **Created:**
-  - packages/collaboration-domain/ (engine.ts, resource-overlap.ts)
-  - packages/contracts/src/coordination.ts (coordination contracts)
-  - apps/desktop-extension/src/coordination/model.ts (presentation model)
-  - tests/integration/coordination/two-lane.test.ts (integration tests)
+Confirm you reproduce the baseline in `nextsteps.md` §6 before you change anything. If your numbers
+differ from the documented ones, **that is your first finding**, not a reason to proceed.
 
-**Key Integration Point:**
-Both systems intentionally coordinate around memory resources:
-- **Memory Fabric**: Provides persistent shared memory storage and management
-- **Safe Parallel Change**: Provides intent-based coordination for memory resources
-- **Coordinated Resource**: `"memory"` exists as a resource kind in coordination contracts
+### Then
 
-**Integration Strategy:**
-1. **Memory Fabric → Coordination**: When Memory Fabric items are created/updated, they create coordination intents
-2. **Coordination → Memory Fabric**: When coordination claims/decisions are made, they drive Memory Fabric item lifecycle
-3. **Cross-system conflict resolution**: Both systems handle conflicts but need coordination between them
+Pick one task. Write its test first, watch it fail, implement, watch it pass. One task, one commit.
 
-**Record what worked, not only what failed.** Store validated approaches and explicit user confirmations alongside corrections. Saving only failures drifts behavior away from what the user already accepted; a clear "yes, that's right" is feedback worth keeping too.
+---
 
-**Recalled memory is a claim about the past.** A memory naming a specific file, function, or flag describes the past at write time — check the file exists or grep the symbol before recommending it. If the user says to ignore or not use memory, proceed as if memory were empty: do not apply, cite, compare, or mention stored content.
+## 2. What "done" means here
 
-## When to resolve memory
+- **A gate says what "done" means, and that gate was checked.** A checkpoint's gate is closed by a
+  bundle in `docs/evidence/`: the command, the result it produced, and **what it does not prove**. A
+  status table closes nothing.
+- **Never report a task complete because the tests that exist pass**, or because a document says so.
+  Two sessions in this repository's history reported phases complete while the tree did not compile.
+- **Never report "proven" for something that was only "reviewed".** Review alone had a 100% miss rate
+  on the SQL in this repo; every defect the live database found was in code that had been read twice.
+- If a command cannot run in your environment, say so and say why. **Do not let it read as green.**
 
-Use `memorix_resolve` when a task is done or a bug is fixed. This keeps future searches focused on active work instead of surfacing completed items.
+---
 
-## End sessions with a summary
+## 3. Current state — do not re-derive it, read it
 
-When a session finishes, call `memorix_session_end` with a short structured summary so the next agent can resume. Recommended sections:
-- **Goal** — what this session was working on
-- **Discoveries** — findings, gotchas, learnings
-- **Accomplished** — completed items, plus PENDING items for the next session
-- **Relevant Files** — paths and what changed
-
-## Tools quick reference
-
-| Tool | Use when |
+| | |
 |---|---|
-| `memorix_project_context` | Start or continue coding work with the task-lensed Memory Autopilot brief |
-| `memorix_context_pack` | Get structured refs/freshness for code-bound memories |
-| `memorix_graph_context` | Build a compact memory graph packet for graph-specific questions |
-| `memorix_search` | Find relevant past context |
-| `memorix_detail` | Read full content of a specific memory |
-| `memorix_store` | Save something worth persisting |
-| `memorix_store_reasoning` | Save the "why" behind a decision |
-| `memorix_resolve` | Mark completed/outdated memories |
-| `memorix_session_start` | Load session context (handoff, orchestration coordination) |
-| `memorix_evidence` | Check a memory source, freshness, and verification state |
-| `memorix_feedback` | Record whether a memory helped, conflicted, or was corrected |
-| `memorix_media` | Inspect or import controlled local media |
-## CodeHaven platform (project notes)
+| Checkpoints | CP0–CP1 in progress · **CP2, CP3 gates satisfied** · CP4 code-complete · **CP5.1–CP5.4 done** · CP6, CP7 surface, CP8 not started |
+| MVP | **~45% by scope, 0% demonstrated end to end** |
+| The loop | **has never run.** No agent has been started by the product; no human has seen the UI |
+| Tests | 1557 unit (1454 pass / 39 fail / 64 skip on Windows) · 60 integration (46/14) · 4 editor-hosted |
+| CI | **green** (`40317273417`), and **not enforced** — a plan setting, not a commit |
 
-This repository is the **platform monorepo** of the Co-Session IDE. The VS Code editor fork is
-vendored in `vscode/` as a committed working tree (it has its own `.git-local/` that is ignored) —
-never import from it and never patch the editor core from here.
+Full detail: `nextsteps.md`. Do not copy these numbers into new documents; they will rot, and rot is
+this repository's most expensive recurring defect.
 
-### Current layout
+---
 
-- `references and planning/` — architecture blueprint, backend blueprint, roadmap (source of truth)
-- `docs/superpowers/plans/` — implementation plans, one per increment
-- `docs/superpowers/specs/` — the design spec each plan argues from
-- `docs/handoffs/` — session handoffs: state, rulings, open decisions
-- `docs/evidence/` — one bundle per checkpoint gate: the command, the result it produced, and what it
-  does not prove. A checkpoint's gate is closed by a bundle here, not by a status table.
-- `.opencode/` — Memorix integration files (plugin, skills) for this project
-- `packages/contracts/` — the wire-shape authority (zod schemas); source files land with CP1.2
-- `packages/collaboration-domain/` — the pure coordination engine (claims, handoffs, checkpoints, replay)
-- `apps/local-agent-bridge/` — the local bridge: authenticated IPC, process launch, local Git
-- `apps/desktop-extension/` — the first-party extension: activation, collaboration view, status bar
-- `tests/integration/` — cross-package integration suite
+## 4. What to do next
 
-### Target layout (see the roadmap)
+The order is argued in `nextsteps.md` §4 and `docs/superpowers/plans/2026-10-25-forward-roadmap.md`:
 
-- `apps/*` — desktop extension, local agent bridge, API
-- `packages/*` — contracts, collaboration-domain, db, git-sync, index-core, agent-core, context-core
-- `tests/*` — integration and e2e suites
-- `tasks/` — PRDs
+1. **CP5.5** — the OpenCode adapter. `docs/compatibility/opencode-acp.md` records what its ACP
+   interface actually offers, flag by flag, from a real probe. **Use that document instead of guessing
+   from the provider's marketing.**
+2. **CP5.7** — the lane surface, including the approval display.
+3. **CP6.1–6.2** — worktrees, one per lane.
+4. **E8.2** — deliver the agent-start package through a real adapter. **This is the loop.** It needs an
+   ADR for the lane-event route before any code.
 
-### Toolchain
+---
 
-- pnpm workspaces, Node 26, TypeScript 6 with project references.
-- Stable commands: `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm build`.
-- Biome is the only linter and formatter — do not add ESLint or Prettier; the editor fork keeps its own ESLint setup.
-- `node --test` is the only test runner — do not add a test framework dependency.
-- Source is ESM with `nodenext`; relative imports must carry the explicit `.ts` extension.
-- The editor fork in `vscode/` stays outside the workspace, outside Biome's scan, and outside every build.
+## 5. What NOT to do
 
-### Dependency and update policy
+### 5.1 Things that look like fixes and are regressions
 
-- Every dependency is pinned to an exact version — no `^` or `~` ranges.
-- `pnpm-lock.yaml` is committed, and CI installs with `pnpm install --frozen-lockfile`.
-- A dependency bump lands in its own commit, runs the full check set (`pnpm lint`,
-  `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`,
-  `pnpm build`), and updates the provider/compatibility documentation when it changes a public
-  contract.
-- `packages/contracts` gains no new runtime dependency without an ADR; its only dependency is
-  `zod`.
-- Versioning: while unpublished, `packages/contracts` stays on `0.1.x`. A breaking change to a
-  wire shape bumps the `schemaVersion` of the affected envelope (currently `1`) and is recorded
-  in the roadmap plan before it ships.
+- **Do not weaken, skip, or delete a failing test to make a run green.** 39 unit and 14 integration
+  tests fail on Windows because they need a Unix domain socket or POSIX file modes — 25 in the bridge
+  server, 11 in the extension's bridge client, 3 in the bridge's session-file suite. They pass on
+  Linux, and CI proves it. A green local run bought by disabling them is a lie that costs someone a
+  day later.
+- **Do not conclude the repository is broken when a build fails on Windows with
+  `Cannot find module …typescript/bin/tsc`.** That is the environment (see §6.1), not the tree.
+- **Do not "restore" Git LFS** for the 98 fixtures under
+  `vscode/extensions/copilot/test/simulation/`. Their objects were never pushed — the server answers
+  404 for every oid — and the files are 133-byte pointers **by design**. A `.gitattributes` there turns
+  the filter off so a clone can check out. Removing it breaks every clone.
+- **Do not re-add a permissive default to memory authorization.** `createRoleMemoryPolicy` is the one
+  implementation; the permissive default was deleted and must never come back.
+- **Do not add a second implementation of a rule that already has one** — a repository-identity
+  normalizer, an authorization policy, a checkout observer. Two implementations of one rule is how
+  this repository's worst drift started.
+- **Do not hand-list `resourceKinds`** or any other set that is derivable from the schema options.
+- **Do not put the context manifest into an agent prompt.** An adapter is told rendered instructions,
+  never the package (ADR-0006). `start` takes `instructions` for exactly this reason.
 
-### Architecture constraints (non-negotiable)
+### 5.2 Toolchain rules — non-negotiable
 
-- Repository source, prompts, transcripts, and provider credentials never reach the backend or logs.
-- Logs carry IDs, timings, counts, and result codes only.
-- Local process launch uses an argument array, never a shell string, and only inside a trusted workspace.
-- `packages/contracts` owns every wire shape and validates at runtime on both ends.
-- Every write endpoint and realtime channel is authenticated, workspace-scoped, and authorized.
+- **Biome is the only linter and formatter.** Do not add ESLint or Prettier. (`vscode/` keeps its own
+  ESLint setup; that tree is out of scope.)
+- **`node --test` is the only test runner.** Do not add vitest, jest, mocha, or a test-framework
+  dependency.
+- **Every dependency is pinned exactly** — no `^`, no `~`. A bump lands in its own commit.
+- **`node_modules/` is never committed.** It holds machine-specific links; a committed copy looks
+  installed while resolving nothing.
+- **Never import from `vscode/`, and never patch the editor core from here.** Product behaviour lives
+  in `apps/` and `packages/`.
+- **Source is ESM with `nodenext`** — relative imports carry the explicit `.ts` extension.
 
-### Reference documents
+### 5.3 Security rules — non-negotiable
 
-- `references and planning/development-roadmap-and-checkpoints.md` — checkpoints and exit gates
-- `references and planning/implementation-plan.md` — phase task lists
-- `references and planning/architecture-blueprint.md` — module boundaries and locked decisions
-- `docs/superpowers/plans/2026-10-20-safe-parallel-change.md` — the active plan (Safe Parallel Change)
+- **Repository source, prompts, transcripts and provider credentials never reach the backend or a log.**
+  Logs carry IDs, timings, counts and result codes only.
+- **Never echo a rejected value into a log line or an error response.** A path can be a secret; a
+  refused path must not appear in either.
+- **A local process is launched only through the bridge**, always as an argument array (never a shell
+  string), only inside an approved workspace, and only with an approval that **names the exact
+  `executable`, `args` and `cwd`** that will run.
+- **A launch declares its whole environment.** Nothing is inherited: the allowlist is closed and a
+  name outside it makes the request invalid. Do not "merge in the parent environment" to make a
+  provider work — find the variable that is missing and add it to the allowlist deliberately.
+- **Every write endpoint and realtime channel is authenticated, workspace-scoped, and authorized.**
 
-### Current checkpoint
+### 5.4 Process rules
 
-CP1 — CP1.1 (toolchain), CP1.2 (versioned contracts), CP1.4 (local bridge) and CP1.3 (extension
-shell) are implemented, reviewed, and pushed. Next: CP1.5 (editor seam, CI artifact, editor-hosted
-smoke tests), then CP2 (identity, workspaces, invitations, roles).
+- **Do not add a fixed `sleep` to a live test.** Wait for the condition the assertion checks. A fixed
+  sleep is a race, and one here flaked ~50% until it became a wait.
+- **Do not duplicate status into a new document.** Point at `nextsteps.md` and `progress.md`; that is
+  what rotted last time.
+- **Do not rewrite history in `progress.md` §6.** Those sections are session diaries — they describe
+  what was true *then*. Correct current-state claims; leave the record intact.
+- **Stop after three attempts at the same failure** and report the blocker instead of guessing.
 
-In flight on top of CP1: the **Safe Parallel Change** slice
-(`docs/superpowers/plans/2026-10-20-safe-parallel-change.md`, spec
-`docs/superpowers/specs/2026-10-20-safe-parallel-change-design.md`). It adds the coordination
-contracts, the pure coordination engine, the editor coordination presentation model, and the
-deterministic two-lane integration test. Its work is uncommitted in the working tree.
+---
 
-Handoffs, newest first:
+## 6. Environment traps
 
-- `docs/handoffs/2026-10-22-repository-gap-audit.md` — the repository-wide gap sweep
-- `docs/handoffs/2026-10-21-safe-parallel-change-task-2-handoff.md` — the Safe Parallel Change slice
-- `docs/handoffs/2026-10-20-cp1-session-handoff.md` — CP1 state, rulings, open decisions, environment gotchas
+### 6.1 Windows cannot create symlinks without Developer Mode
 
-### Open CP1.1 items (need a human decision)
+pnpm links packages with symlinks. Without **Developer Mode** (Settings → System → For developers)
+Windows refuses, **silently**: the install reports success, `node_modules` ends up with `.bin` and
+`.pnpm` but no package links, and every command then fails with
+`Cannot find module …typescript/bin/tsc`. Junctions need no privilege; symlinks do.
 
-- **CODEOWNERS** — the repository has no `CODEOWNERS` file. It needs the real GitHub org or team
-  handle, which is not recorded anywhere in this checkout. Do not invent one; ask, then add the
-  file.
-- **SECURITY.md contact** — the security-reporting address is not recorded anywhere in this
-  checkout. Do not invent one; ask, then write `SECURITY.md`.
+`pnpm run <script>` also re-verifies `node_modules` and can prune links made by hand. When diagnosing,
+invoke the binary directly. **CI on `ubuntu-latest` is the authority on whether the tree is sound.**
+
+### 6.2 The 39 + 14 socket failures are the platform, not the code
+
+The bridge binds a Unix domain socket and asserts POSIX `0600`/`0700`. Windows refuses with `EACCES`,
+so every suite that needs a live bridge fails there: 25 bridge-server tests, 11 extension bridge-client
+tests, 3 session-file tests, and the 14 integration tests. Linux passes. See §5.1.
+
+### 6.3 `biome format` is unusable on a CRLF working tree
+
+The index stores LF, so CI is clean. Locally, `pnpm format:check` reports the whole tree. Do not
+"fix" it by reformatting — that churns every file. Set `core.autocrlf=input` and re-checkout, or
+ignore `format:check` locally and trust CI.
+
+### 6.4 `dist/` is gitignored *and* tracked
+
+Rebuilding dirties the tree. Do not commit the rebuild as part of an unrelated change.
+
+---
+
+## 7. Layout
+
+- `apps/api/` — the backend: 52 routes, PostgreSQL, RLS on every tenant table
+- `apps/local-agent-bridge/` — authenticated local IPC, process launch, `git.status`, `git.identity`
+- `apps/desktop-extension/` — the extension: shell, Mission Control, context preview
+- `packages/contracts/` — **the wire-shape authority** (zod); every cross-process payload lives here
+- `packages/collaboration-domain/` — the pure coordination engine (claims, handoffs, replay)
+- `packages/memory-core/` — memory domain, anchors, the agent-start package
+- `packages/context-core/` — context selection, the preview model, the local merge
+- `packages/index-core/` — the local index: scan, chunk, FTS5, retrieval
+- `packages/agent-core/` — the adapter contract and the deterministic fake provider
+- `packages/db/` — migrations and SQL helpers
+- `tests/integration/`, `tests/e2e/` — cross-package and editor-hosted suites
+- `docs/adr/`, `docs/evidence/`, `docs/superpowers/plans/`, `docs/handoffs/`
+- `references and planning/` — blueprints and the checkpoint contract (product source of truth)
+- `vscode/` — the vendored editor tree, **reference only**; at 20,792 files it is the overwhelming
+  majority of the repository
+
+---
+
+## 8. Verification
+
+```bash
+pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm test:integration && pnpm build
+```
+
+Expected on Windows: the 39 + 14 socket failures, 4 `psql`-dependent tests when `DATABASE_URL` is set,
+and `format:check` (CRLF). Everything else green. **On CI, all of it green** — and CI is the arbiter.
+
+---
+
+## 9. Open items that need a human — do not invent an answer
+
+| Item | Why it is blocked |
+|---|---|
+| **CI as a required check** | The branch-protection API refuses this private Free-plan repo (`403`). Making it public, upgrading the plan, or gating inside the workflow are all a person's call. |
+| **`localOnly` in the capability manifest** | `z.literal(true)` cannot express "the process runs locally" vs "no repository content leaves this machine". OpenCode with a hosted model satisfies the first and violates the second. |
+| **Whether an agent that never asks for approval is acceptable** | OpenCode 2.0.32 ran a shell tool with no permission request. |
+| **CODEOWNERS / `SECURITY.md` contact** | The real org handle and reporting address are not recorded anywhere in this checkout. Ask; do not invent. |
+| **The editor's long-term home** | Vendored here or a separate fork repository — this can invalidate work already done. |
+
+---
+
+## 10. Optional tooling
+
+`.opencode/` and `opencode.json` configure **memorix** MCP tools (`memorix_search`, `memorix_store`,
+`memorix_resolve`, …) for one particular agent setup. They are optional: if your agent does not have
+them, use `nextsteps.md` and `progress.md` instead and ignore any instruction that names them.
+
+**Recalled memory is a claim about the past.** A memory naming a file, function or flag describes the
+past at write time — check that it still exists before relying on it.

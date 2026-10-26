@@ -21,8 +21,9 @@ Read these two before touching anything:
 | **[`nextsteps.md`](nextsteps.md)** | What is present / tested / connected / integrated, and what is left of each. Every line is marked `[P]` proven, `[W]` written, or open. **Start here.** |
 | **[`progress.md`](progress.md)** | How it got built, session by session, and what each claim rests on |
 
-`AGENTS.md` holds the rules that must not be broken. `docs/evidence/` holds one bundle per closed gate:
-the command, its result, and what it does not prove.
+`AGENTS.md` holds the rules that must not be broken — **if you are an AI agent, that file is the
+authority and `CLAUDE.md` points to it.** `docs/evidence/` holds one bundle per closed gate: the
+command, its result, and what it does not prove.
 
 ## Prerequisites
 
@@ -99,14 +100,15 @@ vscode/                    the vendored editor tree — reference only
 
 ## Environment notes
 
-- **The vendored `vscode/` tree is 20,792 of the 21,300 tracked files.** It is reference material. It
-  is outside the workspace, outside Biome's scan, and outside every build.
+- **The vendored `vscode/` tree is 20,792 files — the overwhelming majority of the repository.** It is
+  reference material. It is outside the workspace, outside Biome's scan, and outside every build.
 - **98 files under `vscode/extensions/copilot/test/simulation/` are Git LFS pointers** whose objects
   were never pushed. A `.gitattributes` in that directory turns the LFS filter off so a clone can
   check out; the files hold the same 133-byte pointer text the index always held. Nothing builds them.
 - **39 tests cannot pass on Windows.** The bridge binds a Unix domain socket and asserts POSIX
-  `0600`/`0700` modes; Windows refuses the bind with `EACCES`. They pass on Linux. Do not weaken them
-  to make a Windows run green.
+  `0600`/`0700` modes; Windows refuses with `EACCES`. 25 are the bridge server, 11 the extension's
+  bridge client, 3 the session-file suite. They pass on Linux. Do not weaken them to make a Windows
+  run green.
 - **`biome format` is unusable on a CRLF working tree.** The index stores LF, so CI is clean; locally
   either set `core.autocrlf=input` and re-checkout, or ignore `format:check` and trust CI.
 - **Do not run `pnpm run <script>` to fix a broken link set** — it re-verifies `node_modules` and can
