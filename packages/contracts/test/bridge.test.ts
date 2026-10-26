@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  AGENT_EVENT_BUFFER_MAX,
+  AGENT_INSTRUCTIONS_MAX,
+  agentDetectionResultSchema,
+  agentPollResultSchema,
+  agentSendPayloadSchema,
+  agentStartPayloadSchema,
+  agentStopResultSchema,
   BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_MAX_WORKSPACE_ROOT_LENGTH,
   BRIDGE_MAX_WORKSPACES,
@@ -25,7 +32,7 @@ const COMMIT = "b".repeat(40);
 
 const HANDSHAKE_PAYLOAD = {
   token: TOKEN,
-  protocolVersion: 1,
+  protocolVersion: BRIDGE_PROTOCOL_VERSION,
   clientVersion: "1.0.0",
 };
 
@@ -41,8 +48,8 @@ const LAUNCH_PAYLOAD = {
   },
 };
 
-test("the protocol version is 1", () => {
-  assert.equal(BRIDGE_PROTOCOL_VERSION, 1);
+test("the protocol version is 2, because the agent commands are in it", () => {
+  assert.equal(BRIDGE_PROTOCOL_VERSION, 2);
 });
 
 test("the frame cap is 64 KiB", () => {
@@ -55,7 +62,7 @@ test("the workspace caps are the exported limits", () => {
     root: "/tmp/ws",
   }));
   const result = {
-    protocolVersion: 1,
+    protocolVersion: BRIDGE_PROTOCOL_VERSION,
     bridgeVersion: "0.1.0",
     workspaces,
   };
@@ -377,7 +384,7 @@ test("a session file parses", () => {
   const session = bridgeSessionFileSchema.parse({
     socketPath: "/tmp/x/bridge.sock",
     token: TOKEN,
-    protocolVersion: 1,
+    protocolVersion: BRIDGE_PROTOCOL_VERSION,
     bridgeVersion: "0.1.0",
     pid: 4242,
     workspaces: [{ workspaceId: UUID, root: "/tmp/ws" }],
@@ -390,7 +397,7 @@ test("a session file lists its workspaces", () => {
   const result = bridgeSessionFileSchema.safeParse({
     socketPath: "/tmp/x/bridge.sock",
     token: TOKEN,
-    protocolVersion: 1,
+    protocolVersion: BRIDGE_PROTOCOL_VERSION,
     bridgeVersion: "0.1.0",
     pid: 4242,
   });
@@ -408,22 +415,139 @@ test("the session directory belongs to one user", () => {
 
 test("a handshake result parses", () => {
   const result = handshakeResultSchema.parse({
+    protocolVersion: BRIDGE_PROTOCOL_VERSION,
+    bridgeVersion: "0.1.0",
+    workspaces: [{ workspaceId: UUID, root: "/tmp/ws" }],
+  });
+
+  assert.equal(result.protocolVersion, 2);
+});
+
+test("a handshake result needs the agreed protocol version", () => {
+  const result = handshakeResultSchema.safeParse({
     protocolVersion: 1,
     bridgeVersion: "0.1.0",
     workspaces: [{ workspaceId: UUID, root: "/tmp/ws" }],
   });
 
-  assert.equal(result.protocolVersion, 1);
+  assert.equal(result.success, false);
 });
 
-test("a handshake result needs the agreed protocol version", () => {
-  const result = handshakeResultSchema.safeParse({
-    protocolVersion: 2,
-    bridgeVersion: "0.1.0",
-    workspaces: [{ workspaceId: UUID, root: "/tmp/ws" }],
-  });
+test("the agent commands are in the closed union, and a well-formed one parses", () => {
+  assert.equal(
+    bridgeRequestSchema.safeParse({ id: "1", command: "agent.detect", payload: {} }).success,
+    false,
+  );
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "1",
+      command: "agent.detect",
+      payload: { providerId: "opencode" },
+    }).success,
+    true,
+  );
+  for (const command of ["agent.start", "agent.poll", "agent.send", "agent.stop"]) {
+    assert.equal(bridgeCommandSchema.safeParse(command).success, true, command);
+  }
+});
 
-  assert.equal(result.success, false);
+test("an agent start names a workspace, never a cwd or an environment", () => {
+  const base = {
+    providerId: "opencode",
+    workspaceId: UUID,
+    laneId: UUID,
+    instructions: "memory only",
+  };
+  assert.equal(agentStartPayloadSchema.safeParse(base).success, true);
+  assert.equal(agentStartPayloadSchema.safeParse({ ...base, cwd: "/tmp/w" }).success, false);
+  assert.equal(
+    agentStartPayloadSchema.safeParse({ ...base, env: { PATH: "/bin" } }).success,
+    false,
+  );
+});
+
+test("instructions beyond the prompt budget are refused, not truncated", () => {
+  const base = { providerId: "opencode", workspaceId: UUID, laneId: UUID };
+  assert.equal(
+    agentStartPayloadSchema.safeParse({
+      ...base,
+      instructions: "x".repeat(AGENT_INSTRUCTIONS_MAX),
+    }).success,
+    true,
+  );
+  assert.equal(
+    agentStartPayloadSchema.safeParse({
+      ...base,
+      instructions: "x".repeat(AGENT_INSTRUCTIONS_MAX + 1),
+    }).success,
+    false,
+  );
+});
+
+test("a poll result carries run-local sequences from one", () => {
+  const event = {
+    type: "session_started",
+    agentState: "running",
+    occurredAt: "2026-10-26T10:00:00.000Z",
+  };
+  assert.equal(
+    agentPollResultSchema.safeParse({ events: [{ sequence: 1, event }], finished: false }).success,
+    true,
+  );
+  assert.equal(
+    agentPollResultSchema.safeParse({ events: [{ sequence: 0, event }], finished: false }).success,
+    false,
+  );
+});
+
+test("a poll result cannot carry more events than one run keeps", () => {
+  const event = {
+    type: "progress_summary",
+    agentState: "running",
+    occurredAt: "2026-10-26T10:00:00.000Z",
+  };
+  const events = Array.from({ length: AGENT_EVENT_BUFFER_MAX }, (_, index) => ({
+    sequence: index + 1,
+    event,
+  }));
+  assert.equal(agentPollResultSchema.safeParse({ events, finished: false }).success, true);
+  assert.equal(
+    agentPollResultSchema.safeParse({
+      events: [...events, { sequence: AGENT_EVENT_BUFFER_MAX + 1, event }],
+      finished: false,
+    }).success,
+    false,
+  );
+});
+
+test("a detection result says availability, and carries no path", () => {
+  assert.deepEqual(agentDetectionResultSchema.parse({ available: false }), { available: false });
+});
+
+test("a stop result uses the agent-state vocabulary", () => {
+  assert.equal(
+    agentStopResultSchema.safeParse({ runId: "r1", state: "cancelled", graceful: false }).success,
+    true,
+  );
+  assert.equal(
+    agentStopResultSchema.safeParse({ runId: "r1", state: "killed", graceful: false }).success,
+    false,
+  );
+});
+
+test("an approval message needs its id, and a text message needs its text", () => {
+  assert.equal(
+    agentSendPayloadSchema.safeParse({
+      runId: "r1",
+      message: { kind: "approval", decision: "approve" },
+    }).success,
+    false,
+  );
+  assert.equal(
+    agentSendPayloadSchema.safeParse({ runId: "r1", message: { kind: "text", text: "go" } })
+      .success,
+    true,
+  );
 });
 
 test("a git status result parses", () => {

@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import {
+  BRIDGE_PROTOCOL_VERSION,
   type BridgeResponse,
   createLogger,
   gitStatusResultSchema,
@@ -160,7 +161,7 @@ const handshake = async (client: Client, token = TOKEN): Promise<void> => {
   client.send({
     id: "hs",
     command: "handshake",
-    payload: { token, protocolVersion: 1, clientVersion: CLIENT_VERSION },
+    payload: { token, protocolVersion: BRIDGE_PROTOCOL_VERSION, clientVersion: CLIENT_VERSION },
   });
   const response = await client.next();
   assert.equal(response.status, "ok");
@@ -287,13 +288,13 @@ test("a valid handshake is answered with the approved workspaces", async (t) => 
   client.send({
     id: "r1",
     command: "handshake",
-    payload: { token: TOKEN, protocolVersion: 1, clientVersion: CLIENT_VERSION },
+    payload: { token: TOKEN, protocolVersion: BRIDGE_PROTOCOL_VERSION, clientVersion: CLIENT_VERSION },
   });
   const response = await client.next();
 
   assert.equal(response.status, "ok");
   const payload = handshakeResultSchema.parse(response.payload);
-  assert.equal(payload.protocolVersion, 1);
+  assert.equal(payload.protocolVersion, BRIDGE_PROTOCOL_VERSION);
   assert.equal(payload.workspaces.length, 1);
   assert.equal(payload.workspaces[0]?.root, path.resolve(root));
 });
@@ -305,7 +306,7 @@ test("a handshake with the wrong token is refused and the connection is closed",
   client.send({
     id: "r1",
     command: "handshake",
-    payload: { token: "f".repeat(64), protocolVersion: 1, clientVersion: CLIENT_VERSION },
+    payload: { token: "f".repeat(64), protocolVersion: BRIDGE_PROTOCOL_VERSION, clientVersion: CLIENT_VERSION },
   });
   const response = await client.next();
 
@@ -321,7 +322,9 @@ test("a handshake on another protocol version is refused as unsupported", async 
   client.send({
     id: "r1",
     command: "handshake",
-    payload: { token: TOKEN, protocolVersion: 2, clientVersion: CLIENT_VERSION },
+    // Version 2 is this bridge's own; an old client on 1 must be refused here
+    // rather than fail later on its first agent call (ADR-0008).
+    payload: { token: TOKEN, protocolVersion: 1, clientVersion: CLIENT_VERSION },
   });
   const response = await client.next();
 
@@ -850,7 +853,7 @@ test("the bridge starts again after a crash and refuses the old token", async (t
   client.send({
     id: "r1",
     command: "handshake",
-    payload: { token: firstToken, protocolVersion: 1, clientVersion: CLIENT_VERSION },
+    payload: { token: firstToken, protocolVersion: BRIDGE_PROTOCOL_VERSION, clientVersion: CLIENT_VERSION },
   });
   const response = await client.next();
 
@@ -888,7 +891,7 @@ test("a second bridge refuses to take over a live bridge's socket", async (t) =>
     command: "handshake",
     payload: {
       token: readSessionFile(path.join(sessionDirectory, "session.json")).token,
-      protocolVersion: 1,
+      protocolVersion: BRIDGE_PROTOCOL_VERSION,
       clientVersion: CLIENT_VERSION,
     },
   });
@@ -936,7 +939,7 @@ test("a bridge that refused to start leaves the live bridge's socket alone", asy
     command: "handshake",
     payload: {
       token: readSessionFile(path.join(sessionDirectory, "session.json")).token,
-      protocolVersion: 1,
+      protocolVersion: BRIDGE_PROTOCOL_VERSION,
       clientVersion: CLIENT_VERSION,
     },
   });

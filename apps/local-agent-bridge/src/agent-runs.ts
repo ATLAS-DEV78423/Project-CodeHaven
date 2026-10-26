@@ -9,6 +9,7 @@ import type {
   AgentStopResult,
 } from "@codehaven/agent-core";
 import {
+  AGENT_EVENT_BUFFER_MAX,
   type AgentEvent,
   agentEventSchema,
   type LaneId,
@@ -23,8 +24,12 @@ import {
  * anyone polls. Without a bound, a run whose consumer disappeared would grow
  * this process's memory for as long as the provider kept talking. A run that
  * overflows is ENDED, not accumulated (ADR-0008).
+ *
+ * The number is the contract's, not this file's: the poll result may carry at
+ * most this many events, and a buffer larger than the wire can carry would make
+ * a legal run produce an illegal answer.
  */
-export const AGENT_EVENT_BUFFER_MAX = 256;
+export { AGENT_EVENT_BUFFER_MAX };
 
 /**
  * The most finished runs one bridge keeps.

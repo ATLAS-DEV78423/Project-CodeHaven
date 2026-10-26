@@ -7,6 +7,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import {
   BRIDGE_MAX_MESSAGE_BYTES,
+  BRIDGE_PROTOCOL_VERSION,
   type BridgeWorkspace,
   createLogger,
   workspaceIdSchema,
@@ -56,7 +57,7 @@ const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBrid
   const sessionFile = writeSessionFile(sessionDirectory, {
     socketPath,
     token: TOKEN,
-    protocolVersion: 1,
+    protocolVersion: BRIDGE_PROTOCOL_VERSION,
     bridgeVersion: "0.1.0",
     pid: process.pid,
     workspaces: registry.workspaces,
@@ -119,7 +120,7 @@ const fakeBridge = async (
             `${JSON.stringify({
               id: frame.id,
               status: "ok",
-              payload: { protocolVersion: 1, bridgeVersion: "0.1.0", workspaces },
+              payload: { protocolVersion: BRIDGE_PROTOCOL_VERSION, bridgeVersion: "0.1.0", workspaces },
             })}\n`,
           );
         } else {
@@ -139,7 +140,7 @@ const fakeBridge = async (
   const sessionFile = writeSessionFile(directory, {
     socketPath,
     token: TOKEN,
-    protocolVersion: 1,
+    protocolVersion: BRIDGE_PROTOCOL_VERSION,
     bridgeVersion: "0.1.0",
     pid: process.pid,
     workspaces,
@@ -181,7 +182,8 @@ test("connectBridge refuses a session file whose token is wrong", async (t) => {
 
 test("connectBridge refuses a session file with another protocol version", async (t) => {
   const bridge = await startBridge(t, [workspaceRoot(t)]);
-  patchSessionFile(bridge.sessionFile, { protocolVersion: 2 });
+  // 1 is the version before the agent commands; this client speaks 2.
+  patchSessionFile(bridge.sessionFile, { protocolVersion: 1 });
 
   await assert.rejects(
     connectBridge({ sessionFilePath: bridge.sessionFile }),
