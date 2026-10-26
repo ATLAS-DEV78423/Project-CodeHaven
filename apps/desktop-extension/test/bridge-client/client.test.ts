@@ -10,6 +10,7 @@ import {
   BRIDGE_PROTOCOL_VERSION,
   type BridgeWorkspace,
   createLogger,
+  laneIdSchema,
   workspaceIdSchema,
 } from "@codehaven/contracts";
 import { createBridgeServer } from "../../../../apps/local-agent-bridge/src/server.ts";
@@ -182,8 +183,13 @@ test("connectBridge refuses a session file whose token is wrong", async (t) => {
 
 test("connectBridge refuses a session file with another protocol version", async (t) => {
   const bridge = await startBridge(t, [workspaceRoot(t)]);
-  // 1 is the version before the agent commands; this client speaks 2.
-  patchSessionFile(bridge.sessionFile, { protocolVersion: 1 });
+  // 1 is the version before the agent commands; this client speaks 2. The
+  // socket path is made unusable at the same time, so the refusal can only be
+  // the version check: opening a socket would fail as `internal` instead.
+  patchSessionFile(bridge.sessionFile, {
+    protocolVersion: 1,
+    socketPath: path.join(tempDir(t), "no-such-socket.sock"),
+  });
 
   await assert.rejects(
     connectBridge({ sessionFilePath: bridge.sessionFile }),
@@ -349,6 +355,114 @@ test("the client refuses a payload that does not match the contract", async (t) 
     assert.match(error.message, /does not match the contract/);
     return true;
   });
+});
+
+test("agentDetect answers that a provider is absent when the bridge hosts none", async (t) => {
+  const bridge = await startBridge(t, [workspaceRoot(t)]);
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  // "Not installed" is an answer, not a failure: no adapter is hosted here.
+  assert.deepEqual(await client.agentDetect("opencode"), { available: false });
+});
+
+test("the four run methods send the contract's shapes and parse the answers", async (t) => {
+  const laneId = laneIdSchema.parse("8b7d1f2a-4d61-4f0e-9b3c-2a5e6c7d8f90");
+  const sent: { command: string; payload: unknown }[] = [];
+  const bridge = await fakeBridge(t, (frame, socket) => {
+    const { payload } = frame as { id: string; command: string; payload: unknown };
+    sent.push({ command: frame.command, payload });
+    const answer = (result: unknown): void => {
+      socket.write(`${JSON.stringify({ id: frame.id, status: "ok", payload: result })}\n`);
+    };
+    switch (frame.command) {
+      case "agent.start":
+        answer({ runId: "run-1", providerId: "opencode" });
+        return;
+      case "agent.poll":
+        answer({
+          events: [
+            {
+              sequence: 1,
+              event: { type: "session_started", agentState: "running", occurredAt: new Date().toISOString() },
+            },
+          ],
+          finished: false,
+        });
+        return;
+      case "agent.send":
+        answer({});
+        return;
+      case "agent.stop":
+        answer({ runId: "run-1", state: "cancelled", graceful: true });
+        return;
+      default:
+        answer({});
+    }
+  });
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  const started = await client.agentStart({
+    providerId: "opencode",
+    workspaceId: workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55"),
+    laneId,
+    instructions: "fix the failing test",
+  });
+  assert.equal(started.runId, "run-1");
+  assert.equal(started.providerId, "opencode");
+
+  const polled = await client.agentPoll({ runId: started.runId, afterSequence: 0 });
+  assert.equal(polled.finished, false);
+  assert.equal(polled.events[0]?.sequence, 1);
+  assert.equal(polled.events[0]?.event.agentState, "running");
+
+  await client.agentSend({
+    runId: started.runId,
+    message: { kind: "approval", approvalId: "approval-1", decision: "approve" },
+  });
+
+  const stopped = await client.agentStop({ runId: started.runId });
+  assert.equal(stopped.runId, "run-1");
+  assert.equal(stopped.state, "cancelled");
+
+  // The shapes on the wire are the contract's, not the client's own.
+  assert.deepEqual(
+    sent.map((entry) => entry.command),
+    ["agent.start", "agent.poll", "agent.send", "agent.stop"],
+  );
+  assert.deepEqual(sent[0]?.payload, {
+    providerId: "opencode",
+    workspaceId: "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+    laneId,
+    instructions: "fix the failing test",
+  });
+  assert.deepEqual(sent[1]?.payload, { runId: "run-1", afterSequence: 0 });
+  assert.deepEqual(sent[3]?.payload, { runId: "run-1" });
+});
+
+test("the client refuses an agent answer that does not match the contract", async (t) => {
+  const bridge = await fakeBridge(t, (frame, socket) => {
+    // A start answer without its provider id.
+    socket.write(`${JSON.stringify({ id: frame.id, status: "ok", payload: { runId: "run-1" } })}\n`);
+  });
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  await assert.rejects(
+    client.agentStart({
+      providerId: "opencode",
+      workspaceId: workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55"),
+      laneId: laneIdSchema.parse("8b7d1f2a-4d61-4f0e-9b3c-2a5e6c7d8f90"),
+      instructions: "fix the failing test",
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof BridgeError, `expected a BridgeError, got ${String(error)}`);
+      assert.equal(error.code, "internal");
+      assert.match(error.message, /does not match the contract/);
+      return true;
+    },
+  );
 });
 
 test("a call after close is refused", async (t) => {
