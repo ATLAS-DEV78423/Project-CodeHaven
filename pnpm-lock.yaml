@@ -237,6 +237,9 @@ importers:
 
   apps/local-agent-bridge:
     dependencies:
+      '@codehaven/agent-core':
+        specifier: workspace:*
+        version: link:../../packages/agent-core
       '@codehaven/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts

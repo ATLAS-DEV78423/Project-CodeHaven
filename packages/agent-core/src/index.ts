@@ -9,6 +9,8 @@
 export {
   type AgentAdapter,
   type AgentDetection,
+  type AgentLaunch,
+  type AgentLaunchInput,
   type AgentMessage,
   type AgentOutcome,
   type AgentRefusalReason,
@@ -19,6 +21,7 @@ export {
   type AgentStopResult,
   COARSE_EVENT_TYPES,
   eventAllowedBy,
+  type LaunchedAgentProcess,
   REQUIRED_CAPABILITY,
 } from "./adapter.ts";
 export {

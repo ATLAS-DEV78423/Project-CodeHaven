@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@codehaven/agent-core": "workspace:*",
     "@codehaven/contracts": "workspace:*"
   }
 }

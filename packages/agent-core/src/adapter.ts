@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import type {
   AgentCapabilities,
   AgentCapabilityManifest,
@@ -120,6 +121,39 @@ export type AgentStopResult = {
    */
   readonly graceful: boolean;
 };
+
+/**
+ * What an adapter asks a launcher to start.
+ *
+ * The adapter never spawns: the bridge holds the launch monopoly (AGENTS.md
+ * §5.3), so the process is injected as a function. The three types below live
+ * here rather than in one provider's package because both sides of that seam
+ * need the same definition — the bridge builds the launcher, the adapter
+ * consumes it, and a second copy would be a second rule about what a launch is.
+ */
+export type AgentLaunchInput = {
+  readonly executable: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+};
+
+/** A started child whose stdin and stdout belong to the adapter's conversation. */
+export type LaunchedAgentProcess = {
+  readonly processId: string;
+  readonly input: NodeJS.WritableStream;
+  readonly output: NodeJS.ReadableStream;
+  readonly exited: Promise<{ readonly code: number | null; readonly signal: string | null }>;
+  readonly kill: () => void;
+};
+
+/**
+ * How a process is started on this machine.
+ *
+ * Injectable rather than imported: the adapter package must not know how a
+ * process is launched, and the bridge must not know how a provider speaks.
+ */
+export type AgentLaunch = (input: AgentLaunchInput) => Promise<LaunchedAgentProcess>;
 
 /**
  * The frozen interface — CP5.1.
