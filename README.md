@@ -99,7 +99,7 @@ vscode/                    the vendored editor tree — reference only
 
 ## Environment notes
 
-- **The vendored `vscode/` tree is 20,790 of the 21,299 tracked files.** It is reference material. It
+- **The vendored `vscode/` tree is 20,792 of the 21,300 tracked files.** It is reference material. It
   is outside the workspace, outside Biome's scan, and outside every build.
 - **98 files under `vscode/extensions/copilot/test/simulation/` are Git LFS pointers** whose objects
   were never pushed. A `.gitattributes` in that directory turns the LFS filter off so a clone can
