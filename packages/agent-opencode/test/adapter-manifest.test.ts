@@ -36,8 +36,10 @@ test("the manifest declares exactly what the probe established, and nothing more
     {
       structuredEvents: true,
       approvals: false,
-      cancellation: false,
-      resume: false,
+      // Both were false when Task 5 landed and flipped in the tasks that proved
+      // them: resume in Task 7, cancellation in Task 8.
+      cancellation: true,
+      resume: true,
       hooks: false,
       modelSelection: true,
       transcriptExport: false,

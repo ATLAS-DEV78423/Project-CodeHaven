@@ -23,7 +23,13 @@ export type FakePeerOptions = {
   readonly waitForCancel?: boolean;
   /** Wait for `session/cancel` and then ignore it, as a stuck provider would. */
   readonly ignoreCancel?: boolean;
-  /** End the output after this many updates, without answering the prompt. */
+  /**
+   * Die mid-run without answering the prompt, after this many updates.
+   *
+   * Any defined value kills the run: the number only chooses how many of the
+   * scripted updates precede the death, and a value past all of them dies after
+   * the last one rather than reaching the stop reason.
+   */
   readonly crashAfterUpdates?: number;
   /** The exit code reported when the child ends. */
   readonly exitCode?: number;
@@ -120,6 +126,11 @@ export const startFakePeer = (options: FakePeerOptions): FakePeer => {
           return;
         }
       }
+      if (options.crashAfterUpdates !== undefined) {
+        // Died before it could answer: no stop reason will ever arrive.
+        end(options.exitCode ?? 1);
+        return;
+      }
       if (options.requestPermission) {
         nextRequestId += 1;
         const requestId = nextRequestId;
@@ -145,7 +156,9 @@ export const startFakePeer = (options: FakePeerOptions): FakePeer => {
         end(options.exitCode ?? 0);
         return;
       }
-      if (options.waitForCancel) {
+      if (options.waitForCancel === true || options.ignoreCancel === true) {
+        // `ignoreCancel` alone still means "hold the prompt open": a provider
+        // that answers before anyone cancels cannot be tested for ignoring it.
         answerPrompt = (reason) => answer(id, { stopReason: reason });
         return;
       }
