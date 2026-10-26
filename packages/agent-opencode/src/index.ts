@@ -5,6 +5,13 @@
  * package only builds the argument array and reads the protocol.
  */
 export {
+  MAX_CHANGED_PATHS,
+  MAX_DETAIL_LENGTH,
+  type MapSessionUpdateOptions,
+  mapSessionUpdate,
+  mapStopReason,
+} from "./acp-events.ts";
+export {
   ACP_MAX_FRAME_BYTES,
   type AcpNotification,
   type AcpRequest,
