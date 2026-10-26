@@ -22,14 +22,19 @@ the rules an agent (or a human) must not break.
 ```bash
 git clone https://github.com/ATLAS-DEV78423/Project-CodeHaven.git
 cd Project-CodeHaven
-pnpm install          # see the note below about the committed dependency tree
+pnpm install --frozen-lockfile   # required: nothing under node_modules/ is committed
 pnpm test
 ```
 
-> **The installed dependency tree is committed** (`node_modules/`) as it stands on the maintainer's
-> machine (linux-x64). On another platform, run `pnpm install` once after cloning to get your
-> platform's binaries — the committed tree is a snapshot, not a portable install. `pnpm install
-> --frozen-lockfile` is what CI does, and it always produces a correct tree.
+> **The installed dependency tree is not committed.** `node_modules/` holds zero tracked files, and
+> `.gitignore` excludes it: the tree carries machine-specific links, so a committed copy would look
+> installed while resolving nothing. `pnpm install` creates the workspace links — the root's and each
+> package's own `node_modules/@codehaven/*` — and without it nothing resolves.
+>
+> On **Windows**, enable Developer Mode first: pnpm links packages with symlinks, and without it
+> Windows refuses them silently, leaving a `node_modules` that has `.bin` and `.pnpm` but no package
+> links. The install still reports success, and every command then fails with
+> `Cannot find module …typescript/bin/tsc`. Junction creation needs no privilege; symlinks do.
 
 ## The commands
 
@@ -41,7 +46,7 @@ pnpm format:check     # biome format
 pnpm typecheck        # tsc --build + the test program
 pnpm test             # unit tests
 pnpm test:integration # integration tests (real bridge process, real socket)
-pnpm test:e2e         # e2e tests (empty until the editor-hosted suite lands in CP1.5)
+pnpm test:e2e         # editor-hosted smoke tests — needs a display; CI runs them under xvfb
 pnpm build            # type-emit (tsc --build)
 ```
 
@@ -51,14 +56,23 @@ pnpm build            # type-emit (tsc --build)
 ## Repository layout
 
 ```text
+apps/api/                  the backend: routes over PostgreSQL, RLS on every tenant table
 apps/local-agent-bridge/   the local bridge: authenticated IPC, process launch, local Git
 apps/desktop-extension/    the first-party extension: activation, collaboration view, status bar
 packages/contracts/        the wire-shape authority — every cross-process payload, runtime-validated
 packages/collaboration-domain/  the pure coordination engine: claims, handoffs, checkpoints, replay
+packages/memory-core/      memory domain, anchor freshness, the agent-start package
+packages/context-core/     context selection, the preview model, the local merge
+packages/index-core/       the local index: scan, chunk, FTS5, retrieval
+packages/agent-core/       the adapter contract and the deterministic fake provider
+packages/db/               migrations and the SQL helpers
 tests/integration/         integration suites (bridge + client, real processes)
+tests/e2e/                 editor-hosted smoke tests (need a display; CI uses xvfb)
+docs/adr/                  the irreversible decisions, one file each
+docs/evidence/             one bundle per closed checkpoint gate
 docs/superpowers/plans/    implementation plans, one per increment
 docs/superpowers/specs/    the design spec a plan argues from
-docs/handoffs/            session handoffs: state, rulings, open decisions
+docs/handoffs/             session handoffs: state, rulings, open decisions
 references and planning/   roadmap, blueprints, design guide (source of truth for the product)
 vscode/                    the editor working tree, vendored for reference
 ```
