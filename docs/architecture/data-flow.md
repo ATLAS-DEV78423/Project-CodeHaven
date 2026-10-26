@@ -34,7 +34,7 @@ desktop A                                          desktop B
 
 | # | Stage | Where it happens | What moves | Status | Source |
 |---|---|---|---|---|---|
-| 1 | User acts | Editor command or file edit | A command id, a workspace id | impl (4 commands: connect, disconnect, sign in, open Mission Control) | `apps/desktop-extension/src/shell/commands.ts:8`; roadmap CP1.3 |
+| 1 | User acts | Editor command or file edit | A command id, a workspace id | impl (7 commands: connect/disconnect the bridge, sign in/out, Mission Control, context preview, context-exclusion toggle) | `apps/desktop-extension/src/shell/commands.ts:8`; roadmap CP1.3 |
 | 2 | Extension authenticates to the bridge | Extension → local bridge | `handshake` frame: token, protocol version, client version | impl | `packages/contracts/src/bridge.ts:47`; `server.ts:155` |
 | 3 | Bridge answers with its bound workspaces | Bridge → extension | `handshake` result: protocol version, bridge version, workspace list | impl | `server.ts:164`; `bridge.ts:56` |
 | 4 | User starts an agent for a lane | Extension → bridge → OS | `process.launch`: a declared `env`, and the approved command (`executable`, argv array, cwd) — the command exists only inside the approval | impl for launch, including the closed environment allowlist; **design** for the lane worktree and its creation | `server.ts:182`; `bridge.ts:44`; roadmap CP5.4, CP6.1 |

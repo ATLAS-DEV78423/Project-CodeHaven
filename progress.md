@@ -1,8 +1,8 @@
 # Project progress — CodeHaven / Co-Session IDE
 
-**Last updated:** 2026-10-24
+**Last updated:** 2026-10-26
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Branch:** `main` (working tree carries uncommitted work; see §8.1)
+**Branch:** `main`, clean at `6e3639fd`
 
 **What this file is.** The consolidated implementation record: what exists, how it is built, what has
 been verified, what is known to be broken, and where the work goes next. It replaces the scattered
@@ -17,6 +17,7 @@ Goals, the user loop, the MVP definition and the explicit non-goals are §2.
 | File | Answers |
 |---|---|
 | **`progress.md`** (this file) | Where we are, how it got built, what is proven |
+| **`nextsteps.md`** | The same state as checklists: present / tested / connected / integrated, and what is left of each |
 | `docs/superpowers/plans/2026-10-24-cp2-proof-to-memory-persistence.md` | What happens next, in waves, with gates |
 | `docs/handoffs/2026-10-23-unified-status-and-plan.md` | What was decided, when, and why |
 | `docs/adr/` | The irreversible decisions, one file each |
@@ -34,12 +35,12 @@ never run. Everything below distinguishes **proven** (a command ran) from **writ
 | Checkpoint | State | What is missing |
 |---|---|---|
 | **CP0** — product boundary, spikes, repository setup | **in progress** | Signed acceptance, supported editor/OS/Git-host matrix, the two spikes, the clickable prototype. The documents and ADRs exist. |
-| **CP1** — platform skeleton, local extension shell | **in progress** | CP1.1–CP1.4 done. CP1.5 written but never executed. |
-| **CP1.5** — editor seam, CI artifact, smoke tests | **written, never executed** | Four editor states are hosted tests; untrusted is a recorded limitation. No display on this machine, so CI is their first run. |
-| **CP2** — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command (`docs/evidence/2026-10-24-cp2-exit-gate.md`). **The port surface runs against a real PostgreSQL 16** (13 live tests) as a non-superuser role. Realtime clause split by ADR-0003. Carried forward: the CI job has never executed, and the direct RLS script needs `psql`, which this machine lacks. |
+| **CP1** — platform skeleton, local extension shell | **in progress** | CP1.1–CP1.5 done; CP1.5's editor-hosted tests run in CI under xvfb and pass. What remains is a human having looked at the surface. |
+| **CP1.5** — editor seam, CI artifact, smoke tests | **executed in CI, passing** | Four editor states are hosted tests; untrusted is a recorded limitation. No display on this machine, so CI was their first run — and it passed (§6.35). |
+| **CP2** — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command (`docs/evidence/2026-10-24-cp2-exit-gate.md`). **The port surface runs against a real PostgreSQL 16** (13 live tests) as a non-superuser role. Realtime clause split by ADR-0003. Carried forward: the direct RLS script needs `psql`, which this machine lacks (CI runs it), and CI is green but **not enforced** (§6.36). |
 | **CP3** — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 criteria met 2026-10-24** | Nine tables with policies (0010–0012); session/lane, plan, activity, comment and presence services authorizing every operation against the caller's live membership; twenty-two routes; **D1–D6 done 2026-10-24** — Postgres adapters write every table, and two servers over one database serve HTTP and SSE from it. **CP3.4a** (comments, anchored with a derived state), **CP3.4b** (presence as an expiring lease, never in the durable log) and **CP3.5** (Mission Control: a presentation model with one next action, a wire adapter that cannot carry a transcript, and a tree view behind the host seam) landed the same day. Met: create/join/participants/lanes/comments, plan conflict detection, replay after a disconnect, role enforcement, revocation closing a live socket, presence ephemeral and distinct from durable activity, and a Mission Control surface that explains the next action without exposing private content (`docs/evidence/2026-10-24-cp3-exit-gate.md`). **Caveat, not a gate item: CP3.5's own check — two desktop clients seeing shared state — is reachable from the editor since E4 (§6.32) and runs live against the API (`identity-editor-read-live.test.ts`, 3 pass); what remains of it is the second *desktop* client, which needs a display.** The outbox still has no consumer, by decision. |
 | **CP4** — local index, context assembly | **code-complete 2026-10-25** (F1–F5, P1–P4) | `packages/index-core` scans a checkout safely (bounded walk, closed ignore list, path boundary, sha256) into a disposable SQLite cache, re-indexes incrementally against Git HEAD (§6.27–6.28), and now **retrieves**: FTS5 lexical and symbol search with four explainable reasons, bounded excerpts, and a deliberate decision about what text may be stored (§6.29). Real hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire (§6.30–6.31, `docs/evidence/2026-10-24-wave-f-cp4-index.md`). **The preview increment's gate is closed by `docs/evidence/2026-10-25-cp4-preview.md`**: the editor prompts, observes the checkout, searches the index with the person's prompt, merges the server's package with the local hits, paints the preview, and lets a person take a row out — the excerpt shown on that surface and nowhere else. What remains is not code: the painting needs a display, the live two-client proof needs `DATABASE_URL` in CI, and CP5 is what would actually tell an agent anything. |
-| **CP5** — agent adapters | **in progress — CP5.1–CP5.3 done 2026-10-25** | `packages/agent-core` freezes the six-method adapter and the capability manifest, and the deterministic fake provider covers the roadmap's ten scenarios (progress, approval, file changes, completion, failure, hang, duplicates, crash, cancel, resume) — every denied capability is refused, never simulated (§6.34). Still to come: CP5.4 secure launch through the bridge, CP5.5 OpenCode, CP5.6 Codex/Claude with disclosed matrices, CP5.7 the lane surface, CP5.8 local-only transcripts. |
+| **CP5** — agent adapters | **in progress — CP5.1–CP5.4 done 2026-10-26** | `packages/agent-core` freezes the six-method adapter and the capability manifest, and the deterministic fake provider covers the roadmap's ten scenarios — every denied capability is refused, never simulated (§6.34). **CP5.4 landed 2026-10-26 (§6.36)**: a launch declares its whole environment and inherits nothing, the allowlist is closed and refusal is total, and the approval now *is* the command. Green on Linux. Still to come: CP5.5 OpenCode (probed — see `docs/compatibility/opencode-acp.md`), CP5.6 Codex/Claude, CP5.7 the lane surface and the approval display, CP5.8 local-only transcripts. |
 | **CP6** — worktrees, snapshots, apply, conflicts | **not started** | — |
 | **CP7** — shared memory, overlap, notifications | **fabric complete (T7), CP7 surface not started** | **Wave E is complete (§6.24–6.26, `docs/evidence/2026-10-24-wave-e-memory-persistence.md`)**: three tables, a log-first store whose cache is a proven replay, five routes behind `createRoleMemoryPolicy`, and a two-server test showing an approved memory reaching another client's agent-start package. Drift (freshness from a real checkout) still waits on CP4's index. |
 | **CP8** — hardening, beta | **not started** | — |
@@ -69,18 +70,22 @@ What works, proven by commands run on this machine:
 
 What has never happened, and therefore cannot be claimed:
 
-- **no agent has ever run.** No provider is installed or detected, no process is launched by the
-  product, and no lane has been started, interrupted or resumed outside the fake. The loop the product
-  exists for — a person, an agent, shared state, a review — has never been exercised end to end;
-  *(correction, 21:20: OpenCode v2.0.32 **is** installed on this machine and exposes an ACP server —
-  nothing in the product has used it, which is the fact that matters)*;
+- **no agent has ever run.** No process is launched by the product, and no lane has been started,
+  interrupted or resumed outside the fake. The loop the product exists for — a person, an agent,
+  shared state, a review — has never been exercised end to end. OpenCode v2.0.32 **is** installed on
+  this machine and was probed directly on 2026-10-26 (`docs/compatibility/opencode-acp.md`): it speaks
+  ACP, opens a session without a login, emits six kinds of structured update, and resumes across
+  processes — but **it ran a shell tool without asking for permission**, so `approvals` is false for
+  it. Nothing in the product has used any of this;
 - ~~**CI has never passed.**~~ **CI is green as of 2026-10-25 21:53** (`40218345043`, 3m29s): lint,
   format, typecheck, the unit suites, the database assertion, integration, build, the extension
   bundle, **the editor-hosted smoke tests under xvfb**, and the retained artifact. The first green run
   took four commits to reach — formatter drift in 58 files, an undeclared `index-core` dependency, a
   Node-26-only SQLite bug, and a foreign-key test that asserted the wrong refusal. All four are in
-  §6.35. The 37 failures this machine reports are the bridge's Unix-socket tests, and they pass on
-  Linux exactly as predicted;
+  §6.35. **Green again 2026-10-26** (`40262947619`, then `40263288036` after the record commit), this
+  time with CP5.4's tests running for the first time. The 39 failures this machine reports are the
+  bridge's and the extension's Unix-socket tests, and they pass on Linux exactly as predicted.
+  **It is still not a required check** — that is a plan setting, not a commit (§6.36);
 - **no person has seen the editor paint anything.** The editor-hosted smoke tests now run under xvfb
   in CI and pass — that is a real first — but a human has never looked at the surface, and a
   screenshot has never been taken;
@@ -98,7 +103,7 @@ not measurements — the honest precision here is the "never run" list above:
 | Backend / control plane | ~80% | CP2–CP4 are live-tested against a real database; agent-event ingestion and CP6's Git routes are the gap |
 | Local machine | ~60% | bridge, index, memory and the adapter contract exist; launch hardening, real providers and lane orchestration do not |
 | Editor surface | ~40% | five surfaces exist and are tested through a fake host; none has been seen on a screen, and lane, approval and memory-review UI are missing |
-| Agent adapters (CP5) | ~35% | 3 of 8 segments; no provider behind the contract |
+| Agent adapters (CP5) | ~40% | 4 of 8 segments; the launch is safe and the provider is probed, but no adapter exists and no agent has run |
 | Git sync (CP6) | 0% | — |
 | Hardening and release (CP8) | 0% | — |
 | **The MVP, overall** | **~45% by scope — and 0% demonstrated end to end** | the demonstrable product stops at "a preview of what an agent would be given", because no agent has been given anything |
@@ -379,8 +384,8 @@ status bar, the coordination presentation model, and the bridge client.
   nine-step acceptance run.
 - `tests/e2e/extension-shell` — four editor-hosted states: normal workspace, empty window, multi-root,
   and offline (no bridge running). Untrusted is a recorded limitation rather than a hosted test, because
-  the launcher cannot put stock VS Code into an untrusted workspace. **Written, never executed** — no
-  display on this machine, so CI under xvfb is their first run.
+  the launcher cannot put stock VS Code into an untrusted workspace. **Executed in CI under xvfb, all
+  four passing** (§6.35); still never run on this machine, which has no display.
 
 ---
 
@@ -2214,29 +2219,34 @@ database are `packages/db`'s `psql`-driven tests — `spawn psql ENOENT`, no bin
 db tests are 4 of those plus 6 that fail at the same setup step. Setting `DATABASE_URL` therefore makes
 the run *worse* here for one reason only, and it is a missing binary rather than a defect.
 
-### 7.2 The 37 failures are one Windows limitation, not regressions
+### 7.2 The 39 failures are one Windows limitation, not regressions
 
 The local bridge binds a Unix domain socket to a filesystem path and asserts POSIX `0600`/`0700` modes.
 Windows rejects the bind with `EACCES`, the bridge exits, and every test needing a live bridge fails.
-CI runs on `ubuntu-latest`, where they are expected to pass. **They must not be weakened to make a
-Windows run green.**
+CI runs on `ubuntu-latest`, where they pass — confirmed twice, most recently with CP5.4's tests in the
+run. 23 of the 39 predate CP5.4; 2 are CP5.4's protocol tests hitting the same wall; the rest are the
+extension's socket tests. **They must not be weakened to make a Windows run green.**
 
 ### 7.3 What has never run
 
-- **CI itself.** The Postgres service, the role provisioning and the skip assertions in
-  `.github/workflows/ci.yml` are written and reviewed but have never executed — this machine cannot run
-  a GitHub Actions job. The *suites* they gate have now been proven locally against the same engine and
-  the same role shape (§6.8); what remains unproven is the workflow file.
+- ~~**CI itself.**~~ **It runs, and it is green** — twice (§6.35, §6.36). What remains unproven about
+  the workflow is not the workflow: it is that a green run is **enforced**, which needs a plan
+  setting this repository does not have.
 - **`packages/db`'s two `DATABASE_URL`-gated tests through `psql`.** No `psql` binary exists here, so
   they were verified by running the same isolation script through the `pg` client instead (§6.8). CI
   runs them for real.
-- **The editor-hosted smoke tests.** No display here; CI under xvfb is their first run.
+- **A person looking at the editor.** The editor-hosted smoke tests run under xvfb in CI and pass —
+  that is a machine looking. No human has seen the surface and no screenshot exists.
 - **A production entry point.** A *test* now composes `createApiServer` from `createPostgresPorts` and
   serves real HTTP from the database (§6.20); nothing outside `apps/api/test` does. There is no binary,
   no `main.ts`, no environment-driven composition — which is fine while the deployment story is unwritten
   and is the first thing CP8 will need.
-- **An editor painting Mission Control.** The tree view is exercised through the host contract; no test
-  opens VS Code, and the editor-hosted smoke tests remain unrun for want of a display (§6.23).
+- **A real provider through the bridge.** The ACP probe spoke to OpenCode directly, over its own stdio.
+  Nothing has gone through `process.launch`, so the adapter-to-bridge seam is unexercised.
+- **ACP cancellation and disconnect recovery.** `session/cancel` exists in the protocol; it was never
+  sent, and no run has survived a lost connection. Declared `unproven`, not `false`.
+- **The unit suite with `DATABASE_URL` after CP5.4.** The last recorded run is 1548 (1506 pass, 41
+  fail, 1 skip) from 2026-10-25. CI covers it; this machine's number is stale.
 - **Two desktop clients converging.** CP3.5's own check — "two desktop clients see shared
   goal/plan/comment/activity changes" — needs an API credential inside the extension, which the identity
   wave supplies. The surface ships signed-out and its next action says so (§6.23).
@@ -2292,7 +2302,7 @@ caught it — the type and the fixture were consistent, and both were wrong abou
 | `POST /v1/auth/fixture-session` still exists (gated) | the last client-supplied-identity path | wave B |
 | **The extension holds a credential but loads nothing** | sign-in, restore, refresh and sign-out work (§6.32), and `codehaven.api.baseUrl` turns the client on — but no read is wired, so Mission Control shows "no session is open" for a signed-in user. The client is proven against a real HTTP server with canned bodies, never against the API | E4 (`session/control-plane.ts`) |
 | `packages/db`'s migration test is not re-runnable | it applies migrations to the database it connects to, so a second run in one job finds them applied and fails. CI runs it once; a persistent local database cannot re-run it | wave A |
-| Bridge is Unix-only by design | 37 tests cannot pass on Windows | accepted |
+| Bridge is Unix-only by design | 39 tests cannot pass on Windows | accepted |
 
 Fixed this session: the duplicated memory authorization rule (§5.3), the empty-string context setting
 (§6.8), two live-test defects (§6.9), a device adapter whose `removedAt` was always absent, which left a
@@ -2308,6 +2318,14 @@ activity", which D6 closed, and "no memory tables", which wave E1–E3 closed.
   when its subject is absent.
 - **Document rot.** Five status claims were stale in one pass. Status tables need a mechanical check,
   not good intentions.
+- **`localOnly` cannot distinguish two promises.** `agentCapabilitiesSchema.localOnly` is
+  `z.literal(true)`, so the type cannot express the difference between "the agent process runs on this
+  machine" and "no repository content leaves this machine". OpenCode with a hosted model satisfies the
+  first and violates the second, and nothing in the manifest would show it. Every adapter written
+  before this is resolved inherits the ambiguity (open decision 7).
+- **A green CI nobody must pass is a suggestion.** Until the check is required, the only thing keeping
+  `main` green is a person remembering to look — and this repository has already had a session where
+  five red runs went unread (open decision 6).
 - **The vendored editor.** The blueprint and the roadmap both say "do not vendor all VS Code source";
   the tree vendors 20,790 files. This is open CP0 decision 1 and it shapes CP1.5 and CI.
 
@@ -2378,11 +2396,15 @@ ships the ten-scenario fake.
 
 **The forward plan is `docs/superpowers/plans/2026-10-25-forward-roadmap.md`** — the slices in order,
 each with its done-when and its stop condition, plus the cross-cutting gates (CI, the display, the
-two-client check, the lane-event route). CI went green on 2026-10-25 (§6.35), so the first wave is now
-just **CP5.4** (secure launch: env allowlist, approval display, termination); then **CP5.5** (OpenCode)
-∥ **CP5.7** (the lane surface) ∥ **CP6.1–6.2** (worktrees); then **E8.2**, which is the first time the
-loop — person, agent, shared state — actually runs. The first three things to run tomorrow are at the
-end of that document.
+two-client check, the lane-event route). **`nextsteps.md` is the same state as checklists** — present,
+tested, connected, integrated, and what is left of each — and is the file to read when the question is
+"what do I do next" rather than "how did we get here".
+
+CI went green on 2026-10-25 (§6.35) and **CP5.4 landed on 2026-10-26** (§6.36), so the first wave is
+now **CP5.5** (OpenCode — probed, see `docs/compatibility/opencode-acp.md`) ∥ **CP5.7** (the lane
+surface, including the approval display CP5.4 made possible) ∥ **CP6.1–6.2** (worktrees); then
+**E8.2**, which is the first time the loop — person, agent, shared state — actually runs. The first
+three things to run next are at the end of `nextsteps.md` and of the roadmap.
 
 The alternative reading — go straight to CP5, the agent adapters — is worse, and for a specific reason:
 an adapter that delivers context would be the first production caller of a package whose preview no
@@ -2453,6 +2475,8 @@ consumer that does not exist.
 | 36 | An adapter is told rendered **instructions**, never the agent-start package — the manifest never travels to a provider. `start` taking the package would let an adapter put paths and hashes into the prompt and still conform | §6.34 + `packages/agent-core/src/adapter.ts` |
 | 37 | A capability the manifest denies is **refused** (`unsupported_capability`), never simulated, and a fixture that asks for what its own manifest denies refuses to start (`invalid_input`) — the roadmap's "approval/resume is simulated" stop condition as a test | §6.34 + the fake provider's tests |
 | 38 | `cancelled` is a terminal agent state of its own, and `stop` reports `graceful` separately: a stopped run is not a failed one, and "the provider cancelled" is not "the adapter killed it" | §6.34 + `agentStateSchema` |
+| 39 | A launch **declares its whole environment and inherits nothing**. The allowlist is closed; a name outside it makes the frame invalid, so the launch is refused rather than filtered — a caller that believes it passed a value must learn that it did not | §6.36 + `LAUNCH_ENV_ALLOWLIST` |
+| 40 | The approval **is** the command. `executable`/`args`/`cwd` live inside `bridgeApprovalSchema` and nowhere else in the frame, so "approved one command, ran another" is unrepresentable rather than checked. A digest (two implementations of one rule) and a duplicated copy (two copies that can disagree) were both rejected | §6.36 + `bridge.ts` |
 
 ### Open — need a human
 
@@ -2463,6 +2487,9 @@ consumer that does not exist.
 | 3 | `SECURITY.md` reporting address | repository setup | none — needs a human |
 | 4 | First Git host for CP6 | out of scope for now | none yet |
 | 5 | Realtime provider (managed vs own) | wave D's transport choice | SSE on the existing API |
+| 6 | **How CI becomes enforced**: make the repository public, upgrade the plan, or gate inside the workflow. The branch-protection API refuses a private Free-plan repo with `403` | every later gate is an assertion nobody must pass | green runs that nobody is required to make |
+| 7 | **What `localOnly` means.** The manifest type is `z.literal(true)`, so every provider must claim it — but OpenCode with a hosted model sends the prompt, and the code in it, off this machine | CP5.5's manifest honesty | the flag stays a claim the contract cannot qualify |
+| 8 | **Whether an agent that never asks for approval is acceptable.** OpenCode 2.0.32 ran a shell tool with no `session/request_permission` | CP5.5's `approvals` flag, and the product's promise that a person approves what runs | the manifest declares `approvals: false` and the surface says so |
 
 Decision 1 is the only one that can invalidate work already done.
 
