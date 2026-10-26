@@ -2,7 +2,9 @@
 import type {
   AgentCapabilities,
   AgentCapabilityManifest,
+  AgentDetection,
   AgentEvent,
+  AgentMessage,
   AgentState,
   LaneId,
   ProviderId,
@@ -33,13 +35,15 @@ import type {
  * instructions forces the caller to have chosen the reviewed channel.
  */
 
-/** What a detection says about this machine. */
-export type AgentDetection = {
-  /** Whether the provider can be run here at all. */
-  readonly available: boolean;
-  /** The provider's version, when it reports one. */
-  readonly version?: string;
-};
+/**
+ * What a detection says about this machine, and what a message may carry.
+ *
+ * Both are wire shapes — a detection crosses the bridge, and a message reaches
+ * the bridge from the surface — so both are derived from their schema in
+ * `@codehaven/contracts` rather than declared again here. Two declarations of
+ * one shape is how a manifest and its reader drift apart.
+ */
+export type { AgentDetection, AgentMessage } from "@codehaven/contracts";
 
 /**
  * One run of an agent in one lane.
@@ -88,17 +92,6 @@ export type AgentStartInput = {
   /** Continue an earlier run, when the provider declares `resume`. */
   readonly resume?: { readonly fromRunId: string };
 };
-
-/** One inbound message to a running agent. */
-export type AgentMessage =
-  /** An instruction, typed by the person or sent by the shell. */
-  | { readonly kind: "text"; readonly text: string }
-  /** A decision on an `approval_waiting` event, when the provider declares `approvals`. */
-  | {
-      readonly kind: "approval";
-      readonly approvalId: string;
-      readonly decision: "approve" | "deny";
-    };
 
 export type AgentSendInput = {
   readonly run: AgentRun;

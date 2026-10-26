@@ -108,6 +108,7 @@ const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 
 /** Every public value name the barrel must export, and nothing else. */
 const PUBLIC_NAMES = [
+  "AGENT_MESSAGE_MAX_TEXT",
   "BRIDGE_MAX_MESSAGE_BYTES",
   "BRIDGE_MAX_WORKSPACE_ROOT_LENGTH",
   "BRIDGE_MAX_WORKSPACES",
@@ -131,8 +132,10 @@ const PUBLIC_NAMES = [
   "REDACTED",
   "agentCapabilitiesSchema",
   "agentCapabilityManifestSchema",
+  "agentDetectionSchema",
   "agentEventSchema",
   "agentIdSchema",
+  "agentMessageSchema",
   "agentStateSchema",
   "bridgeApprovalSchema",
   "bridgeCommandSchema",

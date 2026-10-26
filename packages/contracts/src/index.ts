@@ -49,14 +49,19 @@ export {
 export type {
   AgentCapabilities,
   AgentCapabilityManifest,
+  AgentDetection,
   AgentEvent,
+  AgentMessage,
   AgentState,
   ProviderId,
 } from "./capabilities.ts";
 export {
+  AGENT_MESSAGE_MAX_TEXT,
   agentCapabilitiesSchema,
   agentCapabilityManifestSchema,
+  agentDetectionSchema,
   agentEventSchema,
+  agentMessageSchema,
   agentStateSchema,
   providerIdSchema,
 } from "./capabilities.ts";
