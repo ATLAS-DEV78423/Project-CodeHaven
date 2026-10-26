@@ -4,6 +4,7 @@
  * Nothing here launches a process: launching is the bridge's job, and this
  * package only builds the argument array and reads the protocol.
  */
+
 export {
   MAX_CHANGED_PATHS,
   MAX_DETAIL_LENGTH,
@@ -19,4 +20,5 @@ export {
   type AcpTransport,
   createAcpTransport,
 } from "./acp-transport.ts";
+export { createOpenCodeAdapter, type OpenCodeAdapterOptions } from "./adapter.ts";
 export { type DetectOptions, detectOpenCode, openCodeCandidates } from "./detect.ts";
