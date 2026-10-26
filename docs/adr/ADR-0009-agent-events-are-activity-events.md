@@ -118,3 +118,74 @@ lane-scoped producer appears, do it then, in one commit, with the column and the
 **(d) Store agent events only in the bridge's local SQLite cache.** Rejected. It puts a local,
 disposable cache in the path of the product's durable record, makes a lane's history unreadable from a
 second client, and contradicts the product boundary's rule that the audit trail is the server's.
+
+## Amendment (2026-10-26)
+
+Lane L3 implemented this decision and found three claims above that the code does not support. Each is
+recorded with what it costs; the decision itself — activity events, no `lane_events` table — stands.
+
+### 1. The append path is not a thin adapter
+
+"A thin adapter over the existing append" is wrong. `append` parses a closed union
+(`coordinationEventSchema`), requires an engine `sequence`, and checks the actor against it. An agent
+event has neither the shape nor the number, so it cannot pass through that method.
+
+**Decision.** `CollaborationActivityService` gains `appendAgentEvents`. It **shares** the parts that
+decide authority and existence — `allowedFor`, the tenant checks, the session lookup, and
+`lane.sessionId === sessionId` — by having `append` and `appendAgentEvents` call the same extracted
+helpers. Each shape is validated by its own schema; neither is cast. `append`'s own checks
+(the actor match, `event_id_reused`) stay where they are and are not reimplemented.
+
+*Rejected:* widening `coordinationEventSchema` with seven `agent.*` members — it puts an adapter's
+vocabulary into the coordination engine's replay contract, and the engine would then have to accept
+events it never produced.
+
+*Rejected:* having the route call `ActivityPort.append` directly. That skips `allowedFor` and the
+lane-belongs-to-session check, which is a second authorization path — the failure AGENTS.md §5.1 names.
+
+### 2. Agent events carry no session sequence, and the database had to be relaxed to allow it
+
+This ADR said "the session sequence is allocated by the client, as it is for every other event".
+`AgentEvent` has no sequence field, and allocating one for it would consume numbers in the engine's
+own space — the engine's replay would then break on rows it never produced.
+
+**Decision.** An agent event is stored with `session_sequence` null and `session_id` set, and the
+`session_sequence` is never allocated.
+
+That required a schema change this ADR did not anticipate.
+`0010_durable_control_plane.sql` line 212 asserts
+`check ((session_id is null) = (session_sequence is null))`, so a row with a session and no sequence
+is **rejected by the database** — every write in the plan would have failed against Postgres while the
+memory ports accepted it. The migration therefore also replaces that check with
+`check (session_sequence is null or session_id is not null)`.
+
+**What this costs.** The constraint no longer enforces "a row with a session has an engine number". An
+engine event that forgot its sequence would now be accepted by the database; only
+`coordinationEventSchema` still refuses one, and that is a contract, not a constraint. The rule kept
+is the one that matters more: a sequence can never exist without a session.
+
+*Rejected:* storing `session_id` null as well, which the old check would have allowed. The route's
+whole guard is that the lane belongs to the session; discarding the session it just validated means
+the audit row cannot answer "which session was this?" without a join through `lanes`.
+
+### 3. `laneId` travels in the path, and the route is the one append exception
+
+The route is `POST /workspaces/:workspaceId/sessions/:sessionId/lanes/:laneId/agent-events`. Both
+identifiers are in the path because a body that could disagree with them would have two sources of
+truth. The body carries only `{ events }`, each an `eventId` and a normalized `AgentEvent`.
+
+**Decision.** The route accepts `agent.*` only, attributes every row to the lane's own actor, and
+refuses a lane/session mismatch as `not_found` rather than `forbidden` so it cannot be used to probe.
+It is the single exception to "the client appends through the coordination engine": it is not the
+engine appending, it is a report from a process the bridge launched.
+
+**The honest limitation.** A client that lies about what its agent did writes a false line. The log
+records "the lane's actor's client reported this", which is all a client report can ever mean; nothing
+in this design verifies that the provider produced what the client says it did. Verifying it would
+mean the bridge signing its own event stream, which is a different feature and a different ADR.
+
+### What this amendment does not change
+
+No `lane_events` table, no second sequence, no second replay cursor, no second RLS configuration, and
+no agent identity. The lane index in the Decision section stands, and it now ships in the same
+migration as the relaxed check.
