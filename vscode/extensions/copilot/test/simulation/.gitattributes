@@ -1,0 +1,17 @@
+# These copilot simulation fixtures are Git LFS pointers in this monorepo.
+#
+# The rule in ../../.gitattributes asks for `*.sqlite filter=lfs`, but the object
+# content was never pushed — the server answers 404 for every oid, and the objects
+# are not present locally either. The index has always held the 133-byte pointer
+# text, never the database. So a fresh clone asks the smudge filter for content
+# that does not exist, the filter fails, and the checkout aborts with
+#
+#   error: external filter 'git-lfs filter-process' failed
+#
+# Turning the filter off here stores the pointer text as the file, which is
+# byte-for-byte what the index already contains, and lets the clone finish.
+#
+# Nothing in the platform builds, imports or tests this vendored tree — `vscode/`
+# is reference material (see AGENTS.md). The alternative, deleting the fixtures,
+# would change a vendored working tree to fix a transport problem.
+**/*.sqlite -filter -diff -merge
