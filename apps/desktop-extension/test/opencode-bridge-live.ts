@@ -137,6 +137,8 @@ test("OpenCode runs through the bridge protocol from a lane-start handoff", {
     workspaceId,
     handoff,
     instructions: "Respond with the single word READY. Do not use tools.",
+    // A live test is run by a person who has just chosen to start this provider.
+    confirm: async () => true,
     hostEnv: process.env,
   });
 

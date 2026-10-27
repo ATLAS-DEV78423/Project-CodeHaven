@@ -23,6 +23,7 @@ import {
   declareLaunchEnv,
   launchLaneAgent,
 } from "../src/session/agent-transport.ts";
+import type { LaunchApprovalPresentation } from "../src/session/launch-approval.ts";
 import type { LaneStartHandoff } from "../src/session/worktree-provisioning.ts";
 
 /**
@@ -283,6 +284,7 @@ test("the launch composition starts the adapter in the handoff's worktree", asyn
     workspaceId: WORKSPACE,
     handoff: HANDOFF,
     instructions: "memory only",
+    confirm: async () => true,
     hostEnv: { PATH: "/usr/bin", HOME: "/home/ada", AWS_SECRET_ACCESS_KEY: "nope" },
   });
 
@@ -314,9 +316,67 @@ test("a refused start returns the adapter's code and launches no process", async
     workspaceId: WORKSPACE,
     handoff: HANDOFF,
     instructions: "memory only",
+    confirm: async () => true,
   });
 
   assert.equal(launched.ok, false);
   assert.equal(launched.ok === false && launched.reason, "not_available");
   assert.equal(fake.launched.length, 0);
+});
+
+test("a denied approval returns approval_denied and starts no process", async () => {
+  const fake = fakeBridge();
+  const presented: LaunchApprovalPresentation[] = [];
+
+  const launched = await launchLaneAgent({
+    adapterFactory: (port) => fakeAdapter({ launchWith: port }).adapter,
+    bridge: fake.bridge,
+    workspaceId: WORKSPACE,
+    handoff: HANDOFF,
+    instructions: "remember: the retry is bounded",
+    confirm: async (presentation) => {
+      presented.push(presentation);
+      return false;
+    },
+  });
+
+  assert.deepEqual(launched, { ok: false, reason: "approval_denied" });
+  // Nothing reached the bridge: the refusal happened before the only call that
+  // could start a child, and the adapter's own launch never returned a process.
+  assert.equal(fake.launched.length, 0);
+  // The person was asked about the exact command the adapter chose, and nothing
+  // about the environment.
+  assert.equal(presented.length, 1);
+  assert.deepEqual(presented[0], {
+    executable: "/usr/bin/opencode",
+    args: ["acp"],
+    cwd: HANDOFF.cwd,
+  });
+});
+
+test("an approved launch works in the handoff cwd and is told exactly the instructions", async () => {
+  const fake = fakeBridge();
+  let starts: AgentStartInput[] = [];
+
+  const launched = await launchLaneAgent({
+    adapterFactory: (port) => {
+      const built = fakeAdapter({ launchWith: port });
+      starts = built.starts;
+      return built.adapter;
+    },
+    bridge: fake.bridge,
+    workspaceId: WORKSPACE,
+    handoff: HANDOFF,
+    instructions: "remember: the retry is bounded",
+    confirm: async () => true,
+  });
+
+  assert.equal(launched.ok, true);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0]?.workspaceRoot, HANDOFF.cwd);
+  assert.equal(starts[0]?.instructions, "remember: the retry is bounded");
+  // The approved command is the one that runs.
+  assert.equal(fake.launched.length, 1);
+  assert.equal(fake.launched[0]?.executable, "/usr/bin/opencode");
+  assert.deepEqual(fake.launched[0]?.args, ["acp"]);
 });

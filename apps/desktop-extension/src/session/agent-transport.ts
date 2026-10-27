@@ -12,6 +12,12 @@ import {
   type BridgeAgentEvent,
   LAUNCH_ENV_ALLOWLIST,
 } from "@codehaven/contracts";
+import type { LaunchApprovalPresentation } from "./launch-approval.ts";
+import {
+  ApprovalDeniedError,
+  createConfirmedProcessPort,
+  type LaunchGateRefusal,
+} from "./launch-gate.ts";
 import type { LaneStartHandoff } from "./worktree-provisioning.ts";
 
 /**
@@ -183,7 +189,9 @@ export type LaneAgentLaunch =
       /** The adapter's own event stream for this run. */
       readonly events: AsyncIterable<AgentEvent>;
     }
-  | Extract<Awaited<ReturnType<AgentAdapter["start"]>>, { ok: false }>;
+  | Extract<Awaited<ReturnType<AgentAdapter["start"]>>, { ok: false }>
+  /** The person did not approve the command, so nothing started. */
+  | LaunchGateRefusal;
 
 /**
  * Start an agent in the worktree the lane start verified.
@@ -192,6 +200,12 @@ export type LaneAgentLaunch =
  * and confirmed; it never falls back to the shared checkout. The instructions
  * are supplied by the caller because ADR-0006 says an adapter is told rendered
  * instructions, never the agent-start package.
+ *
+ * The adapter chooses the executable and argv at `start()` time, so the only
+ * place that can show the command before it runs — and refuse — is the port the
+ * adapter launches through. `confirm` is therefore required, not optional: a
+ * caller that has not decided how a person approves cannot compile, and a
+ * refusal comes back as `approval_denied` rather than as a started run.
  */
 export const launchLaneAgent = async (input: {
   readonly adapterFactory: (process: AgentProcessPort) => AgentAdapter;
@@ -199,6 +213,8 @@ export const launchLaneAgent = async (input: {
   readonly workspaceId: string;
   readonly handoff: LaneStartHandoff;
   readonly instructions: string;
+  /** Ask a person about the exact command before any child can start. */
+  readonly confirm: (presentation: LaunchApprovalPresentation) => Promise<boolean>;
   /**
    * The host environment the declared set is read from.
    *
@@ -214,15 +230,28 @@ export const launchLaneAgent = async (input: {
     workspaceId: input.workspaceId,
   });
   const declared = declareLaunchEnv(input.hostEnv ?? globalThis.process.env);
-  const port: AgentProcessPort = {
-    launch: (launch) => transport.launch({ ...launch, env: { ...declared, ...launch.env } }),
-  };
-  const adapter = input.adapterFactory(port);
-  const started = await adapter.start({
-    laneId: input.handoff.laneId,
-    workspaceRoot: input.handoff.cwd,
-    instructions: input.instructions,
+  const gated = createConfirmedProcessPort({
+    port: {
+      launch: (launch) => transport.launch({ ...launch, env: { ...declared, ...launch.env } }),
+    },
+    confirm: input.confirm,
   });
+
+  const adapter = input.adapterFactory(gated.port);
+  let started: Awaited<ReturnType<AgentAdapter["start"]>>;
+  try {
+    started = await adapter.start({
+      laneId: input.handoff.laneId,
+      workspaceRoot: input.handoff.cwd,
+      instructions: input.instructions,
+    });
+  } catch (error) {
+    // A refusal is a decision, not a failure of the run: no process started.
+    if (error instanceof ApprovalDeniedError) {
+      return { ok: false, reason: "approval_denied" };
+    }
+    throw error;
+  }
   if (!started.ok) {
     return started;
   }
