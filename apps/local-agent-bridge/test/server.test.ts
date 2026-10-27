@@ -24,6 +24,8 @@ import {
   handshakeResultSchema,
   processLaunchResultSchema,
   processStopResultSchema,
+  worktreeCreateResultSchema,
+  worktreeListResultSchema,
 } from "@codehaven/contracts";
 import { ProcessRegistry } from "../src/process-registry.ts";
 import { createBridgeServer } from "../src/server.ts";
@@ -48,6 +50,32 @@ const workspaceRoot = (t: TestContext): string => {
   const root = path.join(tempDir(t), "workspace");
   mkdirSync(root);
   return root;
+};
+
+const gitRepository = (t: TestContext): { root: string; base: string } => {
+  const root = path.join(tempDir(t), "repository");
+  mkdirSync(root);
+  execFileSync("git", ["init", "--quiet", "-b", "main"], { cwd: root });
+  writeFileSync(path.join(root, "README.md"), "base\n");
+  execFileSync("git", ["add", "README.md"], { cwd: root });
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.email=bridge@example.com",
+      "-c",
+      "user.name=Bridge",
+      "commit",
+      "--quiet",
+      "-m",
+      "base",
+    ],
+    { cwd: root },
+  );
+  return {
+    root,
+    base: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(),
+  };
 };
 
 /** Resolve a promise, or fail the test when it takes too long. */
@@ -654,6 +682,141 @@ test("git.status reports the repository of a workspace and nothing for a plain d
   const plainPayload = gitStatusResultSchema.parse(plainResponse.payload);
   assert.equal(plainPayload.branch, null);
   assert.equal(plainPayload.head, null);
+});
+
+test("Git/worktree commands return bounded metadata and keep the connection usable", async (t) => {
+  const { root, base } = gitRepository(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+  const workspaceId = bridge.workspaceId(0);
+  const sessionId = "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const laneId = "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+
+  client.send({
+    id: "create",
+    command: "git.worktree.create",
+    payload: { workspaceId, sessionId, laneId, label: "lane-one", baseCommit: base },
+  });
+  const createdResponse = await client.next();
+  assert.equal(createdResponse.status, "ok");
+  const created = worktreeCreateResultSchema.parse(createdResponse.payload);
+  assert.equal(created.metadata.state, "ready");
+  assert.equal(
+    Object.keys(created).sort().join(","),
+    "laneId,metadata,path,resultCode,sessionId,workspaceId",
+  );
+
+  writeFileSync(path.join(created.path, "README.md"), "base\nchanged\n");
+  client.send({
+    id: "diff",
+    command: "git.diff",
+    payload: { workspaceId, sessionId, laneId, baseCommit: base },
+  });
+  const diffResponse = await client.next();
+  assert.equal(diffResponse.status, "ok");
+  assert.deepEqual(diffResponse.payload, {
+    workspaceId,
+    sessionId,
+    laneId,
+    baseCommit: base,
+    changedPaths: ["README.md"],
+    fileCount: 1,
+    insertions: 1,
+    deletions: 0,
+    binaryFiles: 0,
+    resultCode: "ok",
+  });
+
+  // The worktree is dirty, so list remains available but removal is refused safely.
+  client.send({ id: "list", command: "git.worktree.list", payload: { workspaceId } });
+  const listedResponse = await client.next();
+  assert.equal(listedResponse.status, "ok");
+  const listed = worktreeListResultSchema.parse(listedResponse.payload);
+  assert.equal(listed.worktrees.length, 1);
+  const listedWorktree = listed.worktrees[0];
+  assert.ok(listedWorktree);
+  assert.equal(listedWorktree.metadata.branch, created.metadata.branch);
+  assert.equal("source" in listedWorktree, false);
+
+  client.send({
+    id: "remove",
+    command: "git.worktree.remove",
+    payload: { workspaceId, sessionId, laneId },
+  });
+  const removedResponse = await client.next();
+  assert.equal(removedResponse.status, "error");
+  assert.equal(removedResponse.error?.code, "conflict");
+  assert.equal(removedResponse.error?.details?.gitCode, "git_dirty");
+});
+
+test("Git/worktree requests reject malformed payloads without echoing rejected values", async (t) => {
+  const root = workspaceRoot(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+
+  client.send({
+    id: "bad",
+    command: "git.diff",
+    payload: {
+      workspaceId: bridge.workspaceId(0),
+      sessionId: "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+      laneId: "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+      baseCommit: "not-a-commit",
+      source: "repository source",
+    },
+  });
+  const response = await client.next();
+  assert.equal(response.status, "error");
+  assert.equal(response.error?.code, "invalid_request");
+  assert.doesNotMatch(JSON.stringify(response), /repository source|not-a-commit/);
+
+  await handshake(client);
+  client.send({ id: "usable", command: "workspace.list", payload: {} });
+  assert.equal((await client.next()).status, "ok");
+});
+
+test("Git/worktree commands reject unknown workspaces and map Git failures safely", async (t) => {
+  const { root } = gitRepository(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+  const unknownWorkspace = "6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+
+  client.send({
+    id: "unknown",
+    command: "git.worktree.list",
+    payload: { workspaceId: unknownWorkspace },
+  });
+  const unknown = await client.next();
+  assert.equal(unknown.status, "error");
+  assert.equal(unknown.error?.code, "invalid_request");
+  assert.equal(unknown.error?.message, "the workspace is not approved");
+  assert.doesNotMatch(JSON.stringify(unknown), /6f1c1a52|stderr|source|diff/);
+
+  writeFileSync(path.join(root, "dirty.txt"), "dirty\n");
+  client.send({
+    id: "dirty",
+    command: "git.worktree.create",
+    payload: {
+      workspaceId: bridge.workspaceId(0),
+      sessionId: "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+      laneId: "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+      label: "lane-one",
+      baseCommit: execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: root,
+        encoding: "utf8",
+      }).trim(),
+    },
+  });
+  const dirty = await client.next();
+  assert.equal(dirty.status, "error");
+  assert.equal(dirty.error?.code, "conflict");
+  assert.equal(dirty.error?.details?.gitCode, "git_dirty");
+  assert.doesNotMatch(JSON.stringify(dirty), /dirty\.txt|stderr|source|diff/);
+
+  client.send({ id: "usable", command: "workspace.list", payload: {} });
+  assert.equal((await client.next()).status, "ok");
 });
 
 test("stopping a child that ignores SIGTERM settles on the kill deadline", async (t) => {

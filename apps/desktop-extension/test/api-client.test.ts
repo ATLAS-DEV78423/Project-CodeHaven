@@ -4,7 +4,11 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import test, { type TestContext } from "node:test";
 import { MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
-import { type ApiSession, createApiClient } from "../src/session/api-client.ts";
+import {
+  type ApiSession,
+  createApiClient,
+  type JoinLaneRequest,
+} from "../src/session/api-client.ts";
 
 /**
  * The API client, against a real HTTP server.
@@ -35,12 +39,55 @@ const SESSION = {
 };
 
 const WORKSPACE = "44444444-4444-4444-8444-444444444444";
+const SESSION_ID = "33333333-3333-4333-8333-333333333333";
+const LANE_ID = "77777777-7777-4777-8777-777777777777";
 
 const MEMORY_ID = "55555555-5555-4555-8555-555555555555";
 
 const WITHHELD_ID = "66666666-6666-4666-8666-666666666666";
 
 const HASH = "a".repeat(64);
+
+const LANE_WORKTREE = {
+  label: "lane-one",
+  branch: "codehaven/session/lane",
+  baseCommit: "0123456789abcdef0123456789abcdef01234567",
+  state: "ready",
+} as const;
+
+/** What this build declares for a lane it joins: nothing, until an adapter exists. */
+const LANE_CAPABILITIES = {
+  structuredEvents: false,
+  approvals: false,
+  cancellation: false,
+  resume: false,
+  hooks: false,
+  modelSelection: false,
+  transcriptExport: false,
+  localOnly: true,
+  memoryContext: false,
+  structuredMemoryProposals: false,
+} as const;
+
+/** The body the client posts to join a lane: identity and a capability set, no prompt. */
+const JOIN_LANE_REQUEST: JoinLaneRequest = {
+  laneId: LANE_ID as JoinLaneRequest["laneId"],
+  providerId: "generic",
+  capabilities: LANE_CAPABILITIES,
+};
+
+/** The lane DTO the join route answers with, including fields the client drops. */
+const JOINED_LANE = {
+  laneId: LANE_ID,
+  sessionId: SESSION_ID,
+  actorId: SESSION.userId,
+  providerId: "generic",
+  capabilities: LANE_CAPABILITIES,
+  agentStatus: "idle",
+  coordinationState: "active",
+  joinedAt: "2026-10-27T12:00:00.000Z",
+  path: "/private/path",
+};
 
 /** The body the client posts: the lane, the prompt, and the freshness it computed. */
 const AGENT_START_REQUEST = {
@@ -340,6 +387,142 @@ test("agent-start posts the lane's body and parses the package", async (t) => {
     value?.excluded.map((entry) => entry.memoryId),
     [WITHHELD_ID],
   );
+});
+
+test("lane worktree attachment sends only safe metadata and parses the safe lane response", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    body: {
+      laneId: LANE_ID,
+      sessionId: SESSION_ID,
+      worktree: LANE_WORKTREE,
+      path: "/private/path",
+    },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.attachLaneWorktree(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    LANE_WORKTREE,
+  );
+
+  const request = requests[0];
+  assert.equal(request?.method, "POST");
+  assert.equal(
+    request?.url,
+    `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_ID}/lanes/${LANE_ID}/worktree`,
+  );
+  assert.equal(request?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.deepEqual(JSON.parse(request?.body ?? "{}"), LANE_WORKTREE);
+  assert.equal(request?.body.includes("/private/path"), false);
+  assert.deepEqual(result, {
+    ok: true,
+    value: { laneId: LANE_ID, sessionId: SESSION_ID, worktree: LANE_WORKTREE },
+  });
+});
+
+test("lane worktree attachment refuses an unsafe response as malformed", async (t) => {
+  const { baseUrl } = await serve(t, () => ({
+    status: 200,
+    body: {
+      laneId: LANE_ID,
+      sessionId: SESSION_ID,
+      worktree: { ...LANE_WORKTREE, path: "/private/path" },
+    },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.attachLaneWorktree(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    LANE_WORKTREE,
+  );
+
+  assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+});
+
+test("joining a lane posts only the route's fields and parses the safe identifiers", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({ status: 201, body: JOINED_LANE }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.joinLane(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    JOIN_LANE_REQUEST,
+  );
+
+  const request = requests[0];
+  assert.equal(request?.method, "POST");
+  assert.equal(request?.url, `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_ID}/lanes`);
+  assert.equal(request?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.equal(request?.url.includes(SESSION.accessToken), false);
+  // The body is exactly the three fields the route accepts; the response's
+  // extra DTO fields are dropped rather than spread.
+  assert.deepEqual(JSON.parse(request?.body ?? "{}"), JOIN_LANE_REQUEST);
+  assert.equal(request?.body.includes("/private/path"), false);
+
+  assert.deepEqual(result, {
+    ok: true,
+    value: {
+      laneId: LANE_ID,
+      sessionId: SESSION_ID,
+      providerId: "generic",
+      agentStatus: "idle",
+      coordinationState: "active",
+    },
+  });
+});
+
+test("a lane response that is not the lane this build asked for is malformed", async (t) => {
+  const unreadable = [
+    // A lane for another session.
+    { ...JOINED_LANE, sessionId: "99999999-9999-4999-8999-999999999999" },
+    // An echo of a different lane id.
+    { ...JOINED_LANE, laneId: "99999999-9999-4999-8999-999999999999" },
+    // A provider this build does not know.
+    { ...JOINED_LANE, providerId: "not-a-provider" },
+    // A body with no status at all.
+    { ...JOINED_LANE, agentStatus: undefined },
+  ];
+
+  for (const body of unreadable) {
+    const { baseUrl } = await serve(t, () => ({ status: 201, body }));
+    const client = createApiClient({ baseUrl });
+
+    const result = await client.joinLane(
+      SESSION.accessToken,
+      WORKSPACE,
+      SESSION_ID,
+      JOIN_LANE_REQUEST,
+    );
+    assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+  }
+});
+
+test("a refused join never reads the server's error body", async (t) => {
+  const { baseUrl } = await serve(t, () => ({
+    status: 403,
+    body: { code: "forbidden", message: `submitted ${JOIN_LANE_REQUEST.laneId}` },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.joinLane(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    JOIN_LANE_REQUEST,
+  );
+
+  assert.equal(result.ok, false);
+  const failure = result.ok ? undefined : result.failure;
+  assert.equal(failure?.kind, "forbidden");
+  assert.equal(JSON.stringify(failure).includes(JOIN_LANE_REQUEST.laneId), false);
 });
 
 test("an unreadable agent-start package is malformed, never half a package", async (t) => {

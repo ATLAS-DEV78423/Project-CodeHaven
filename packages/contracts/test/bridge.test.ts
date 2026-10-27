@@ -11,12 +11,16 @@ import {
   bridgeResponseSchema,
   bridgeSessionDirectoryName,
   bridgeSessionFileSchema,
+  gitDiffPayloadSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
   LAUNCH_ENV_ALLOWLIST,
   LAUNCH_ENV_MAX_LENGTH,
   LAUNCH_ENV_MAX_VARIABLES,
   processLaunchPayloadSchema,
+  worktreeCreatePayloadSchema,
+  worktreeListPayloadSchema,
+  worktreeRemovePayloadSchema,
 } from "../src/bridge.ts";
 
 const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
@@ -457,4 +461,64 @@ test("a git status result needs a lowercase commit hash", () => {
   });
 
   assert.equal(result.success, false);
+});
+
+test("Git/worktree commands have strict bridge request payloads", () => {
+  const common = {
+    workspaceId: UUID,
+    sessionId: UUID,
+    laneId: UUID,
+    baseCommit: COMMIT,
+  };
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.diff",
+      payload: common,
+    }).success,
+    true,
+  );
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.worktree.create",
+      payload: { ...common, label: "lane-one" },
+    }).success,
+    true,
+  );
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.worktree.list",
+      payload: { workspaceId: UUID },
+    }).success,
+    true,
+  );
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.worktree.remove",
+      payload: { workspaceId: UUID, sessionId: UUID, laneId: UUID },
+    }).success,
+    true,
+  );
+  assert.equal(gitDiffPayloadSchema.safeParse({ ...common, prompt: "secret" }).success, false);
+  assert.equal(
+    worktreeCreatePayloadSchema.safeParse({ ...common, label: "lane-one", stderr: "secret" })
+      .success,
+    false,
+  );
+  assert.equal(
+    worktreeListPayloadSchema.safeParse({ workspaceId: UUID, source: "secret" }).success,
+    false,
+  );
+  assert.equal(
+    worktreeRemovePayloadSchema.safeParse({
+      workspaceId: UUID,
+      sessionId: UUID,
+      laneId: UUID,
+      diff: "secret",
+    }).success,
+    false,
+  );
 });

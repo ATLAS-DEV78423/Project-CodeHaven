@@ -143,6 +143,14 @@ const createFakeClient = (
       }
       return { ok: true, value: script.package ?? serverPackage() };
     },
+    attachLaneWorktree: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
+    joinLane: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
   };
   return { client, sent };
 };

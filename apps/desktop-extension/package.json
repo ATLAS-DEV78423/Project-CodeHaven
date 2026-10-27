@@ -89,6 +89,11 @@
         "command": "codehaven.toggleContextExclusion",
         "title": "Take Out of Context Preview",
         "icon": "$(circle-slash)"
+      },
+      {
+        "command": "codehaven.startLane",
+        "title": "Start Lane (Provision Worktree)",
+        "icon": "$(git-branch)"
       }
     ],
     "configuration": {
@@ -122,6 +127,7 @@
     "typecheck": "tsc --build"
   },
   "dependencies": {
+    "@codehaven/agent-core": "workspace:*",
     "@codehaven/collaboration-domain": "workspace:*",
     "@codehaven/context-core": "workspace:*",
     "@codehaven/contracts": "workspace:*",

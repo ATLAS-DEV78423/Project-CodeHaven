@@ -153,6 +153,24 @@ export const createMemoryLanePort = (): MemoryLanePort => {
       return true;
     },
 
+    attachLaneWorktree: async (workspaceId, laneId, metadata, _at) => {
+      const lane = lanes.get(laneId);
+      if (lane?.workspaceId !== workspaceId || lane.leftAt !== undefined) {
+        return undefined;
+      }
+      if (lane.worktree !== undefined) {
+        const same =
+          lane.worktree.label === metadata.label &&
+          lane.worktree.branch === metadata.branch &&
+          lane.worktree.baseCommit === metadata.baseCommit &&
+          lane.worktree.state === metadata.state;
+        return same ? lane : "conflict";
+      }
+      const updated: StoredLane = { ...lane, worktree: metadata };
+      lanes.set(laneId, updated);
+      return updated;
+    },
+
     findLane: async (workspaceId, laneId) => {
       const lane = lanes.get(laneId);
       return lane?.workspaceId === workspaceId ? lane : undefined;

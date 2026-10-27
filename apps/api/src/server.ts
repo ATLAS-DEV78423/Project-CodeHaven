@@ -9,8 +9,11 @@ import {
   canonicalRemoteUrlSchema,
   commentIdSchema,
   type DeviceId,
+  LANE_EVENT_PAGE_LIMIT,
+  type LaneEventRecord,
   type LaneId,
   laneIdSchema,
+  laneWorktreeMetadataSchema,
   type MemoryAnchor,
   type MemoryClaimInput,
   type MemoryId,
@@ -67,6 +70,7 @@ import { OTP_LENGTH, type OtpPurpose } from "./credentials/otp.ts";
 import { createArgon2Hasher } from "./credentials/password.ts";
 import { type ApiError, apiError, unauthorized } from "./errors.ts";
 import { type CreatedInvitation, createInvitationService } from "./invitations.ts";
+import { createLaneEventService, type LaneEventRejection } from "./lane-events.ts";
 import { authenticate } from "./middleware/authenticate.ts";
 import type {
   AccountPorts,
@@ -74,6 +78,7 @@ import type {
   CommentPorts,
   InvitationId,
   InvitationPort,
+  LaneEventPorts,
   MembershipPort,
   MembershipWritePort,
   MemoryPorts,
@@ -205,6 +210,19 @@ const PRESENCE_INVALID_MESSAGE = "the presence request is not valid";
 const PRESENCE_NOT_A_PARTICIPANT_MESSAGE = "the actor is not a participant of this session";
 
 /**
+ * The lane-event messages (ADR-0009).
+ *
+ * A conflict carries one message and a `details.reason`, because the reason is
+ * the machine-readable part and the sentence would otherwise have to be three
+ * sentences a client parses. A refused envelope keeps the generic message: the
+ * value that failed is never echoed, and naming the field would name the value
+ * for anyone who can guess it.
+ */
+const LANE_EVENT_UNSUPPORTED_MESSAGE = "lane events are not available on this server";
+const LANE_EVENT_INVALID_MESSAGE = "the lane event request is not valid";
+const LANE_EVENT_CONFLICT_MESSAGE = "the event conflicts with the lane log";
+
+/**
  * The memory messages.
  *
  * A refused event keeps the store's own words: the store reports the contract's
@@ -329,6 +347,15 @@ export type ApiServerOptions = {
    * is exactly what "may be dropped" means.
    */
   readonly presencePorts?: PresencePorts;
+  /**
+   * The lane-event surface (ADR-0009).
+   *
+   * Optional like the others: a deployment without migration 0015 answers
+   * `unsupported` rather than accepting an event it cannot store. It is a group
+   * of its own because ingestion and replay are a different producer and a
+   * different ordering from the coordination activity log — not a view over it.
+   */
+  readonly laneEventPorts?: LaneEventPorts;
   /**
    * The memory surface.
    *
@@ -1180,6 +1207,17 @@ const WORKSPACE_SESSION_PARTICIPANT_TAIL = new RegExp(
 const WORKSPACE_SESSION_LANE_ACTION_TAIL = new RegExp(
   `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/(leave|status)$`,
 );
+const WORKSPACE_SESSION_LANE_WORKTREE_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/worktree$`,
+);
+/**
+ * The lane-event route (ADR-0009). One tail for both methods: ingest and replay
+ * address the same lane, and splitting them into two regexes would let the two
+ * drift on which segments they accept.
+ */
+const WORKSPACE_SESSION_LANE_EVENTS_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/events$`,
+);
 
 /**
  * The plan routes, longest tail first for the same reason as the lane ones:
@@ -1383,8 +1421,57 @@ const laneDto = (lane: StoredLane): JsonObject => ({
   agentStatus: lane.agentStatus,
   coordinationState: lane.coordinationState,
   joinedAt: lane.joinedAt,
+  ...(lane.worktree === undefined ? {} : { worktree: lane.worktree }),
   ...(lane.leftAt === undefined ? {} : { leftAt: lane.leftAt }),
 });
+
+/**
+ * A stored lane event, as the wire sees it.
+ *
+ * It is the envelope plus the two server facts, and nothing else: no scope ids
+ * (the path names them), no provider payload, no log line. The DTO is spelled
+ * out rather than spread from the row so a field added to the table cannot
+ * become a field on the wire by accident.
+ */
+const laneEventDto = (event: LaneEventRecord): JsonObject => ({
+  eventId: event.eventId,
+  runId: event.runId,
+  runSequence: event.runSequence,
+  laneSequence: event.laneSequence,
+  type: event.type,
+  agentState: event.agentState,
+  occurredAt: event.occurredAt,
+  recordedAt: event.recordedAt,
+  ...(event.detail === undefined ? {} : { detail: event.detail }),
+  ...(event.changedPaths === undefined ? {} : { changedPaths: event.changedPaths }),
+});
+
+/**
+ * A lane-event refusal, as a wire error.
+ *
+ * A conflict is `409` with `details.reason` — the contract's closed set — so a
+ * client can branch without matching prose. `forbidden` and `not_found` are the
+ * ordinary answers, and a closed session is the one refusal that says what to do
+ * (take a new session).
+ */
+const laneEventError = (reason: LaneEventRejection | "conflict", conflict?: string): ApiError => {
+  switch (reason) {
+    case "forbidden":
+      return apiError("forbidden", FORBIDDEN_MESSAGE);
+    case "not_found":
+      return apiError("not_found", NOT_FOUND_MESSAGE);
+    case "invalid":
+      return apiError("invalid_request", LANE_EVENT_INVALID_MESSAGE);
+    case "session_closed":
+      return apiError("conflict", SESSION_CLOSED_MESSAGE);
+    case "conflict":
+      return apiError(
+        "conflict",
+        LANE_EVENT_CONFLICT_MESSAGE,
+        conflict === undefined ? undefined : { reason: conflict },
+      );
+  }
+};
 
 /**
  * A session refusal, as a wire error.
@@ -1487,6 +1574,12 @@ const parseAgentStatusBody = (value: unknown): string | undefined => {
   }
   const status = record.status;
   return typeof status === "string" ? status : undefined;
+};
+
+/** The worktree body is the strict, metadata-only contract. */
+const parseLaneWorktreeBody = (value: unknown) => {
+  const parsed = laneWorktreeMetadataSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 };
 
 /**
@@ -2002,6 +2095,32 @@ const matchRoute = (method: string, path: string): MatchedRoute => {
       };
     }
 
+    const laneWorktree = WORKSPACE_SESSION_LANE_WORKTREE_TAIL.exec(tail);
+    if (
+      laneWorktree?.[1] !== undefined &&
+      laneWorktree[2] !== undefined &&
+      laneWorktree[3] !== undefined
+    ) {
+      return {
+        key: `${method} /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/worktree`,
+        id: laneWorktree[1],
+        params: { sessionId: laneWorktree[2], laneId: laneWorktree[3] },
+      };
+    }
+
+    const laneEvents = WORKSPACE_SESSION_LANE_EVENTS_TAIL.exec(tail);
+    if (
+      laneEvents?.[1] !== undefined &&
+      laneEvents[2] !== undefined &&
+      laneEvents[3] !== undefined
+    ) {
+      return {
+        key: `${method} /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/events`,
+        id: laneEvents[1],
+        params: { sessionId: laneEvents[2], laneId: laneEvents[3] },
+      };
+    }
+
     const participant = WORKSPACE_SESSION_PARTICIPANT_TAIL.exec(tail);
     if (
       participant?.[1] !== undefined &&
@@ -2138,6 +2257,17 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     presencePorts === undefined
       ? undefined
       : createCollaborationPresenceService({ ...presencePorts, now });
+
+  const laneEventPorts = options.laneEventPorts;
+  const laneEventServices =
+    laneEventPorts === undefined
+      ? undefined
+      : createLaneEventService({
+          laneEvents: laneEventPorts.laneEvents,
+          sessions: laneEventPorts.sessions,
+          lanes: laneEventPorts.lanes,
+          memberships: laneEventPorts.memberships,
+        });
 
   const memoryPorts = options.memoryPorts;
   const memoryServices =
@@ -2295,6 +2425,54 @@ export const createApiServer = (options: ApiServerOptions): Server => {
       };
     }
     return { ok: true, service: presenceServices, actorUserId: auth.actor.userId, workspaceId };
+  };
+
+  /**
+   * The preamble the lane-event routes share.
+   *
+   * Authenticates and resolves all three path ids; it does NOT authorize. The
+   * service authorizes against the caller's live membership, proves the session
+   * and lane belong to the workspace and to each other, and — for ingestion —
+   * that the caller is the lane's actor and a live participant.
+   */
+  const laneEventCaller = async (
+    request: IncomingMessage,
+    matched: MatchedRoute,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly service: NonNullable<typeof laneEventServices>;
+        readonly actorUserId: UserId;
+        readonly workspaceId: WorkspaceId;
+        readonly sessionId: SessionId;
+        readonly laneId: LaneId;
+      }
+    | { readonly ok: false; readonly response: ApiError }
+  > => {
+    if (laneEventServices === undefined) {
+      return { ok: false, response: apiError("unsupported", LANE_EVENT_UNSUPPORTED_MESSAGE) };
+    }
+    const auth = await authenticate(request, { tokens });
+    if (!auth.ok) {
+      return { ok: false, response: auth.response };
+    }
+    const workspaceId = workspaceIdOf(matched.id);
+    const sessionId = sessionIdOf(matched);
+    const laneId = laneIdOf(matched);
+    if (workspaceId === undefined || sessionId === undefined || laneId === undefined) {
+      return {
+        ok: false,
+        response: apiError("invalid_request", LANE_EVENT_INVALID_MESSAGE),
+      };
+    }
+    return {
+      ok: true,
+      service: laneEventServices,
+      actorUserId: auth.actor.userId,
+      workspaceId,
+      sessionId,
+      laneId,
+    };
   };
 
   /**
@@ -3374,6 +3552,75 @@ export const createApiServer = (options: ApiServerOptions): Server => {
         return;
       }
 
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/events": {
+        const caller = await laneEventCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", LANE_EVENT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.append({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId: caller.sessionId,
+          laneId: caller.laneId,
+          event: body.value,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            laneEventError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        // `201` for both a first store and an idempotent retry: the body is the
+        // stored row either way, and its `laneSequence` is what tells a client
+        // whether its delivery was the one that allocated the cursor.
+        sendJson(response, 201, laneEventDto(result.value));
+        return;
+      }
+
+      case "GET /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/events": {
+        const caller = await laneEventCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const query = queryOf(request);
+        const after = parseCursor(query.get("after"), 0);
+        const limit = parseCursor(query.get("limit"), LANE_EVENT_PAGE_LIMIT);
+        if (after === undefined || limit === undefined) {
+          sendError(response, apiError("invalid_request", LANE_EVENT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.read({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId: caller.sessionId,
+          laneId: caller.laneId,
+          after,
+          limit,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            laneEventError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        sendJson(response, 200, {
+          events: result.value.events.map(laneEventDto),
+          nextCursor: result.value.nextCursor,
+          latest: result.value.latest,
+          caughtUp: result.value.caughtUp,
+        });
+        return;
+      }
+
       case "GET /v1/workspaces/:id/sessions/:sessionId/lanes": {
         const caller = await sessionCaller(request, matched);
         if (!caller.ok) {
@@ -3430,6 +3677,43 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           return;
         }
         sendJson(response, 201, laneDto(result.value));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/worktree": {
+        const caller = await sessionCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const sessionId = sessionIdOf(matched);
+        const laneId = laneIdOf(matched);
+        if (sessionId === undefined || laneId === undefined) {
+          sendError(response, apiError("invalid_request", "the lane id is not valid"));
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", "the body is not valid JSON"));
+          return;
+        }
+        const metadata = parseLaneWorktreeBody(body.value);
+        if (metadata === undefined) {
+          sendError(response, apiError("invalid_request", SESSION_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.services.attachLaneWorktree({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId,
+          laneId,
+          metadata,
+        });
+        if (!result.ok) {
+          sendError(response, sessionError(result.reason));
+          return;
+        }
+        sendJson(response, 200, laneDto(result.value));
         return;
       }
 

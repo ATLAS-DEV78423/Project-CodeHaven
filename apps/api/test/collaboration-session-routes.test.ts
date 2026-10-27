@@ -27,6 +27,12 @@ const OTHER_WORKSPACE = "66666666-6666-4666-8666-666666666666" as WorkspaceId;
 const SESSION = "77777777-7777-4777-8777-777777777777";
 const LANE = "88888888-8888-4888-8888-888888888888";
 const BASE_COMMIT = "a".repeat(40);
+const WORKTREE = {
+  label: "lane-one",
+  branch: "codehaven/session/lane-one",
+  baseCommit: BASE_COMMIT,
+  state: "ready",
+};
 const START = "2026-01-01T00:00:00.000Z";
 
 const FORBIDDEN = { code: "forbidden", message: "the actor is not allowed to perform this action" };
@@ -394,6 +400,47 @@ test("a lane joins, reports status and leaves", async (t) => {
   );
   assert.equal(stale.status, 409);
   assert.deepEqual(stale.body, CONFLICT);
+});
+
+test("a lane worktree route persists metadata, is idempotent, and refuses paths", async (t) => {
+  const api = await startApi(t);
+  const ownerToken = await api.signInAs(OWNER, "owner");
+  await post(sessionsUrl(api), createBody(), ownerToken);
+  assert.equal(
+    (
+      await post(
+        `${sessionUrl(api)}/lanes`,
+        { laneId: LANE, providerId: "opencode", capabilities: CAPABILITIES },
+        ownerToken,
+      )
+    ).status,
+    201,
+  );
+
+  const attached = await post(`${sessionUrl(api)}/lanes/${LANE}/worktree`, WORKTREE, ownerToken);
+  assert.equal(attached.status, 200);
+  const attachedLane = asLane(attached.body);
+  assert.deepEqual((attachedLane as LaneBody & { worktree?: unknown }).worktree, WORKTREE);
+  assert.equal("worktreePath" in (attachedLane as Record<string, unknown>), false);
+
+  const retry = await post(`${sessionUrl(api)}/lanes/${LANE}/worktree`, WORKTREE, ownerToken);
+  assert.equal(retry.status, 200);
+
+  const conflict = await post(
+    `${sessionUrl(api)}/lanes/${LANE}/worktree`,
+    { ...WORKTREE, state: "missing" },
+    ownerToken,
+  );
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(conflict.body, CONFLICT);
+
+  const path = await post(
+    `${sessionUrl(api)}/lanes/${LANE}/worktree`,
+    { ...WORKTREE, path: "/home/user/.git/codehaven/worktrees/session/lane" },
+    ownerToken,
+  );
+  assert.equal(path.status, 400);
+  assert.equal(api.lanes.lanes.get(LANE)?.worktree?.state, "ready");
 });
 
 test("a duplicate lane and an unknown provider are refused", async (t) => {

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { LaneId, SessionId, UserId, WorkspaceId, WorkspaceRole } from "@codehaven/contracts";
+import type {
+  LaneId,
+  LaneWorktreeMetadata,
+  SessionId,
+  UserId,
+  WorkspaceId,
+  WorkspaceRole,
+} from "@codehaven/contracts";
 import { createMemoryMembershipPort, membershipKey } from "../src/adapters/memory.ts";
 import { createMemoryAuditPort } from "../src/adapters/memory-invitations.ts";
 import { createMemoryLanePort, createMemorySessionPort } from "../src/adapters/memory-sessions.ts";
@@ -22,6 +29,12 @@ const SESSION = "77777777-7777-4777-8777-777777777777" as SessionId;
 const OTHER_SESSION = "88888888-8888-4888-8888-888888888888" as SessionId;
 const LANE = "99999999-9999-4999-8999-999999999999" as LaneId;
 const BASE_COMMIT = "a".repeat(40);
+const WORKTREE: LaneWorktreeMetadata = {
+  label: "lane-one",
+  branch: "codehaven/session/lane-one",
+  baseCommit: BASE_COMMIT,
+  state: "ready",
+};
 const START = "2026-01-01T00:00:00.000Z";
 
 const CAPABILITIES = {
@@ -411,6 +424,70 @@ test("a lane id is claimed once", async () => {
   const second = await joinLane(fixture, OWNER);
 
   assert.equal(second.ok === false && second.reason, "already_exists");
+});
+
+test("a lane owner can attach safe worktree metadata, retry it, and cannot replace it", async () => {
+  const fixture = await seeded();
+  await addParticipant(fixture, OWNER, EDITOR);
+  assert.ok((await joinLane(fixture, EDITOR)).ok);
+
+  const attached = await fixture.service.attachLaneWorktree({
+    ...actor(EDITOR),
+    sessionId: SESSION,
+    laneId: LANE,
+    metadata: WORKTREE,
+  });
+  assert.ok(attached.ok);
+  assert.deepEqual(attached.value.worktree, WORKTREE);
+
+  fixture.advance(1000);
+  const retry = await fixture.service.attachLaneWorktree({
+    ...actor(EDITOR),
+    sessionId: SESSION,
+    laneId: LANE,
+    metadata: WORKTREE,
+  });
+  assert.ok(retry.ok, "an identical retry is idempotent");
+  assert.deepEqual(retry.value.worktree, WORKTREE);
+
+  const replacement = await fixture.service.attachLaneWorktree({
+    ...actor(EDITOR),
+    sessionId: SESSION,
+    laneId: LANE,
+    metadata: { ...WORKTREE, state: "missing" },
+  });
+  assert.equal(replacement.ok === false && replacement.reason, "conflict");
+  assert.deepEqual(fixture.lanes.lanes.get(LANE)?.worktree, WORKTREE);
+});
+
+test("worktree metadata requires the lane owner and rejects paths or source", async () => {
+  const fixture = await seeded();
+  await addParticipant(fixture, OWNER, EDITOR);
+  assert.ok((await joinLane(fixture, EDITOR)).ok);
+
+  const byOwner = await fixture.service.attachLaneWorktree({
+    ...actor(OWNER),
+    sessionId: SESSION,
+    laneId: LANE,
+    metadata: WORKTREE,
+  });
+  assert.equal(byOwner.ok === false && byOwner.reason, "forbidden");
+
+  const path = await fixture.service.attachLaneWorktree({
+    ...actor(EDITOR),
+    sessionId: SESSION,
+    laneId: LANE,
+    metadata: { ...WORKTREE, worktreePath: "/tmp/private" },
+  });
+  assert.equal(path.ok === false && path.reason, "invalid");
+
+  const source = await fixture.service.attachLaneWorktree({
+    ...actor(EDITOR),
+    sessionId: SESSION,
+    laneId: LANE,
+    metadata: { ...WORKTREE, source: "secret source" },
+  });
+  assert.equal(source.ok === false && source.reason, "invalid");
 });
 
 test("only the lane's own actor leaves it, and leaving is idempotent", async () => {

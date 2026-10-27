@@ -2,17 +2,27 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import {
+  type AgentLaunchResult,
+  type AgentStopResult,
+  agentLaunchResultSchema,
+  agentStopResultSchema,
   BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_PROTOCOL_VERSION,
+  type BridgeAgentEvent,
   type BridgeCommand,
   type BridgeResponse,
   type BridgeSessionFile,
   type BridgeWorkspace,
+  bridgeAgentEventSchema,
   bridgeResponseSchema,
   bridgeSessionFileSchema,
   ContractValidationError,
+  type GitDiffPayload,
+  type GitDiffResult,
   type GitIdentityResult,
   type GitStatusResult,
+  gitDiffPayloadSchema,
+  gitDiffResultSchema,
   gitIdentityResultSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
@@ -21,7 +31,18 @@ import {
   parseContract,
   processLaunchResultSchema,
   processStopResultSchema,
+  type WorktreeCreatePayload,
+  type WorktreeCreateResult,
+  type WorktreeListResult,
+  type WorktreeRemovePayload,
+  type WorktreeRemoveResult,
   workspaceListResultSchema,
+  worktreeCreatePayloadSchema,
+  worktreeCreateResultSchema,
+  worktreeListPayloadSchema,
+  worktreeListResultSchema,
+  worktreeRemovePayloadSchema,
+  worktreeRemoveResultSchema,
 } from "@codehaven/contracts";
 import { BridgeError } from "./errors.ts";
 
@@ -48,6 +69,24 @@ export interface BridgeClient {
   stopProcess(processId: string): Promise<ProcessStopResult>;
   gitStatus(workspaceId: string): Promise<GitStatusResult>;
   gitIdentity(workspaceId: string): Promise<GitIdentityResult>;
+  gitDiff(input: GitDiffPayload): Promise<GitDiffResult>;
+  createWorktree(input: WorktreeCreatePayload): Promise<WorktreeCreateResult>;
+  listWorktrees(workspaceId: string): Promise<WorktreeListResult>;
+  removeWorktree(input: WorktreeRemovePayload): Promise<WorktreeRemoveResult>;
+  /** Start an interactive agent process; the same approval shape as a launch. */
+  launchAgent(input: LaunchProcessInput): Promise<AgentLaunchResult>;
+  /** Write one line to the agent's stdin. */
+  writeAgent(agentId: string, line: string): Promise<void>;
+  /** Stop the agent, or observe the exit it already had. */
+  stopAgent(agentId: string): Promise<AgentStopResult>;
+  /**
+   * Receive the agent's output and exit frames.
+   *
+   * The returned function unsubscribes. A connection that ends emits one
+   * `agent.exit` with a null exit code and signal for every agent it started:
+   * "the bridge went away" is not the same fact as "the agent exited 0".
+   */
+  onAgentEvent(listener: (event: BridgeAgentEvent) => void): () => void;
   close(): Promise<void>;
 }
 
@@ -71,6 +110,17 @@ const parseResult = <T>(parse: () => T): T => {
         "internal",
         "the bridge sent a payload that does not match the contract",
       );
+    }
+    throw error;
+  }
+};
+
+const parseRequest = <T>(parse: () => T): T => {
+  try {
+    return parse();
+  } catch (error) {
+    if (error instanceof ContractValidationError) {
+      throw new BridgeError("invalid_request", "the request does not match the contract");
     }
     throw error;
   }
@@ -169,6 +219,8 @@ export const connectBridge = async (options: {
   const socket = await openSocket(session.socketPath, timeoutMs);
 
   const pending = new Map<string, PendingRequest>();
+  const agentListeners = new Set<(event: BridgeAgentEvent) => void>();
+  const runningAgents = new Set<string>();
   let closed = false;
   let buffered = "";
 
@@ -186,6 +238,34 @@ export const connectBridge = async (options: {
     } catch {
       failPending(new BridgeError("internal", "the bridge sent a frame that is not valid JSON"));
       socket.destroy();
+      return;
+    }
+    // A notification carries no request id; it is the bridge pushing agent
+    // output or an exit, so it is dispatched instead of settled.
+    if (
+      typeof frame === "object" &&
+      frame !== null &&
+      typeof (frame as { event?: unknown }).event === "string"
+    ) {
+      let event: BridgeAgentEvent;
+      try {
+        event = parseContract(bridgeAgentEventSchema, frame);
+      } catch {
+        failPending(
+          new BridgeError(
+            "internal",
+            "the bridge sent an agent frame that does not match the contract",
+          ),
+        );
+        socket.destroy();
+        return;
+      }
+      if (event.event === "agent.exit") {
+        runningAgents.delete(event.agentId);
+      }
+      for (const listener of agentListeners) {
+        listener(event);
+      }
       return;
     }
     let response: BridgeResponse;
@@ -208,7 +288,12 @@ export const connectBridge = async (options: {
       entry.reject(
         envelope === undefined
           ? new BridgeError("internal", "the bridge refused the request without a reason")
-          : new BridgeError(envelope.code, envelope.message, envelope.correlationId),
+          : new BridgeError(
+              envelope.code,
+              envelope.message,
+              envelope.correlationId,
+              envelope.details,
+            ),
       );
       return;
     }
@@ -256,6 +341,15 @@ export const connectBridge = async (options: {
   socket.on("close", () => {
     closed = true;
     failPending(new BridgeError("internal", "the bridge connection was closed"));
+    // The agents this client started can no longer report an exit. Saying so
+    // is better than a wait that never settles, and null/null cannot be
+    // mistaken for a clean run.
+    for (const agentId of runningAgents) {
+      for (const listener of agentListeners) {
+        listener({ event: "agent.exit", agentId, exitCode: null, signal: null });
+      }
+    }
+    runningAgents.clear();
   });
 
   /** Send one frame and settle on the response that carries the same id. */
@@ -342,6 +436,67 @@ export const connectBridge = async (options: {
     return parseResult(() => parseContract(gitIdentityResultSchema, payload));
   };
 
+  const gitDiff = async (input: GitDiffPayload): Promise<GitDiffResult> => {
+    const requestPayload = parseRequest(() => parseContract(gitDiffPayloadSchema, input));
+    const payload = await request("git.diff", requestPayload);
+    return parseResult(() => parseContract(gitDiffResultSchema, payload));
+  };
+
+  const createWorktree = async (input: WorktreeCreatePayload): Promise<WorktreeCreateResult> => {
+    const requestPayload = parseRequest(() => parseContract(worktreeCreatePayloadSchema, input));
+    const payload = await request("git.worktree.create", requestPayload);
+    return parseResult(() => parseContract(worktreeCreateResultSchema, payload));
+  };
+
+  const listWorktrees = async (workspaceId: string): Promise<WorktreeListResult> => {
+    const requestPayload = parseRequest(() =>
+      parseContract(worktreeListPayloadSchema, { workspaceId }),
+    );
+    const payload = await request("git.worktree.list", requestPayload);
+    return parseResult(() => parseContract(worktreeListResultSchema, payload));
+  };
+
+  const removeWorktree = async (input: WorktreeRemovePayload): Promise<WorktreeRemoveResult> => {
+    const requestPayload = parseRequest(() => parseContract(worktreeRemovePayloadSchema, input));
+    const payload = await request("git.worktree.remove", requestPayload);
+    return parseResult(() => parseContract(worktreeRemoveResultSchema, payload));
+  };
+
+  const launchAgent = async (input: LaunchProcessInput): Promise<AgentLaunchResult> => {
+    // The same approval the launch carries, built from the same values: what a
+    // person approved and what the bridge starts cannot be two commands.
+    const payload = await request("agent.launch", {
+      workspaceId: input.workspaceId,
+      env: input.env,
+      approval: {
+        approvedAt: new Date().toISOString(),
+        approvedBy: "user",
+        executable: input.executable,
+        args: input.args,
+        cwd: input.cwd,
+      },
+    });
+    const result = parseResult(() => parseContract(agentLaunchResultSchema, payload));
+    runningAgents.add(result.agentId);
+    return result;
+  };
+
+  const writeAgent = async (agentId: string, line: string): Promise<void> => {
+    await request("agent.write", { agentId, line });
+  };
+
+  const stopAgent = async (agentId: string): Promise<AgentStopResult> => {
+    const payload = await request("agent.stop", { agentId });
+    return parseResult(() => parseContract(agentStopResultSchema, payload));
+  };
+
+  const onAgentEvent = (listener: (event: BridgeAgentEvent) => void): (() => void) => {
+    agentListeners.add(listener);
+    return () => {
+      agentListeners.delete(listener);
+    };
+  };
+
   const close = async (): Promise<void> => {
     closed = true;
     failPending(new BridgeError("internal", "the bridge client was closed"));
@@ -354,5 +509,20 @@ export const connectBridge = async (options: {
     });
   };
 
-  return { listWorkspaces, launchProcess, stopProcess, gitStatus, gitIdentity, close };
+  return {
+    listWorkspaces,
+    launchProcess,
+    stopProcess,
+    gitStatus,
+    gitIdentity,
+    gitDiff,
+    createWorktree,
+    listWorktrees,
+    removeWorktree,
+    launchAgent,
+    writeAgent,
+    stopAgent,
+    onAgentEvent,
+    close,
+  };
 };

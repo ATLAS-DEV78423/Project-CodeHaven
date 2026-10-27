@@ -25,8 +25,10 @@ locally-run coding agents collaborate in shared, Git-backed sessions. The backen
 plans, memory and review state; it never receives repository source, prompts, transcripts or provider
 credentials. Code moves through Git, coordination through durable events.
 
-Honest status: ~45% by scope and 0% demonstrated end to end. No agent has ever been started by the
-product. No human has seen the UI paint. Do not assume any flow works because the code for it exists.
+Honest status: ~45% by scope and 0% demonstrated end to end. A real OpenCode run now completes
+through the bridge under its own test, but **no agent launch is composed into the product**: the
+lane-start command joins and provisions a worktree, then stops. No human has seen the UI paint. Do
+not assume any flow works because the code for it exists.
 
 ## Read these before you touch anything, in this order
 
@@ -44,16 +46,19 @@ product. No human has seen the UI paint. Do not assume any flow works because th
     pnpm install --frozen-lockfile      # required: nothing under node_modules/ is committed
     pnpm typecheck && pnpm lint && pnpm test
 
-The documented baseline without `DATABASE_URL`, on Windows:
+**This checkout is not clean.** Expected at `main` + `5356acc5` with an uncommitted 2026-10-27 wave
+(CP5.5 adapter, CP6.1–6.2 worktrees, the lane-event route, desktop lane start). Verified on Linux at
+the dirty tree without `DATABASE_URL`:
 
-- unit suite: 1557 tests — 1454 pass, 39 fail, 64 skip
-- integration suite: 60 tests — 46 pass, 14 fail
-- `pnpm format:check` fails (CRLF checkout)
-- `pnpm test:e2e` needs a display; run it on Linux or under xvfb
+- unit suite: 1667 tests — 1602 pass, 0 fail, 65 skip
+- integration suite: 60 tests — 60 pass, 0 fail
+- `pnpm typecheck`, `pnpm lint` (312 files), `pnpm format:check` and `pnpm build` clean
+- `pnpm test:e2e` needs a display; it passes 4/4 under Xvfb / a real session
 
-All 39 + 14 failures are Unix-domain-socket and POSIX-mode suites: 25 in the bridge server, 11 in the
-extension's bridge client, 3 in the bridge's session-file suite. They pass on Linux, and CI proves it.
-On Linux or macOS the baseline is all green.
+Windows still reports the recorded Unix-domain-socket and POSIX-mode failures (25 in the bridge
+server, 11 in the extension's bridge client, 3 in the bridge's session-file suite) — they pass on
+Linux, and CI proves it. That Windows count predates this wave; nothing in it was weakened to make a
+run green.
 
 If your numbers differ from the above, that is your first finding — report it and stop, do not proceed.
 

@@ -206,6 +206,9 @@ importers:
 
   apps/desktop-extension:
     dependencies:
+      '@codehaven/agent-core':
+        specifier: workspace:*
+        version: link:../../packages/agent-core
       '@codehaven/collaboration-domain':
         specifier: workspace:*
         version: link:../../packages/collaboration-domain

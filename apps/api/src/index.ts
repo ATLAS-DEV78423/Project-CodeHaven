@@ -28,6 +28,10 @@ export {
   type MemoryRepositoryLinkPort,
 } from "./adapters/memory-invitations.ts";
 export {
+  createMemoryLaneEventsPort,
+  type MemoryLaneEventsPort,
+} from "./adapters/memory-lane-events.ts";
+export {
   createMemoryPresencePort,
   type MemoryPresencePort,
 } from "./adapters/memory-presence.ts";
@@ -56,6 +60,7 @@ export {
   createPostgresInvitationPorts,
   type PostgresInvitationPorts,
 } from "./adapters/postgres-invitations.ts";
+export { createPostgresLaneEventPort } from "./adapters/postgres-lane-events.ts";
 export { createPostgresPlanPort } from "./adapters/postgres-plan.ts";
 export { createPostgresPresencePort } from "./adapters/postgres-presence.ts";
 export {
@@ -111,6 +116,7 @@ export {
 export {
   type AddParticipantInput,
   type AgentStatusInput,
+  type AttachLaneWorktreeInput,
   type CollaborationSessionService,
   type CollaborationSessionServiceOptions,
   type CreateSessionInput,
@@ -181,6 +187,15 @@ export {
   type RegenerateInvitationInput,
   type RegenerateInvitationResult,
 } from "./invitations.ts";
+export {
+  type AppendLaneEventInput,
+  createLaneEventService,
+  type LaneEventOutcome,
+  type LaneEventRejection,
+  type LaneEventService,
+  type LaneEventServiceOptions,
+  type ReadLaneEventsInput,
+} from "./lane-events.ts";
 export { type AuthenticationResult, authenticate } from "./middleware/authenticate.ts";
 export type {
   AccountPort,

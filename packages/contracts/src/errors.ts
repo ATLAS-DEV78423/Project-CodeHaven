@@ -15,6 +15,15 @@ export const errorCodeSchema = z.enum([
   "internal",
 ]);
 
+/** Local bridge classifications that are mapped to a generic wire error by dispatch. */
+export const gitErrorCodeSchema = z.enum([
+  "git_dirty",
+  "git_missing",
+  "git_stale",
+  "git_unsafe",
+  "git_recovery_required",
+]);
+
 /** Maximum number of keys an error envelope's `details` may carry. */
 const MAX_DETAILS_KEYS = 32;
 
@@ -83,3 +92,4 @@ export function parseContract<T>(schema: z.ZodType<T>, value: unknown): T {
 
 export type ErrorCode = z.infer<typeof errorCodeSchema>;
 export type ErrorEnvelope = z.infer<typeof errorEnvelopeSchema>;
+export type GitErrorCode = z.infer<typeof gitErrorCodeSchema>;

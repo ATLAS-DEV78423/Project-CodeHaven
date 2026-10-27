@@ -1,8 +1,8 @@
 # Project progress — CodeHaven / Co-Session IDE
 
-**Last updated:** 2026-10-26
+**Last updated:** 2026-10-27
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Branch:** `main`, clean at `6e3639fd`
+**Baseline commit:** `5356acc52a8a6cba6194ef3e9928546f5c1540e0` · **Branch:** `main`, working tree dirty with this uncommitted wave
 
 **What this file is.** The consolidated implementation record: what exists, how it is built, what has
 been verified, what is known to be broken, and where the work goes next. It replaces the scattered
@@ -41,8 +41,8 @@ never run. Everything below distinguishes **proven** (a command ran) from **writ
 | **CP2** — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command (`docs/evidence/2026-10-24-cp2-exit-gate.md`). **The port surface runs against a real PostgreSQL 16** (13 live tests) as a non-superuser role. Realtime clause split by ADR-0003. Carried forward: the direct RLS script needs `psql`, which this machine lacks (CI runs it), and CI is green but **not enforced** (§6.36). |
 | **CP3** — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 criteria met 2026-10-24** | Nine tables with policies (0010–0012); session/lane, plan, activity, comment and presence services authorizing every operation against the caller's live membership; twenty-two routes; **D1–D6 done 2026-10-24** — Postgres adapters write every table, and two servers over one database serve HTTP and SSE from it. **CP3.4a** (comments, anchored with a derived state), **CP3.4b** (presence as an expiring lease, never in the durable log) and **CP3.5** (Mission Control: a presentation model with one next action, a wire adapter that cannot carry a transcript, and a tree view behind the host seam) landed the same day. Met: create/join/participants/lanes/comments, plan conflict detection, replay after a disconnect, role enforcement, revocation closing a live socket, presence ephemeral and distinct from durable activity, and a Mission Control surface that explains the next action without exposing private content (`docs/evidence/2026-10-24-cp3-exit-gate.md`). **Caveat, not a gate item: CP3.5's own check — two desktop clients seeing shared state — is reachable from the editor since E4 (§6.32) and runs live against the API (`identity-editor-read-live.test.ts`, 3 pass); what remains of it is the second *desktop* client, which needs a display.** The outbox still has no consumer, by decision. |
 | **CP4** — local index, context assembly | **code-complete 2026-10-25** (F1–F5, P1–P4) | `packages/index-core` scans a checkout safely (bounded walk, closed ignore list, path boundary, sha256) into a disposable SQLite cache, re-indexes incrementally against Git HEAD (§6.27–6.28), and now **retrieves**: FTS5 lexical and symbol search with four explainable reasons, bounded excerpts, and a deliberate decision about what text may be stored (§6.29). Real hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire (§6.30–6.31, `docs/evidence/2026-10-24-wave-f-cp4-index.md`). **The preview increment's gate is closed by `docs/evidence/2026-10-25-cp4-preview.md`**: the editor prompts, observes the checkout, searches the index with the person's prompt, merges the server's package with the local hits, paints the preview, and lets a person take a row out — the excerpt shown on that surface and nowhere else. What remains is not code: the painting needs a display, the live two-client proof needs `DATABASE_URL` in CI, and CP5 is what would actually tell an agent anything. |
-| **CP5** — agent adapters | **in progress — CP5.1–CP5.4 done 2026-10-26** | `packages/agent-core` freezes the six-method adapter and the capability manifest, and the deterministic fake provider covers the roadmap's ten scenarios — every denied capability is refused, never simulated (§6.34). **CP5.4 landed 2026-10-26 (§6.36)**: a launch declares its whole environment and inherits nothing, the allowlist is closed and refusal is total, and the approval now *is* the command. Green on Linux. Still to come: CP5.5 OpenCode (probed — see `docs/compatibility/opencode-acp.md`), CP5.6 Codex/Claude, CP5.7 the lane surface and the approval display, CP5.8 local-only transcripts. |
-| **CP6** — worktrees, snapshots, apply, conflicts | **not started** | — |
+| **CP5** — agent adapters | **in progress — CP5.1–CP5.5 semantics and CP5.7 pure surface proven 2026-10-27** | The injected ACP/OpenCode semantics, bridge-owned interactive transport, capability-honest Mission Control, exact launch approval, and a real OpenCode v2.0.32 bridge smoke are tested. The bridge protocol now also carries an interactive agent process to the extension (`agent.launch`/`write`/`stop`, pushed stdout, one exit), and a launch-from-handoff composition is tested — but `codehaven.startLane` does not call it, no approval dialog is wired, and the provider's live completion was intermittent on 2026-10-27 (`docs/evidence/2026-10-27-e8.2-agent-transport.md`). |
+| **CP6** — worktrees, snapshots, apply, conflicts | **in progress — CP6.1 and CP6.2 metadata/provisioning seam proven 2026-10-27** | Safe local Git/worktree contracts, recovery journaling, bridge dispatch, API lane metadata persistence, and the no-fallback desktop provisioning seam are tested, and the extension's `codehaven.startLane` command is the first production caller (join → create → verify → attach). The launch composition that consumes the handoff is tested but not called by that command; launching an agent, snapshots, apply, and conflict recovery remain open. |
 | **CP7** — shared memory, overlap, notifications | **fabric complete (T7), CP7 surface not started** | **Wave E is complete (§6.24–6.26, `docs/evidence/2026-10-24-wave-e-memory-persistence.md`)**: three tables, a log-first store whose cache is a proven replay, five routes behind `createRoleMemoryPolicy`, and a two-server test showing an approved memory reaching another client's agent-start package. Drift (freshness from a real checkout) still waits on CP4's index. |
 | **CP8** — hardening, beta | **not started** | — |
 
@@ -63,7 +63,8 @@ What works, proven by commands run on this machine:
 - **the backend**: identity, workspaces, invitations, roles, sessions, lanes, plan, activity and SSE,
   comments, presence, memory and the agent-start route — over PostgreSQL 16 as a non-superuser, with
   two servers over one database, and every adapter suite running live;
-- **the local machine**: the bridge's authenticated IPC and process launch, the local index
+- **the local machine**: the bridge's authenticated IPC and process launch, the interactive agent
+  transport the extension now speaks, the real OpenCode v2.0.32 ACP smoke through that bridge, the local index
   (scan, chunk, FTS5 search over a disposable SQLite cache), the memory fabric, the context merge, the
   checkout observer, and now the adapter contract with its deterministic fake;
 - **the editor**: a status bar, a collaboration view, sign-in and sign-out, Mission Control over the
@@ -71,10 +72,11 @@ What works, proven by commands run on this machine:
 
 What has never happened, and therefore cannot be claimed:
 
-- **no agent has ever run.** No process is launched by the product, and no lane has been started,
+- **no agent has ever run through the product.** The explicit OpenCode-through-bridge smoke now launches
+  and resumes a provider process, but no lane has ever been started by the product,
   interrupted or resumed outside the fake. The loop the product exists for — a person, an agent,
-  shared state, a review — has never been exercised end to end. OpenCode v2.0.32 **is** installed on
-  this machine and was probed directly on 2026-10-26 (`docs/compatibility/opencode-acp.md`): it speaks
+  shared state, a review — has never been exercised end to end. OpenCode **is** installed on this
+  machine and was probed directly on 2026-10-26 (`docs/compatibility/opencode-acp.md`, v2.0.32): it speaks
   ACP, opens a session without a login, emits six kinds of structured update, and resumes across
   processes — but **it ran a shell tool without asking for permission**, so `approvals` is false for
   it. Nothing in the product has used any of this;
@@ -93,8 +95,11 @@ What has never happened, and therefore cannot be claimed:
 - **two desktop clients have never converged.** The client half is reachable
   (`identity-editor-read-live.test.ts`, and it passes in CI against a real database); the second
   client needs CP8.1;
-- **no Git worktree, snapshot, apply or conflict recovery exists** (CP6), and no hardening or release
-  evidence (CP8).
+- **local Git worktree create/list/remove, recovery primitives, API metadata persistence, and the
+  no-fallback provisioning seam now exist and are tested**, and the extension's
+  `codehaven.startLane` command joins a lane and provisions its worktree before anything launches —
+  but no agent launch consumes that handoff yet; snapshot/apply/conflict recovery and
+  hardening/release evidence (CP8) remain open.
 
 A rough read of the remaining work, by the roadmap's own areas. The percentages are scope estimates,
 not measurements — the honest precision here is the "never run" list above:
@@ -103,9 +108,9 @@ not measurements — the honest precision here is the "never run" list above:
 |---|---|---|
 | Backend / control plane | ~80% | CP2–CP4 are live-tested against a real database; agent-event ingestion and CP6's Git routes are the gap |
 | Local machine | ~60% | bridge, index, memory and the adapter contract exist; launch hardening, real providers and lane orchestration do not |
-| Editor surface | ~40% | five surfaces exist and are tested through a fake host; none has been seen on a screen, and lane, approval and memory-review UI are missing |
-| Agent adapters (CP5) | ~40% | 4 of 8 segments; the launch is safe and the provider is probed, but no adapter exists and no agent has run |
-| Git sync (CP6) | 0% | — |
+| Editor surface | ~40% | five surfaces exist and are tested through a fake host; none has been seen on a screen, the lane surface is a presentation model and its approval display is not painted, and the memory-review UI is missing |
+| Agent adapters (CP5) | ~40% | 5 of 8 segments; the launch is safe, the provider is probed, and a real OpenCode run completes through the bridge — but no product surface has launched one |
+| Git sync (CP6) | ~25% | worktree create/list/remove, the recovery journal, metadata persistence and a provisioning caller exist; snapshots, apply, conflict recovery and their routes do not |
 | Hardening and release (CP8) | 0% | — |
 | **The MVP, overall** | **~45% by scope — and 0% demonstrated end to end** | the demonstrable product stops at "a preview of what an agent would be given", because no agent has been given anything |
 

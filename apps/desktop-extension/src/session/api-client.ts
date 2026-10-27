@@ -1,8 +1,14 @@
 import { type AgentStartMemoryPackage, MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
 import {
+  type AgentCapabilities,
   contextManifestSchema,
   excludedContextEntrySchema,
+  type LaneId,
+  type LaneWorktreeMetadata,
+  laneWorktreeMetadataSchema,
   memoryManifestEntrySchema,
+  providerIdSchema,
+  type SessionId,
   type WorkspaceRole,
 } from "@codehaven/contracts";
 
@@ -108,6 +114,41 @@ export type ApiResult<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly failure: ApiFailure };
 
+/** The safe part of a lane response after worktree metadata is attached. */
+export type ApiLaneWorktree = {
+  readonly laneId: string;
+  readonly sessionId: string;
+  readonly worktree: LaneWorktreeMetadata;
+};
+
+/**
+ * The safe part of a lane response after a join.
+ *
+ * The route answers a larger lane DTO; the desktop client keeps the identity and
+ * the two states it draws, and drops everything else. `capabilities` is an
+ * echoed request field, and `joinedAt` is the server's clock, so neither is
+ * retained here.
+ */
+export type ApiLane = {
+  readonly laneId: LaneId;
+  readonly sessionId: SessionId;
+  readonly providerId: string;
+  readonly agentStatus: string;
+  readonly coordinationState: string;
+};
+
+/**
+ * What a join sends: the lane's identity and a capability set.
+ *
+ * A capability set is a closed boolean shape, so a prompt, a transcript or a
+ * path cannot be expressed here; the route accepts nothing else.
+ */
+export type JoinLaneRequest = {
+  readonly laneId: LaneId;
+  readonly providerId: string;
+  readonly capabilities: AgentCapabilities;
+};
+
 export type ApiClient = {
   readonly signIn: (credentials: {
     readonly email: string;
@@ -132,6 +173,26 @@ export type ApiClient = {
     workspaceId: string,
     body: AgentStartRequest,
   ) => Promise<ApiResult<AgentStartMemoryPackage>>;
+  /** Attaches bridge-verified metadata; the response never carries a local path. */
+  readonly attachLaneWorktree: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    laneId: string,
+    metadata: LaneWorktreeMetadata,
+  ) => Promise<ApiResult<ApiLaneWorktree>>;
+  /**
+   * Joins a lane, and reports the lane's safe identity and states.
+   *
+   * The body is the three fields the route accepts; the device token travels in
+   * the `Authorization` header and nowhere else.
+   */
+  readonly joinLane: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    lane: JoinLaneRequest,
+  ) => Promise<ApiResult<ApiLane>>;
 };
 
 /** The sentence a caller may show for each kind. Fixed, so nothing leaks through. */
@@ -287,6 +348,77 @@ const parseAgentStart = (value: unknown): AgentStartMemoryPackage | undefined =>
     contextManifest: contextManifest.data,
     promptHash,
     excluded: excluded.data,
+  };
+};
+
+/**
+ * Read only the lane identity and metadata needed by the provisioning handoff.
+ *
+ * The route returns a larger lane DTO, but the desktop client deliberately does
+ * not retain or expose unrelated fields here. The strict metadata schema also
+ * rejects an absolute `path` if a server ever tried to put one on this route.
+ */
+const parseLaneWorktree = (
+  value: unknown,
+  expectedSessionId: string,
+  expectedLaneId: string,
+): ApiLaneWorktree | undefined => {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const sessionId = asString(value.sessionId);
+  const laneId = asString(value.laneId);
+  const worktree = laneWorktreeMetadataSchema.safeParse(value.worktree);
+  if (
+    sessionId === undefined ||
+    laneId === undefined ||
+    sessionId !== expectedSessionId ||
+    laneId !== expectedLaneId ||
+    !worktree.success
+  ) {
+    return undefined;
+  }
+  return { sessionId, laneId, worktree: worktree.data };
+};
+
+/**
+ * Read only the lane identity and states this build draws after a join.
+ *
+ * The lane must be the one that was asked for: a response naming another
+ * session or lane is `malformed`, not a lane this editor silently joined. The
+ * provider is checked against the known set, so an unknown provider is refused
+ * here rather than painted on the lane surface.
+ */
+const parseJoinedLane = (
+  value: unknown,
+  expectedSessionId: string,
+  expectedLaneId: string,
+): ApiLane | undefined => {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const laneId = asString(value.laneId);
+  const sessionId = asString(value.sessionId);
+  const provider = providerIdSchema.safeParse(value.providerId);
+  const agentStatus = asString(value.agentStatus);
+  const coordinationState = asString(value.coordinationState);
+  if (
+    laneId === undefined ||
+    sessionId === undefined ||
+    !provider.success ||
+    agentStatus === undefined ||
+    coordinationState === undefined ||
+    laneId !== expectedLaneId ||
+    sessionId !== expectedSessionId
+  ) {
+    return undefined;
+  }
+  return {
+    laneId: laneId as LaneId,
+    sessionId: sessionId as SessionId,
+    providerId: provider.data,
+    agentStatus,
+    coordinationState,
   };
 };
 
@@ -461,6 +593,42 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
           body,
         },
         parseAgentStart,
+      ),
+
+    attachLaneWorktree: (accessToken, workspaceId, sessionId, laneId, metadata) =>
+      requestParsed(
+        {
+          method: "POST",
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/worktree`,
+          accessToken,
+          // Keep this object closed: the local path is bridge-local and must
+          // never cross the API boundary.
+          body: {
+            label: metadata.label,
+            branch: metadata.branch,
+            baseCommit: metadata.baseCommit,
+            state: metadata.state,
+          },
+        },
+        (value) => parseLaneWorktree(value, sessionId, laneId),
+      ),
+
+    joinLane: (accessToken, workspaceId, sessionId, lane) =>
+      requestParsed(
+        {
+          method: "POST",
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes`,
+          accessToken,
+          // The route accepts exactly these three fields: no prompt, no path,
+          // no local state. The capability set is the closed shape the contract
+          // defines, so nothing private can be expressed here.
+          body: {
+            laneId: lane.laneId,
+            providerId: lane.providerId,
+            capabilities: lane.capabilities,
+          },
+        },
+        (value) => parseJoinedLane(value, sessionId, lane.laneId),
       ),
   };
 };

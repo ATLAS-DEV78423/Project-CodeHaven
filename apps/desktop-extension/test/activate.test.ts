@@ -1,9 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { type AgentStartMemoryPackage, MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
-import type { IndexHit } from "@codehaven/contracts";
+import type {
+  IndexHit,
+  LaneWorktreeMetadata,
+  WorktreeCreatePayload,
+  WorktreeCreateResult,
+  WorktreeListResult,
+} from "@codehaven/contracts";
 import type { WorkspaceStateOutcome } from "@codehaven/memory-core";
-import type { ApiClient, ApiFailure, ApiResult, ApiSession } from "../src/session/api-client.ts";
+import type {
+  ApiClient,
+  ApiFailure,
+  ApiLane,
+  ApiLaneWorktree,
+  ApiResult,
+  ApiSession,
+  JoinLaneRequest,
+} from "../src/session/api-client.ts";
 import type { ContextPreviewPresentation } from "../src/session/context-preview.ts";
 import { CREDENTIAL_KEY, type SecretStore } from "../src/session/credential.ts";
 import { activateShell } from "../src/shell/activate.ts";
@@ -180,16 +194,67 @@ const createFakeHost = (
   };
 };
 
-/** A client the fake connect opens, and the flag that says it was closed. */
-const createFakeClient = () => {
+/** The managed path a fake bridge reports for the worktree it created. */
+const WORKTREE_PATH = "/home/ada/.codehaven/worktrees/lane";
+
+/**
+ * A client the fake connect opens, and the flag that says it was closed.
+ *
+ * The transport is also the bridge: a lane start creates and lists a worktree
+ * through it, so the fake answers the same two commands the real one does. The
+ * ids are echoed from the request, because the shell chooses the lane id.
+ */
+const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => {
   let closed = false;
+  let created: WorktreeCreateResult | undefined;
+  let createCalls = 0;
+  let listCalls = 0;
   return {
     client: {
       close: () => {
         closed = true;
       },
+      createWorktree: async (input: WorktreeCreatePayload): Promise<WorktreeCreateResult> => {
+        createCalls += 1;
+        if (script.createFailure === true) {
+          throw new Error("the bridge refused the worktree");
+        }
+        created = {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          laneId: input.laneId,
+          metadata: {
+            label: input.label,
+            branch: "codehaven/session/lane",
+            baseCommit: input.baseCommit,
+            state: "ready",
+          },
+          path: WORKTREE_PATH,
+          resultCode: "ok",
+        };
+        return created;
+      },
+      listWorktrees: async (workspaceId: string): Promise<WorktreeListResult> => {
+        listCalls += 1;
+        return {
+          workspaceId: workspaceId as WorktreeListResult["workspaceId"],
+          worktrees:
+            created === undefined
+              ? []
+              : [
+                  {
+                    sessionId: created.sessionId,
+                    laneId: created.laneId,
+                    metadata: created.metadata,
+                    path: created.path,
+                  },
+                ],
+        };
+      },
     },
     isClosed: () => closed,
+    createCalls: () => createCalls,
+    listCalls: () => listCalls,
   };
 };
 
@@ -244,9 +309,17 @@ const createFakeApi = (
     getFailure?: ApiFailure;
     /** What the agent-start route answers. Default: a refusal this suite ignores. */
     agentStart?: ApiResult<AgentStartMemoryPackage>;
+    /** What the lane join route answers. Default: a refusal this suite ignores. */
+    joinLane?: ApiResult<ApiLane>;
+    /** What the worktree attachment answers. Default: a refusal this suite ignores. */
+    attach?: ApiResult<ApiLaneWorktree>;
   } = {},
 ) => {
   const calls: string[] = [];
+  const sent = {
+    joinBodies: [] as JoinLaneRequest[],
+    attached: [] as LaneWorktreeMetadata[],
+  };
   const client: ApiClient = {
     signIn: async () => {
       calls.push("signIn");
@@ -289,8 +362,18 @@ const createFakeApi = (
       calls.push("agentStart");
       return script.agentStart ?? { ok: false, failure: { kind: "invalid", message: "unused" } };
     },
+    attachLaneWorktree: async (_token, _workspaceId, _sessionId, _laneId, metadata) => {
+      calls.push("attach");
+      sent.attached.push(metadata);
+      return script.attach ?? { ok: false, failure: { kind: "invalid", message: "unused" } };
+    },
+    joinLane: async (_token, _workspaceId, _sessionId, body) => {
+      calls.push(`join:${body.laneId}`);
+      sent.joinBodies.push(body);
+      return script.joinLane ?? { ok: false, failure: { kind: "invalid", message: "unused" } };
+    },
   };
-  return { client, calls };
+  return { client, calls, sent };
 };
 
 /** A shell with a fake host and a fake connect. */
@@ -372,7 +455,7 @@ const bridgeItem = (items: readonly ShellViewItem[]) => {
   return found;
 };
 
-test("activation registers exactly the seven command ids", () => {
+test("activation registers exactly the contributed command ids", () => {
   const { callsOf, controller } = setup();
 
   const registered = callsOf("registerCommand");
@@ -384,7 +467,7 @@ test("activation registers exactly the seven command ids", () => {
   controller.dispose();
 });
 
-test("activation registers no command outside the seven ids", () => {
+test("activation registers no command outside the contributed ids", () => {
   const { callsOf, controller } = setup();
 
   const known = new Set<string>(Object.values(COMMAND_IDS));
@@ -1214,5 +1297,153 @@ test("an index that cannot be opened is a machine fact, not a data failure", asy
   assert.match(callsOf("showWarning").at(-1)?.message ?? "", /local index could not be opened/);
   assert.equal(lastContextPreview().empty, true);
   assert.equal(indexCloseCount(), 0);
+  controller.dispose();
+});
+
+/**
+ * The lane-start command: join the lane, provision its worktree, attach the
+ * safe metadata.
+ *
+ * The composition itself is `lane-start.test.ts`. What is asserted here is the
+ * wiring: the two refusals that come before any work (no bridge, no account),
+ * and that a failure is reported by the phase that failed rather than as a
+ * path, a token or a server body.
+ */
+
+/** A lane the fake join route answers with, under the loaded session. */
+const JOINED_LANE: ApiLane = {
+  laneId: PREVIEW_LANE as ApiLane["laneId"],
+  sessionId: CONTROL_PLANE_SESSION as ApiLane["sessionId"],
+  providerId: "generic",
+  agentStatus: "idle",
+  coordinationState: "active",
+};
+
+test("starting a lane without a connected bridge refuses and does no work", async () => {
+  const { run, callsOf, api, transport, controller } = signedIn();
+  await flush();
+
+  await run(COMMAND_IDS.startLane);
+
+  assert.match(callsOf("showInformation").at(-1)?.message ?? "", /local bridge/i);
+  assert.equal(
+    api.calls.some((call) => call.startsWith("join:")),
+    false,
+  );
+  assert.equal(transport.createCalls(), 0);
+  controller.dispose();
+});
+
+test("starting a lane while signed out refuses before joining", async () => {
+  const api = createFakeApi();
+  const { run, callsOf, transport, controller } = setup({ api });
+
+  await run(COMMAND_IDS.connectBridge);
+  await run(COMMAND_IDS.startLane);
+
+  assert.match(callsOf("showInformation").at(-1)?.message ?? "", /Sign in/);
+  assert.equal(
+    api.calls.some((call) => call.startsWith("join:")),
+    false,
+  );
+  assert.equal(transport.createCalls(), 0);
+  controller.dispose();
+});
+
+test("starting a lane joins, provisions the worktree, attaches metadata, and says it is ready", async () => {
+  const api = createFakeApi({
+    gets: controlPlaneBodies(),
+    joinLane: { ok: true, value: JOINED_LANE },
+    attach: {
+      ok: true,
+      value: {
+        laneId: JOINED_LANE.laneId,
+        sessionId: JOINED_LANE.sessionId,
+        worktree: {
+          label: "lane",
+          branch: "codehaven/session/lane",
+          baseCommit: "0123456789abcdef0123456789abcdef01234567",
+          state: "ready",
+        },
+      },
+    },
+  });
+  const fake = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+  });
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.startLane);
+
+  // The lane was joined once, the worktree created and verified through the
+  // bridge, and the metadata attached — in that order.
+  const joinAt = api.calls.findIndex((call) => call.startsWith("join:"));
+  const attachAt = api.calls.indexOf("attach");
+  assert.equal(api.calls.filter((call) => call.startsWith("join:")).length, 1);
+  assert.ok(joinAt >= 0 && attachAt > joinAt, "the join must happen before the attachment");
+  assert.equal(fake.transport.createCalls(), 1);
+  assert.equal(fake.transport.listCalls(), 1);
+
+  // The join body carries the lane identity and a capability set that claims
+  // nothing, because no adapter is wired into this build yet.
+  const joinBody = api.sent.joinBodies[0];
+  assert.ok(joinBody !== undefined);
+  assert.equal(joinBody.providerId, "generic");
+  assert.equal(joinBody.capabilities.localOnly, true);
+  assert.deepEqual(
+    Object.entries(joinBody.capabilities)
+      .filter(([, value]) => value === true)
+      .map(([name]) => name),
+    ["localOnly"],
+  );
+  assert.equal(JSON.stringify(joinBody).includes(WORKTREE_PATH), false);
+
+  // The attached metadata is the four safe fields, and the person is told the
+  // lane is ready without the bridge-local path ever being shown.
+  assert.deepEqual(Object.keys(api.sent.attached[0] ?? {}).sort(), [
+    "baseCommit",
+    "branch",
+    "label",
+    "state",
+  ]);
+  const messages = [...fake.callsOf("showInformation"), ...fake.callsOf("showWarning")].map(
+    (call) => call.message,
+  );
+  assert.match(messages.at(-1) ?? "", /ready/);
+  assert.equal(
+    messages.some((message) => message.includes(WORKTREE_PATH)),
+    false,
+  );
+  assert.equal(fake.callsOf("showWarning").length, 0);
+  fake.controller.dispose();
+});
+
+test("a refused join is surfaced as the join phase and creates no worktree", async () => {
+  const { run, callsOf, api, transport, controller } = signedIn({
+    joinLane: {
+      ok: false,
+      failure: { kind: "forbidden", message: "this account does not have access to that" },
+    },
+  });
+  await flush();
+
+  await run(COMMAND_IDS.connectBridge);
+  await run(COMMAND_IDS.startLane);
+
+  const warning = callsOf("showWarning").at(-1)?.message ?? "";
+  // The phase is the message: "could not be joined" says nothing was created
+  // here, which is the fact a person needs. The client's kind sentence is kept
+  // in the result for a caller that shows more.
+  assert.match(warning, /could not be joined/);
+  assert.match(warning, /nothing was created/);
+  assert.equal(
+    warning.includes(JOINED_LANE.laneId),
+    false,
+    "a rejected lane id must not be echoed",
+  );
+  assert.equal(transport.createCalls(), 0);
+  assert.equal(api.calls.includes("attach"), false);
   controller.dispose();
 });

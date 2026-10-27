@@ -10,13 +10,22 @@ import type { ErrorCode } from "@codehaven/contracts";
 export class BridgeError extends Error {
   readonly code: ErrorCode;
   readonly correlationId?: string;
+  readonly details?: Readonly<Record<string, unknown>>;
 
-  constructor(code: ErrorCode, message: string, correlationId?: string) {
+  constructor(
+    code: ErrorCode,
+    message: string,
+    correlationId?: string,
+    details?: Readonly<Record<string, unknown>>,
+  ) {
     super(message);
     this.name = "BridgeError";
     this.code = code;
     if (correlationId !== undefined) {
       this.correlationId = correlationId;
+    }
+    if (details !== undefined) {
+      this.details = details;
     }
   }
 }

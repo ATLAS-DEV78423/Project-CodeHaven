@@ -7,8 +7,12 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import {
   BRIDGE_MAX_MESSAGE_BYTES,
+  type BridgeAgentEvent,
   type BridgeWorkspace,
   createLogger,
+  gitCommitSchema,
+  laneIdSchema,
+  sessionIdSchema,
   workspaceIdSchema,
 } from "@codehaven/contracts";
 import { createBridgeServer } from "../../../../apps/local-agent-bridge/src/server.ts";
@@ -268,6 +272,93 @@ test("gitStatus reports the repository toplevel of a workspace inside it", async
   assert.notEqual(status.repositoryRoot, realpathSync(nested));
 });
 
+test("Git/worktree client methods round-trip metadata and preserve the connection", async (t) => {
+  const repository = path.join(tempDir(t), "repository");
+  mkdirSync(repository);
+  execFileSync("git", ["init", "--quiet", "-b", "main"], { cwd: repository });
+  writeFileSync(path.join(repository, "README.md"), "base\n");
+  execFileSync("git", ["add", "README.md"], { cwd: repository });
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.email=client@example.com",
+      "-c",
+      "user.name=Client",
+      "commit",
+      "--quiet",
+      "-m",
+      "base",
+    ],
+    { cwd: repository },
+  );
+  const baseCommit = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: repository,
+    encoding: "utf8",
+  }).trim();
+  const bridge = await startBridge(t, [repository]);
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+  const workspaceId = bridge.workspaces[0]?.workspaceId;
+  assert.ok(workspaceId);
+  const sessionId = sessionIdSchema.parse("4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const laneId = laneIdSchema.parse("5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const base = gitCommitSchema.parse(baseCommit);
+
+  const created = await client.createWorktree({
+    workspaceId,
+    sessionId,
+    laneId,
+    label: "lane-one",
+    baseCommit: base,
+  });
+  assert.equal(created.metadata.state, "ready");
+  writeFileSync(path.join(created.path, "README.md"), "base\nchanged\n");
+
+  const diff = await client.gitDiff({ workspaceId, sessionId, laneId, baseCommit: base });
+  assert.deepEqual(diff.changedPaths, ["README.md"]);
+  assert.equal(diff.insertions, 1);
+  assert.equal("diff" in diff, false);
+
+  const listed = await client.listWorktrees(workspaceId);
+  assert.equal(listed.worktrees.length, 1);
+  assert.equal(listed.worktrees[0]?.metadata.branch, created.metadata.branch);
+
+  await assert.rejects(
+    client.removeWorktree({ workspaceId, sessionId, laneId }),
+    (error: unknown) => {
+      assert.ok(error instanceof BridgeError);
+      assert.equal(error.code, "conflict");
+      assert.equal(error.details?.gitCode, "git_dirty");
+      return true;
+    },
+  );
+  assert.equal((await client.listWorktrees(workspaceId)).worktrees.length, 1);
+});
+
+test("Git/worktree client validates malformed payloads without sending them", async (t) => {
+  const root = workspaceRoot(t);
+  const bridge = await startBridge(t, [root]);
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  await assert.rejects(
+    client.gitDiff({
+      workspaceId: bridge.workspaces[0]?.workspaceId ?? "",
+      sessionId: "not-a-session",
+      laneId: "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+      baseCommit: "not-a-commit",
+    } as never),
+    (error: unknown) => {
+      assert.ok(error instanceof BridgeError);
+      assert.equal(error.code, "invalid_request");
+      assert.equal(error.message, "the request does not match the contract");
+      return true;
+    },
+  );
+  assert.equal((await client.listWorkspaces()).length, 1);
+});
+
 test("the client refuses a complete frame that is longer than the limit", async (t) => {
   const bridge = await fakeBridge(t, (_frame, socket) => {
     // The frame is finished, so the client must measure the whole line before
@@ -355,4 +446,125 @@ test("a call after close is refused", async (t) => {
   await client.close();
 
   await assert.rejects(client.listWorkspaces(), isBridgeError("internal"));
+});
+
+/**
+ * The interactive agent transport (E8.2).
+ *
+ * These run the real bridge server behind a real socket: what is asserted is
+ * the protocol the extension uses — a launch that is the same approved command,
+ * line-oriented stdin, pushed stdout frames, and an exit that is reported once.
+ */
+
+/** Wait for a condition a pushed frame satisfies, without sleeping blindly. */
+const until = async (predicate: () => boolean, message: string): Promise<void> => {
+  const deadline = Date.now() + 5000;
+  while (!predicate()) {
+    if (Date.now() > deadline) {
+      throw new Error(message);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
+/** A provider fixture: echoes every line, and exits with 3 on `stop`. */
+const ECHO_AGENT_SOURCE = [
+  "process.stdin.setEncoding('utf8');",
+  "let buffered = '';",
+  "process.stdin.on('data', (chunk) => {",
+  "  buffered += chunk;",
+  "  let index = buffered.indexOf('\\n');",
+  "  while (index >= 0) {",
+  "    const line = buffered.slice(0, index);",
+  "    buffered = buffered.slice(index + 1);",
+  "    if (line === 'stop') { process.exit(3); }",
+  "    process.stdout.write('echo:' + line + '\\n');",
+  "    index = buffered.indexOf('\\n');",
+  "  }",
+  "});",
+].join("\n");
+
+test("an agent streams stdout and its exit over the bridge protocol", async (t) => {
+  const root = workspaceRoot(t);
+  const bridge = await startBridge(t, [root]);
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  const events: BridgeAgentEvent[] = [];
+  const unsubscribe = client.onAgentEvent((event) => events.push(event));
+  t.after(unsubscribe);
+
+  const started = await client.launchAgent({
+    workspaceId: bridge.workspaces[0]?.workspaceId ?? "",
+    executable: process.execPath,
+    args: ["-e", ECHO_AGENT_SOURCE],
+    cwd: root,
+    env: LAUNCH_ENV,
+  });
+  assert.ok(started.pid > 0);
+
+  await client.writeAgent(started.agentId, "hello");
+  await until(
+    () => events.some((event) => event.event === "agent.stdout" && event.line === "echo:hello"),
+    "the agent's first line never arrived",
+  );
+
+  await client.writeAgent(started.agentId, "stop");
+  await until(
+    () => events.some((event) => event.event === "agent.exit"),
+    "the agent's exit never arrived",
+  );
+
+  const exit = events.find((event) => event.event === "agent.exit");
+  assert.ok(exit !== undefined && exit.event === "agent.exit");
+  assert.equal(exit.agentId, started.agentId);
+  assert.equal(exit.exitCode, 3);
+  // The exit is reported once, however the child ended.
+  assert.equal(events.filter((event) => event.event === "agent.exit").length, 1);
+});
+
+test("stopping an agent reports the exit through both the response and the frame", async (t) => {
+  const root = workspaceRoot(t);
+  const bridge = await startBridge(t, [root]);
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  const events: BridgeAgentEvent[] = [];
+  const unsubscribe = client.onAgentEvent((event) => events.push(event));
+  t.after(unsubscribe);
+
+  const started = await client.launchAgent({
+    workspaceId: bridge.workspaces[0]?.workspaceId ?? "",
+    executable: process.execPath,
+    args: ["-e", "setInterval(() => {}, 1000)"],
+    cwd: root,
+    env: LAUNCH_ENV,
+  });
+
+  const stopped = await client.stopAgent(started.agentId);
+
+  assert.equal(stopped.agentId, started.agentId);
+  assert.ok(stopped.exitCode !== null || stopped.signal !== null);
+  await until(
+    () => events.some((event) => event.event === "agent.exit"),
+    "the exit frame never arrived",
+  );
+});
+
+test("an agent launch is refused outside the approved workspace like any launch", async (t) => {
+  const root = workspaceRoot(t);
+  const bridge = await startBridge(t, [root]);
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  await assert.rejects(
+    client.launchAgent({
+      workspaceId: bridge.workspaces[0]?.workspaceId ?? "",
+      executable: process.execPath,
+      args: ["-e", "setInterval(() => {}, 1000)"],
+      cwd: path.join(root, "..", "outside"),
+      env: LAUNCH_ENV,
+    }),
+    isBridgeError("invalid_request"),
+  );
 });

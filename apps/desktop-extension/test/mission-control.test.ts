@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { LaneId, PlanStepId, SessionId, UserId } from "@codehaven/contracts";
+import type {
+  AgentCapabilities,
+  LaneId,
+  PlanStepId,
+  SessionId,
+  UserId,
+} from "@codehaven/contracts";
 import {
   deriveMissionControl,
   type MissionControlLane,
@@ -24,6 +30,19 @@ const AT = "2026-10-24T15:00:00.000Z";
 const SOON = "2026-10-24T15:00:20.000Z";
 const PAST = "2026-10-24T14:59:00.000Z";
 const BASE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+const CAPABILITIES: AgentCapabilities = {
+  structuredEvents: true,
+  approvals: false,
+  cancellation: false,
+  resume: true,
+  hooks: false,
+  modelSelection: true,
+  transcriptExport: false,
+  localOnly: true,
+  memoryContext: true,
+  structuredMemoryProposals: false,
+};
 
 /** A snapshot with everything settled, so each test can change one thing. */
 const baseSnapshot = (): MissionControlSnapshot => ({
@@ -241,6 +260,105 @@ test("a settled plan says so rather than inventing an action", () => {
   const presentation = deriveMissionControl(snapshot);
   assert.equal(presentation.nextAction.id, "nothing-pending");
   assert.match(presentation.nextAction.text, /Nothing needs attention/);
+});
+
+test("lane presentation shows owner, task, states, worktree, snapshot, and every capability", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    plan: [
+      {
+        stepId: STEP_ONE,
+        ordinal: 1,
+        title: "Write the lease",
+        state: "in_progress",
+        version: 1,
+        laneId: LANE,
+        dependsOn: [],
+      },
+    ],
+    lanes: [
+      {
+        laneId: LANE,
+        actorId: EDITOR,
+        providerId: "opencode",
+        task: "Write the lease",
+        agentState: "running",
+        agentStatus: "working",
+        coordinationState: "active",
+        worktree: { path: "/workspace/.worktrees/lane-1", state: "managed" },
+        snapshotStatus: "published",
+        capabilities: CAPABILITIES,
+      },
+    ],
+  };
+
+  const presentation = deriveMissionControl(snapshot);
+  const lanes = presentation.sections.find((section) => section.id === "lanes");
+  const text = renderedText(presentation).join("\n");
+
+  assert.equal(lanes?.rows[0]?.label, `Lane ${LANE.slice(0, 8)} · working · active`);
+  assert.match(text, /Provider: opencode/);
+  assert.match(text, new RegExp(`Owner: ${EDITOR.slice(0, 8)}`));
+  assert.match(text, /Task: Write the lease/);
+  assert.match(text, /Agent state: running/);
+  assert.match(text, /Coordination state: active/);
+  assert.match(text, /Worktree: managed · \/workspace\/\.worktrees\/lane-1/);
+  assert.match(text, /Snapshot: published/);
+  assert.match(text, /Approvals: unavailable/);
+  assert.match(text, /Resume: available/);
+  assert.match(text, /Memory context: available/);
+  assert.match(text, /Structured memory proposals: unavailable/);
+});
+
+test("interrupted or paused lanes outrank ordinary pending work", () => {
+  const snapshot: MissionControlSnapshot = {
+    ...baseSnapshot(),
+    lanes: [
+      {
+        laneId: LANE,
+        actorId: EDITOR,
+        providerId: "opencode",
+        agentStatus: "interrupted",
+        coordinationState: "paused",
+      },
+    ],
+  };
+
+  const presentation = deriveMissionControl(snapshot);
+  assert.equal(presentation.nextAction.id, "recover-lane");
+  assert.match(presentation.nextAction.text, /interrupted|paused/);
+});
+
+test("provider cancellation and bridge termination remain distinct", () => {
+  const baseLane = baseSnapshot().lanes[0];
+  assert.ok(baseLane);
+  const provider = deriveMissionControl({
+    ...baseSnapshot(),
+    lanes: [
+      {
+        ...baseLane,
+        agentState: "cancelled",
+        termination: "provider-cancelled",
+      },
+    ],
+  });
+  const bridge = deriveMissionControl({
+    ...baseSnapshot(),
+    lanes: [
+      {
+        ...baseLane,
+        agentState: "cancelled",
+        termination: "bridge-terminated",
+      },
+    ],
+  });
+
+  const providerText = renderedText(provider).join("\n");
+  const bridgeText = renderedText(bridge).join("\n");
+  assert.match(providerText, /provider cancellation/);
+  assert.doesNotMatch(providerText, /bridge termination/);
+  assert.match(bridgeText, /bridge termination/);
+  assert.doesNotMatch(bridgeText, /provider cancellation/);
 });
 
 test("presence is a predicate: a lease stops counting when the clock passes it", () => {
@@ -561,6 +679,49 @@ test("the wire adapter reads the shapes the routes actually serve", () => {
   );
 });
 
+test("the wire adapter preserves and validates the complete capability object", () => {
+  const result = missionControlFromWire({
+    access: "editor",
+    connection: "live",
+    at: AT,
+    lanes: {
+      lanes: [
+        {
+          laneId: LANE,
+          actorId: EDITOR,
+          providerId: "opencode",
+          capabilities: CAPABILITIES,
+          agentStatus: "idle",
+          coordinationState: "active",
+        },
+      ],
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.snapshot.lanes[0]?.capabilities, CAPABILITIES);
+
+  const malformed = missionControlFromWire({
+    access: "editor",
+    connection: "live",
+    at: AT,
+    lanes: {
+      lanes: [
+        {
+          laneId: LANE,
+          actorId: EDITOR,
+          providerId: "opencode",
+          capabilities: { ...CAPABILITIES, approvals: "yes" },
+          agentStatus: "idle",
+          coordinationState: "active",
+        },
+      ],
+    },
+  });
+  assert.equal(malformed.ok, false);
+});
+
 test("the wire adapter drops the activity payload, which is where content would be", () => {
   const SECRET = "PRIVATE_TRANSCRIPT_SENTINEL";
   const result = missionControlFromWire({
@@ -628,6 +789,14 @@ test("an unreadable body is refused rather than half-read", () => {
     { plan: { steps: [], dependencies: "none" } },
     // A presence lease with no expiry.
     { presence: { presence: [{ userId: OWNER }] } },
+    // An absolute local path must not cross the control-plane wire.
+    {
+      presence: {
+        presence: [
+          { userId: OWNER, path: "/home/user/.git/codehaven/worktrees/lane", expiresAt: SOON },
+        ],
+      },
+    },
   ];
   for (const body of cases) {
     const result = missionControlFromWire({

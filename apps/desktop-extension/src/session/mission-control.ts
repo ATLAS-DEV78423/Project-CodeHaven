@@ -1,4 +1,13 @@
-import type { LaneId, PlanStepId, SessionId, UserId, WorkspaceRole } from "@codehaven/contracts";
+import type {
+  AgentCapabilities,
+  AgentState,
+  LaneId,
+  PlanStepId,
+  SessionId,
+  SnapshotMetadata,
+  UserId,
+  WorkspaceRole,
+} from "@codehaven/contracts";
 
 /**
  * Mission Control: the session overview, as data.
@@ -57,6 +66,30 @@ export type MissionControlPlanState = "pending" | "in_progress" | "done" | "bloc
 /** What the agent process is doing, from the lane registry. */
 export type MissionControlAgentStatus = "idle" | "working" | "waiting" | "interrupted";
 
+/** The normalized provider state, kept separate from the lane registry status. */
+export type MissionControlAgentState = AgentState;
+
+/** Why a cancelled-looking run stopped. These are different user-visible facts. */
+export type MissionControlTermination = "provider-cancelled" | "bridge-terminated";
+
+/** The local worktree facts the lane can present without sending source. */
+export interface MissionControlWorktree {
+  readonly path?: string;
+  readonly label?: string;
+  readonly branch?: string;
+  readonly baseCommit?: string;
+  readonly state:
+    | "ready"
+    | "managed"
+    | "shared-checkout"
+    | "missing"
+    | "cleanup_pending"
+    | "unknown";
+}
+
+/** Snapshot lifecycle copied from the contracts metadata vocabulary. */
+export type MissionControlSnapshotStatus = "none" | SnapshotMetadata["state"];
+
 /** What the coordination record permits, from the engine. */
 export type MissionControlCoordinationState =
   | "active"
@@ -103,8 +136,18 @@ export interface MissionControlLane {
   readonly laneId: LaneId;
   readonly actorId: string;
   readonly providerId: string;
+  /** The lane owner; old responses use `actorId` for this same identity. */
+  readonly ownerId?: string;
+  /** A shared task title, never a prompt or provider transcript. */
+  readonly task?: string;
+  /** Normalized provider state, distinct from the registry's `agentStatus`. */
+  readonly agentState?: MissionControlAgentState;
   readonly agentStatus: MissionControlAgentStatus;
   readonly coordinationState: MissionControlCoordinationState;
+  readonly termination?: MissionControlTermination;
+  readonly worktree?: MissionControlWorktree;
+  readonly snapshotStatus?: MissionControlSnapshotStatus;
+  readonly capabilities?: AgentCapabilities;
   readonly leftAt?: string;
 }
 
@@ -316,6 +359,16 @@ const firstInProgress = (snapshot: MissionControlSnapshot): MissionControlPlanSt
 const firstPending = (snapshot: MissionControlSnapshot): MissionControlPlanStep | undefined =>
   orderedPlan(snapshot).find((step) => step.state === "pending");
 
+const interruptedLane = (snapshot: MissionControlSnapshot): MissionControlLane | undefined =>
+  [...snapshot.lanes]
+    .filter(
+      (lane) =>
+        lane.agentStatus === "interrupted" ||
+        lane.coordinationState === "paused" ||
+        lane.agentState === "blocked",
+    )
+    .sort((left, right) => byText(left.laneId, right.laneId))[0];
+
 /** The comments whose anchor no longer points at what it was written on. */
 const staleComments = (snapshot: MissionControlSnapshot): MissionControlComment[] =>
   snapshot.comments
@@ -420,6 +473,14 @@ const nextAction = (snapshot: MissionControlSnapshot): MissionControlAction => {
     };
   }
 
+  const interrupted = interruptedLane(snapshot);
+  if (interrupted !== undefined) {
+    return {
+      id: "recover-lane",
+      text: `Lane ${shortId(interrupted.laneId)} is ${interrupted.agentStatus === "interrupted" ? "interrupted" : "paused"}. Recover it before starting ordinary pending work.`,
+    };
+  }
+
   const running = firstInProgress(snapshot);
   if (running !== undefined) {
     return {
@@ -512,6 +573,55 @@ const peopleRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
   });
 };
 
+const capabilityLabel = (name: string): string =>
+  name
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .replace(/^./, (character) => character.toUpperCase());
+
+const capabilityRows = (lane: MissionControlLane): MissionControlRow[] => {
+  if (lane.capabilities === undefined) {
+    return [
+      {
+        id: `lane:${lane.laneId}:capabilities`,
+        label: "Capabilities: unavailable",
+        description: "No validated capability manifest is available for this lane.",
+        tooltip: "Capability controls are unavailable until the provider manifest is validated.",
+        severity: "warning",
+        iconId: "circle-slash",
+      },
+    ];
+  }
+
+  return Object.keys(lane.capabilities)
+    .sort(byText)
+    .map((name) => {
+      const enabled = lane.capabilities?.[name as keyof AgentCapabilities] === true;
+      return {
+        id: `lane:${lane.laneId}:capability:${name}`,
+        label: `${capabilityLabel(name)}: ${enabled ? "available" : "unavailable"}`,
+        description: enabled
+          ? `${capabilityLabel(name)} is declared by ${lane.providerId}.`
+          : `${capabilityLabel(name)} is not declared by ${lane.providerId}; this control is unavailable.`,
+        tooltip: enabled
+          ? `The provider declares ${name}.`
+          : `The provider does not declare ${name}; it must not be simulated.`,
+        severity: enabled ? "info" : "warning",
+        iconId: enabled ? "pass" : "circle-slash",
+      } satisfies MissionControlRow;
+    });
+};
+
+const statusDescription = (lane: MissionControlLane): string => {
+  if (lane.termination === "bridge-terminated") {
+    return "bridge termination";
+  }
+  if (lane.termination === "provider-cancelled" || lane.agentState === "cancelled") {
+    return "provider cancellation";
+  }
+  return lane.agentState ?? lane.agentStatus;
+};
+
 /** The lanes section: the person's local agent, and what it is allowed to do. */
 const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
   const interrupted = new Set(
@@ -519,19 +629,46 @@ const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
       .filter((lane) => lane.coordinationState === "paused" || lane.agentStatus === "interrupted")
       .map((lane) => lane.laneId),
   );
+  const steps = new Map(
+    snapshot.plan.flatMap((step) => (step.laneId ? [[step.laneId, step.title] as const] : [])),
+  );
   return [...snapshot.lanes]
-    .sort((left, right) => byText(left.laneId, right.laneId))
-    .map((lane) => ({
-      id: `lane:${lane.laneId}`,
-      label: `Lane ${shortId(lane.laneId)} · ${lane.agentStatus} · ${lane.coordinationState}`,
-      // Two states, reported separately: the agent's status is what the process
-      // is doing, the coordination state is what the record permits. A surface
-      // that shows one number for "busy" is showing a decision nobody made.
-      description: `Agent ${lane.agentStatus} (${lane.providerId}); coordination ${lane.coordinationState}; actor ${shortId(lane.actorId)}.`,
-      tooltip: `Lane ${lane.laneId} runs ${lane.providerId} for actor ${lane.actorId}: agent ${lane.agentStatus}, coordination ${lane.coordinationState}.`,
-      severity: interrupted.has(lane.laneId) ? "attention" : "info",
-      iconId: lane.agentStatus === "working" ? "pulse" : "hubot",
-    }));
+    .sort(
+      (left, right) =>
+        Number(!interrupted.has(left.laneId)) - Number(!interrupted.has(right.laneId)) ||
+        byText(left.laneId, right.laneId),
+    )
+    .flatMap((lane) => {
+      const owner = lane.ownerId ?? lane.actorId;
+      const task = lane.task ?? steps.get(lane.laneId);
+      const worktree = lane.worktree;
+      const worktreeText =
+        worktree === undefined
+          ? "unavailable"
+          : [worktree.state, worktree.label ?? worktree.path ?? worktree.branch]
+              .filter((value): value is string => value !== undefined)
+              .join(" · ");
+      const details = [
+        `Provider: ${lane.providerId}`,
+        `Owner: ${shortId(owner)}`,
+        ...(task === undefined ? [] : [`Task: ${task}`]),
+        `Agent state: ${statusDescription(lane)}`,
+        `Coordination state: ${lane.coordinationState}`,
+        `Worktree: ${worktreeText}`,
+        `Snapshot: ${lane.snapshotStatus ?? "none"}`,
+      ];
+      const row: MissionControlRow = {
+        id: `lane:${lane.laneId}`,
+        label: `Lane ${shortId(lane.laneId)} · ${lane.agentStatus} · ${lane.coordinationState}`,
+        // Two states, reported separately: the agent's status is what the process
+        // is doing, the coordination state is what the record permits.
+        description: details.join("; "),
+        tooltip: `Lane ${lane.laneId} runs ${lane.providerId} for actor ${lane.actorId}: agent ${statusDescription(lane)}, coordination ${lane.coordinationState}.`,
+        severity: interrupted.has(lane.laneId) ? "attention" : "info",
+        iconId: lane.agentStatus === "working" ? "pulse" : "hubot",
+      };
+      return [row, ...capabilityRows(lane)];
+    });
 };
 
 /** The plan section, in ordinal order, with the dependency count per step. */

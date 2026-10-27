@@ -3,7 +3,11 @@ import type {
   CommentAnchor,
   CommentId,
   DeviceId,
+  LaneEventConflict,
+  LaneEventEnvelope,
+  LaneEventRecord,
   LaneId,
+  LaneWorktreeMetadata,
   MemoryEvent,
   MemoryItem,
   PlanStepId,
@@ -707,6 +711,8 @@ export type StoredLane = {
   readonly capabilities: AgentCapabilities;
   readonly agentStatus: LaneAgentStatus;
   readonly coordinationState: LaneCoordinationState;
+  /** Safe worktree metadata only; the local path remains bridge-local. */
+  readonly worktree?: LaneWorktreeMetadata;
   readonly joinedAt: string;
   readonly leftAt?: string;
 };
@@ -730,6 +736,17 @@ export type StoredLane = {
 export type LanePort = {
   /** `false` when a lane with this id already exists. */
   readonly saveLane: (lane: StoredLane) => Promise<boolean>;
+  /**
+   * Attaches metadata once. An identical retry returns the lane, a different
+   * metadata document returns `conflict`, and an absent/left lane returns
+   * `undefined`.
+   */
+  readonly attachLaneWorktree: (
+    workspaceId: WorkspaceId,
+    laneId: LaneId,
+    metadata: LaneWorktreeMetadata,
+    at: string,
+  ) => Promise<StoredLane | "conflict" | undefined>;
   readonly findLane: (workspaceId: WorkspaceId, laneId: LaneId) => Promise<StoredLane | undefined>;
   readonly listLanes: (
     workspaceId: WorkspaceId,
@@ -1221,6 +1238,96 @@ export type PresencePorts = {
 
 /** A lease as the service returns it, which is the contract's shape. */
 export type PresenceView = PresenceLease;
+
+/**
+ * What a producer hands the lane log.
+ *
+ * `envelope` is the validated contract: the normalized event plus the transport
+ * envelope. It carries no workspace, session or lane of its own — those are the
+ * path's, so no body field can select a scope the caller was not authorized for.
+ *
+ * `agentStatus` is the lane projection the service derived from the event. It is
+ * absent when the event must NOT move the projection (`session_error` is durable
+ * evidence, not a terminal outcome), and it is applied INSIDE the adapter's
+ * transaction so the event and the projection cannot disagree.
+ */
+export type LaneEventAppendInput = {
+  readonly workspaceId: WorkspaceId;
+  readonly sessionId: SessionId;
+  readonly laneId: LaneId;
+  readonly envelope: LaneEventEnvelope;
+  readonly agentStatus?: LaneAgentStatus;
+};
+
+/**
+ * The outcome of one append.
+ *
+ * `appended` allocated the next lane cursor; `duplicate` is an identical retry
+ * and returns the ORIGINAL row's cursor and stamp, so a dropped response is safe
+ * to replay. `conflict` is a refusal the caller must act on rather than retry:
+ * an event id with different content, a run sequence that is not the next one,
+ * or a lane that has left. `undefined` means the lane is absent in this scope —
+ * the same answer a lane in another session gets.
+ *
+ * The reasons are the contract's closed set, so the route can send one code.
+ */
+export type LaneEventAppendResult =
+  | { readonly status: "appended"; readonly laneSequence: number; readonly recordedAt: string }
+  | { readonly status: "duplicate"; readonly laneSequence: number; readonly recordedAt: string }
+  | { readonly status: "conflict"; readonly reason: LaneEventConflict }
+  | undefined;
+
+/** One replay page: rows after the cursor, ascending, plus the lane's latest. */
+export type LaneEventPage = {
+  readonly events: readonly LaneEventRecord[];
+  readonly latest: number;
+};
+
+/**
+ * The durable lane log (ADR-0009).
+ *
+ * `append` owns the two decisions that cannot be made outside a transaction:
+ *
+ * 1. **Is this the same event again?** The event id is the idempotency key. An
+ *    identical envelope returns the stored row without allocating a cursor; a
+ *    different envelope under the same id is a conflict. A caller that looked
+ *    first and wrote second would let two concurrent deliveries both pass.
+ * 2. **What is the next lane cursor, and is the run contiguous?** Both read the
+ *    same rows, so both happen here, under the lane's lock.
+ *
+ * `append` also writes the lane's `agent_status` projection when the service
+ * supplies one, in the same transaction. It never writes `coordination_state`:
+ * that column belongs to the coordination engine, and an agent event that could
+ * move it would be able to release another lane's claim.
+ *
+ * `replay` reads `laneSequence > after` ascending, at most `limit`, and reports
+ * the lane's latest cursor in the same call so "am I caught up" is one answer —
+ * a second round trip could see a newer row and report a page that is not.
+ */
+export type LaneEventPort = {
+  readonly append: (input: LaneEventAppendInput) => Promise<LaneEventAppendResult>;
+  readonly replay: (input: {
+    readonly workspaceId: WorkspaceId;
+    readonly laneId: LaneId;
+    readonly after: number;
+    readonly limit: number;
+  }) => Promise<LaneEventPage>;
+};
+
+/**
+ * The ports the lane-event surface needs.
+ *
+ * `sessions` and `lanes` are here because the append must prove the session
+ * belongs to the workspace, the lane to both, and the caller to the lane. The
+ * service reads them; the port's own append re-reads the lane under a lock so a
+ * lane that left between the checks cannot take a new event.
+ */
+export type LaneEventPorts = {
+  readonly laneEvents: LaneEventPort;
+  readonly sessions: SessionPort;
+  readonly lanes: LanePort;
+  readonly memberships: MembershipPort;
+};
 
 /**
  * `Omit` that distributes over a union.

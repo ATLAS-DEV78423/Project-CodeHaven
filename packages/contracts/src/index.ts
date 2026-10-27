@@ -1,10 +1,20 @@
 export type {
+  AgentExitEvent,
+  AgentLaunchPayload,
+  AgentLaunchResult,
+  AgentOutputEvent,
+  AgentStopPayload,
+  AgentStopResult,
+  AgentWritePayload,
+  BridgeAgentEvent,
   BridgeApproval,
   BridgeCommand,
   BridgeRequest,
   BridgeResponse,
   BridgeSessionFile,
   BridgeWorkspace,
+  GitDiffPayload,
+  GitDiffResult,
   GitIdentityPayload,
   GitIdentityResult,
   GitStatusPayload,
@@ -16,13 +26,28 @@ export type {
   ProcessStopPayload,
   ProcessStopResult,
   WorkspaceListResult,
+  WorktreeCreatePayload,
+  WorktreeCreateResult,
+  WorktreeListPayload,
+  WorktreeListResult,
+  WorktreeRemovePayload,
+  WorktreeRemoveResult,
 } from "./bridge.ts";
 export {
+  AGENT_MAX_LINE_LENGTH,
+  agentExitEventSchema,
+  agentLaunchPayloadSchema,
+  agentLaunchResultSchema,
+  agentOutputEventSchema,
+  agentStopPayloadSchema,
+  agentStopResultSchema,
+  agentWritePayloadSchema,
   BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_MAX_WORKSPACE_ROOT_LENGTH,
   BRIDGE_MAX_WORKSPACES,
   BRIDGE_PROTOCOL_VERSION,
   BRIDGE_SESSION_FILE_NAME,
+  bridgeAgentEventSchema,
   bridgeApprovalSchema,
   bridgeCommandSchema,
   bridgeRequestSchema,
@@ -30,6 +55,8 @@ export {
   bridgeSessionDirectoryName,
   bridgeSessionFileSchema,
   bridgeWorkspaceSchema,
+  gitDiffPayloadSchema,
+  gitDiffResultSchema,
   gitIdentityPayloadSchema,
   gitIdentityResultSchema,
   gitStatusPayloadSchema,
@@ -45,6 +72,12 @@ export {
   processStopPayloadSchema,
   processStopResultSchema,
   workspaceListResultSchema,
+  worktreeCreatePayloadSchema,
+  worktreeCreateResultSchema,
+  worktreeListPayloadSchema,
+  worktreeListResultSchema,
+  worktreeRemovePayloadSchema,
+  worktreeRemoveResultSchema,
 } from "./bridge.ts";
 export type {
   AgentCapabilities,
@@ -124,11 +157,12 @@ export {
   intentIdSchema,
   parseCanonicalResourceKey,
 } from "./coordination.ts";
-export type { ErrorCode, ErrorEnvelope } from "./errors.ts";
+export type { ErrorCode, ErrorEnvelope, GitErrorCode } from "./errors.ts";
 export {
   ContractValidationError,
   errorCodeSchema,
   errorEnvelopeSchema,
+  gitErrorCodeSchema,
   parseContract,
 } from "./errors.ts";
 export type { DurableEvent, EventCursor } from "./events.ts";
@@ -140,6 +174,26 @@ export {
   eventSchemaVersionSchema,
   eventTypeSchema,
 } from "./events.ts";
+export type {
+  GitCommit,
+  GitResultCode,
+  LaneWorktreeMetadata,
+  LocalWorktree,
+  RecoveryJournalRecord,
+} from "./git.ts";
+export {
+  gitCommitSchema,
+  gitResultCodeSchema,
+  laneWorktreeMetadataSchema,
+  localPathSchema,
+  localWorktreeSchema,
+  managedBranchSchema,
+  recoveryJournalOperationSchema,
+  recoveryJournalRecordSchema,
+  recoveryJournalStageSchema,
+  worktreeLabelSchema,
+  worktreeStateSchema,
+} from "./git.ts";
 export type {
   AgentId,
   DeviceId,
@@ -168,6 +222,21 @@ export {
   workspaceIdentitySchema,
   workspaceIdSchema,
 } from "./ids.ts";
+export type {
+  LaneEventConflict,
+  LaneEventEnvelope,
+  LaneEventRecord,
+  LaneEventReplay,
+  RunId,
+} from "./lane-events.ts";
+export {
+  LANE_EVENT_PAGE_LIMIT,
+  laneEventConflictSchema,
+  laneEventEnvelopeSchema,
+  laneEventRecordSchema,
+  laneEventReplaySchema,
+  runIdSchema,
+} from "./lane-events.ts";
 export type { Logger } from "./logging.ts";
 export { createLogger, REDACTED, redactText, redactValue } from "./logging.ts";
 export type {

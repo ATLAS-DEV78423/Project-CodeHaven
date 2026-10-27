@@ -1,7 +1,16 @@
-import type { LaneId, PlanStepId, SessionId, UserId, WorkspaceRole } from "@codehaven/contracts";
+import {
+  agentCapabilitiesSchema,
+  type LaneId,
+  type PlanStepId,
+  repoRelativePathSchema,
+  type SessionId,
+  type UserId,
+  type WorkspaceRole,
+} from "@codehaven/contracts";
 import type {
   MissionControlAccess,
   MissionControlActivity,
+  MissionControlAgentState,
   MissionControlAgentStatus,
   MissionControlAnchorState,
   MissionControlComment,
@@ -15,6 +24,9 @@ import type {
   MissionControlSession,
   MissionControlSessionState,
   MissionControlSnapshot,
+  MissionControlSnapshotStatus,
+  MissionControlTermination,
+  MissionControlWorktree,
 } from "./mission-control.ts";
 
 /**
@@ -92,6 +104,36 @@ const COORDINATION_STATES: readonly MissionControlCoordinationState[] = [
   "completed",
 ];
 const ANCHOR_STATES: readonly MissionControlAnchorState[] = ["anchored", "outdated", "orphaned"];
+const AGENT_STATES: readonly MissionControlAgentState[] = [
+  "queued",
+  "running",
+  "waiting-approval",
+  "blocked",
+  "completed",
+  "failed",
+  "cancelled",
+];
+const TERMINATIONS: readonly MissionControlTermination[] = [
+  "provider-cancelled",
+  "bridge-terminated",
+];
+const WORKTREE_STATES: readonly MissionControlWorktree["state"][] = [
+  "ready",
+  "managed",
+  "shared-checkout",
+  "missing",
+  "cleanup_pending",
+  "unknown",
+];
+const SNAPSHOT_STATES: readonly MissionControlSnapshotStatus[] = [
+  "none",
+  "local",
+  "published",
+  "reviewed",
+  "applied",
+  "merged",
+  "conflicted",
+];
 
 /**
  * What the editor has fetched, before it is trusted.
@@ -200,8 +242,53 @@ const readLanes = (payload: unknown): MissionControlLane[] | undefined => {
     const laneId = field(row, "laneId");
     const actorId = field(row, "actorId");
     const providerId = field(row, "providerId");
+    const ownerId = row.ownerId === undefined ? undefined : field(row, "ownerId");
+    if (row.ownerId !== undefined && ownerId === undefined) {
+      return undefined;
+    }
+    const task =
+      row.task === undefined
+        ? row.taskTitle === undefined
+          ? undefined
+          : field(row, "taskTitle")
+        : typeof row.task === "string"
+          ? row.task
+          : isObject(row.task)
+            ? field(row.task, "title")
+            : undefined;
+    if ((row.task !== undefined || row.taskTitle !== undefined) && task === undefined) {
+      return undefined;
+    }
     const agentStatus = oneOf(row.agentStatus, AGENT_STATUSES);
     const coordinationState = oneOf(row.coordinationState, COORDINATION_STATES);
+    const agentState =
+      row.agentState === undefined ? undefined : oneOf(row.agentState, AGENT_STATES);
+    const termination =
+      row.termination === undefined ? undefined : oneOf(row.termination, TERMINATIONS);
+    if (
+      (row.agentState !== undefined && agentState === undefined) ||
+      (row.termination !== undefined && termination === undefined)
+    ) {
+      return undefined;
+    }
+    const parsedCapabilities =
+      row.capabilities === undefined || Array.isArray(row.capabilities)
+        ? undefined
+        : agentCapabilitiesSchema.safeParse(row.capabilities);
+    if (parsedCapabilities !== undefined && !parsedCapabilities.success) {
+      return undefined;
+    }
+    const worktree = readWorktree(row.worktree);
+    if (row.worktree !== undefined && worktree === undefined) {
+      return undefined;
+    }
+    const snapshotStatus = readSnapshotStatus(row.snapshotStatus ?? row.snapshot);
+    if (
+      (row.snapshotStatus !== undefined || row.snapshot !== undefined) &&
+      snapshotStatus === undefined
+    ) {
+      return undefined;
+    }
     if (
       laneId === undefined ||
       actorId === undefined ||
@@ -219,12 +306,56 @@ const readLanes = (payload: unknown): MissionControlLane[] | undefined => {
       laneId: laneId as LaneId,
       actorId,
       providerId,
+      ...(ownerId === undefined ? {} : { ownerId }),
+      ...(task === undefined ? {} : { task }),
+      ...(agentState === undefined ? {} : { agentState }),
       agentStatus,
       coordinationState,
+      ...(termination === undefined ? {} : { termination }),
+      ...(worktree === undefined ? {} : { worktree }),
+      ...(snapshotStatus === undefined ? {} : { snapshotStatus }),
+      ...(parsedCapabilities?.success ? { capabilities: parsedCapabilities.data } : {}),
       ...(leftAt === undefined ? {} : { leftAt }),
     });
   }
   return lanes;
+};
+
+const readWorktree = (value: unknown): MissionControlWorktree | undefined => {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const state = value.state === undefined ? "unknown" : oneOf(value.state, WORKTREE_STATES);
+  // Absolute worktree paths are bridge-local and must never cross the API wire.
+  // The pure presentation model may still receive a local path from the bridge,
+  // but this adapter refuses one in a control-plane response.
+  if (value.path !== undefined) {
+    return undefined;
+  }
+  const label = value.label === undefined ? undefined : field(value, "label");
+  const branch = value.branch === undefined ? undefined : field(value, "branch");
+  const baseCommit = value.baseCommit === undefined ? undefined : field(value, "baseCommit");
+  if (
+    state === undefined ||
+    (value.label !== undefined && label === undefined) ||
+    (value.branch !== undefined && branch === undefined) ||
+    (value.baseCommit !== undefined && baseCommit === undefined)
+  ) {
+    return undefined;
+  }
+  return {
+    state,
+    ...(label === undefined ? {} : { label }),
+    ...(branch === undefined ? {} : { branch }),
+    ...(baseCommit === undefined ? {} : { baseCommit }),
+  };
+};
+
+const readSnapshotStatus = (value: unknown): MissionControlSnapshotStatus | undefined => {
+  if (value === undefined) return undefined;
+  if (typeof value === "string") return oneOf(value, SNAPSHOT_STATES);
+  if (!isObject(value)) return undefined;
+  return oneOf(value.status ?? value.state, SNAPSHOT_STATES);
 };
 
 /** The plan body: `{ steps: [...], dependencies: [...] }`. */
@@ -392,6 +523,9 @@ const readPresence = (payload: unknown): MissionControlPresence[] | undefined =>
     }
     const path = row.path === undefined ? undefined : field(row, "path");
     if (row.path !== undefined && path === undefined) {
+      return undefined;
+    }
+    if (path !== undefined && !repoRelativePathSchema.safeParse(path).success) {
       return undefined;
     }
     leases.push({

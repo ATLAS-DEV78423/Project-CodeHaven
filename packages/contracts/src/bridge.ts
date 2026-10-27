@@ -1,5 +1,15 @@
 import { z } from "zod";
 import { errorEnvelopeSchema } from "./errors.ts";
+import {
+  gitDiffPayloadSchema,
+  gitDiffResultSchema,
+  worktreeCreatePayloadSchema,
+  worktreeCreateResultSchema,
+  worktreeListPayloadSchema,
+  worktreeListResultSchema,
+  worktreeRemovePayloadSchema,
+  worktreeRemoveResultSchema,
+} from "./git.ts";
 import { workspaceIdSchema } from "./ids.ts";
 import { repositoryIdentitySchema } from "./repository.ts";
 import { isoTimestampSchema } from "./schemas.ts";
@@ -33,6 +43,13 @@ export const bridgeCommandSchema = z.enum([
   "process.stop",
   "git.status",
   "git.identity",
+  "git.diff",
+  "git.worktree.create",
+  "git.worktree.list",
+  "git.worktree.remove",
+  "agent.launch",
+  "agent.write",
+  "agent.stop",
 ]);
 
 export const bridgeWorkspaceSchema = z.strictObject({
@@ -196,6 +213,72 @@ export const processStopPayloadSchema = z.strictObject({
   processId: z.string().min(1).max(64),
 });
 
+/**
+ * The longest provider output line the bridge will relay.
+ *
+ * A frame is at most {@link BRIDGE_MAX_MESSAGE_BYTES}, and a line is JSON-
+ * escaped inside it, so a line near the frame limit could not be delivered at
+ * all. A provider line above this cap is a transport failure rather than a
+ * silently truncated frame: half an ACP message is worse than none.
+ */
+export const AGENT_MAX_LINE_LENGTH = 32_768;
+
+/**
+ * An interactive agent process: the same launch contract as `process.launch`.
+ *
+ * The command lives once, inside the approval, for the same reason a plain
+ * launch keeps it there: what a person approved and what the bridge runs must
+ * be the same object. The only difference from `process.launch` is the stdio
+ * the child is given, which the caller does not choose.
+ */
+export const agentLaunchPayloadSchema = processLaunchPayloadSchema;
+
+export const agentLaunchResultSchema = z.strictObject({
+  agentId: z.string().min(1).max(64),
+  pid: z.number().int().positive(),
+  startedAt: isoTimestampSchema,
+});
+
+export const agentWritePayloadSchema = z.strictObject({
+  agentId: z.string().min(1).max(64),
+  line: z.string().max(AGENT_MAX_LINE_LENGTH),
+});
+
+export const agentStopPayloadSchema = z.strictObject({
+  agentId: z.string().min(1).max(64),
+});
+
+export const agentStopResultSchema = z.strictObject({
+  agentId: z.string().min(1).max(64),
+  exitCode: z.number().int().nullable(),
+  signal: z.string().max(32).nullable(),
+});
+
+/**
+ * A bridge-initiated agent frame.
+ *
+ * Notifications are the one frame shape that carries no request id: the bridge
+ * pushes output and the child's exit while the connection is otherwise idle.
+ * A client that receives one answers nothing.
+ */
+export const agentOutputEventSchema = z.strictObject({
+  event: z.literal("agent.stdout"),
+  agentId: z.string().min(1).max(64),
+  line: z.string().max(AGENT_MAX_LINE_LENGTH),
+});
+
+export const agentExitEventSchema = z.strictObject({
+  event: z.literal("agent.exit"),
+  agentId: z.string().min(1).max(64),
+  exitCode: z.number().int().nullable(),
+  signal: z.string().max(32).nullable(),
+});
+
+export const bridgeAgentEventSchema = z.discriminatedUnion("event", [
+  agentOutputEventSchema,
+  agentExitEventSchema,
+]);
+
 export const processStopResultSchema = z.strictObject({
   processId: z.string().min(1).max(64),
   exitCode: z.number().int().nullable(),
@@ -266,6 +349,41 @@ export const bridgeRequestSchema = z.discriminatedUnion("command", [
     command: z.literal("git.identity"),
     payload: gitIdentityPayloadSchema,
   }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.diff"),
+    payload: gitDiffPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.worktree.create"),
+    payload: worktreeCreatePayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.worktree.list"),
+    payload: worktreeListPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.worktree.remove"),
+    payload: worktreeRemovePayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("agent.launch"),
+    payload: agentLaunchPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("agent.write"),
+    payload: agentWritePayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("agent.stop"),
+    payload: agentStopPayloadSchema,
+  }),
 ]);
 
 export const bridgeResponseSchema = z
@@ -311,6 +429,33 @@ export type GitStatusPayload = z.infer<typeof gitStatusPayloadSchema>;
 export type GitStatusResult = z.infer<typeof gitStatusResultSchema>;
 export type GitIdentityPayload = z.infer<typeof gitIdentityPayloadSchema>;
 export type GitIdentityResult = z.infer<typeof gitIdentityResultSchema>;
+export type GitDiffPayload = z.infer<typeof gitDiffPayloadSchema>;
+export type GitDiffResult = z.infer<typeof gitDiffResultSchema>;
+export type WorktreeCreatePayload = z.infer<typeof worktreeCreatePayloadSchema>;
+export type WorktreeCreateResult = z.infer<typeof worktreeCreateResultSchema>;
+export type WorktreeListPayload = z.infer<typeof worktreeListPayloadSchema>;
+export type WorktreeListResult = z.infer<typeof worktreeListResultSchema>;
+export type WorktreeRemovePayload = z.infer<typeof worktreeRemovePayloadSchema>;
+export type WorktreeRemoveResult = z.infer<typeof worktreeRemoveResultSchema>;
+export type AgentLaunchPayload = z.infer<typeof agentLaunchPayloadSchema>;
+export type AgentLaunchResult = z.infer<typeof agentLaunchResultSchema>;
+export type AgentWritePayload = z.infer<typeof agentWritePayloadSchema>;
+export type AgentStopPayload = z.infer<typeof agentStopPayloadSchema>;
+export type AgentStopResult = z.infer<typeof agentStopResultSchema>;
+export type AgentOutputEvent = z.infer<typeof agentOutputEventSchema>;
+export type AgentExitEvent = z.infer<typeof agentExitEventSchema>;
+export type BridgeAgentEvent = z.infer<typeof bridgeAgentEventSchema>;
 export type BridgeRequest = z.infer<typeof bridgeRequestSchema>;
 export type BridgeResponse = z.infer<typeof bridgeResponseSchema>;
 export type BridgeSessionFile = z.infer<typeof bridgeSessionFileSchema>;
+
+export {
+  gitDiffPayloadSchema,
+  gitDiffResultSchema,
+  worktreeCreatePayloadSchema,
+  worktreeCreateResultSchema,
+  worktreeListPayloadSchema,
+  worktreeListResultSchema,
+  worktreeRemovePayloadSchema,
+  worktreeRemoveResultSchema,
+};

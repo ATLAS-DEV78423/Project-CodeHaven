@@ -52,6 +52,10 @@ const TABLES_WITH_POLICIES = [
   "memory_events",
   "memory_items",
   "memory_anchors",
+  // Migration 0015: the durable lane log (ADR-0009). Workspace-scoped, and
+  // append-only in the same shape as `memory_events`: a read policy and an
+  // append policy, no update or delete policy.
+  "lane_events",
 ];
 
 /**

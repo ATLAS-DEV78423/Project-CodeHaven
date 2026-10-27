@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import type { ContextPreview } from "@codehaven/context-core";
-import type { IndexHit } from "@codehaven/contracts";
+import type { IndexHit, LaneId, WorkspaceId } from "@codehaven/contracts";
 import {
   collectLocalWorkspaceState,
   type WorkspaceStateFailureReason,
@@ -12,6 +13,11 @@ import {
   deriveContextPreview,
   emptyContextPreview,
 } from "../session/context-preview.ts";
+import {
+  type LaneStartFailurePhase,
+  startLane,
+  UNWIRED_LANE_PROVIDER,
+} from "../session/lane-start.ts";
 import { openLocalIndex } from "../session/local-index.ts";
 import {
   deriveMissionControl,
@@ -19,6 +25,7 @@ import {
   type MissionControlSnapshot,
   signedOutSnapshot,
 } from "../session/mission-control.ts";
+import type { WorktreeProvisionBridge } from "../session/worktree-provisioning.ts";
 import { type Account, type AccountState, createAccount } from "./account.ts";
 import { type BridgeState, createBridgeManager } from "./bridge-manager.ts";
 import { COMMAND_IDS } from "./commands.ts";
@@ -30,9 +37,11 @@ import { deriveShellState, shellViewItems, statusBarPresentation } from "./model
  * The transport the connect callback opens.
  *
  * The shell owns the handle and closes it; the manager only learns whether
- * the bridge is connected.
+ * the bridge is connected. The handle is also the bridge itself: a lane start
+ * creates and verifies a worktree through it, so the shell cannot offer that
+ * command on a transport that cannot do the work.
  */
-export interface ShellClient {
+export interface ShellClient extends WorktreeProvisionBridge {
   close(): void | Promise<void>;
 }
 
@@ -131,6 +140,32 @@ const PREVIEW_EMPTY_PROMPT_MESSAGE = "Type what you are about to ask the agent."
 
 /** What the preview command says when the index cache cannot be opened. */
 const PREVIEW_INDEX_MESSAGE = "The local index could not be opened on this machine.";
+
+/** What the lane-start command says when nobody is signed in. */
+const LANE_START_SIGN_IN_MESSAGE = "Sign in to start a lane.";
+
+/** What the lane-start command says when the local bridge is not connected. */
+const LANE_START_BRIDGE_MESSAGE = "Connect the local bridge to start a lane on this machine.";
+
+/** What the lane-start command says when the control plane names no open session. */
+const LANE_START_NO_SESSION_MESSAGE = "There is no open session to start a lane in.";
+
+/** What the lane-start command says when a lane's worktree is ready. */
+const LANE_START_READY_MESSAGE = "The lane's worktree is ready on this machine.";
+
+/**
+ * What the lane-start command says when a phase failed.
+ *
+ * One sentence per phase, and the phase is the point: "could not be verified"
+ * and "could not be attached" leave different worktrees on disk, and a person
+ * told the wrong one looks for a directory that is not there.
+ */
+const LANE_START_FAILED: Readonly<Record<LaneStartFailurePhase, string>> = {
+  join: "The lane could not be joined, so nothing was created on this machine.",
+  create: "The lane was joined, but its worktree could not be created.",
+  verification: "The lane's worktree could not be verified. It is kept for recovery.",
+  attachment: "The worktree was created, but its metadata could not be attached.",
+};
 
 /**
  * What the preview command says when the checkout cannot be observed.
@@ -716,6 +751,91 @@ export const activateShell = (
       return;
     }
     await runPreview(run);
+  });
+
+  /**
+   * Start a lane: join it, then create and verify its worktree on this machine.
+   *
+   * This is the production caller of `prepareLaneStart`. It does not launch an
+   * agent — that is E8.2's seat — so the handoff it produces is reported as
+   * ready and not otherwise used here.
+   *
+   * The refusals come first and in the order a person can act on them: a build
+   * with no server, then a signed-out account, then a bridge that is not
+   * connected. Nothing is read from the server and nothing is created locally
+   * until both a credential and a bridge exist.
+   */
+  host.registerCommand(COMMAND_IDS.startLane, async () => {
+    if (disposed) {
+      return;
+    }
+    const accountOption = options.account;
+    if (accountOption === undefined || account === undefined) {
+      host.showInformation(SIGN_IN_MESSAGE);
+      return;
+    }
+    if (accountState?.status !== "signed-in") {
+      host.showInformation(LANE_START_SIGN_IN_MESSAGE);
+      return;
+    }
+    const bridge = client;
+    if (manager.state.status !== "connected" || bridge === null) {
+      host.showInformation(LANE_START_BRIDGE_MESSAGE);
+      return;
+    }
+    const session = await account.currentSession();
+    if (disposed) {
+      return;
+    }
+    if (session === undefined) {
+      applyAccount({ status: "signed-out", notice: "Your session has expired. Sign in again." });
+      return;
+    }
+    if (session.workspaceId === null) {
+      host.showInformation(PREVIEW_NO_WORKSPACE_MESSAGE);
+      return;
+    }
+
+    // The lane's base is the session's base commit, not whatever this checkout
+    // has now: the bridge refuses a base that is not its HEAD, so a checkout
+    // that moved reports that instead of branching from somewhere else.
+    await loadMissionControl();
+    if (disposed) {
+      return;
+    }
+    const target = loaded?.session;
+    if (target === undefined) {
+      host.showInformation(LANE_START_NO_SESSION_MESSAGE);
+      return;
+    }
+
+    // This build joins a lane with a capability set that claims nothing, because
+    // no agent adapter is wired into the extension yet (CP5.5 / E8.2).
+    const laneId = randomUUID() as LaneId;
+    const result = await startLane({
+      bridge,
+      client: accountOption.client,
+      accessToken: session.accessToken,
+      workspaceId: session.workspaceId as WorkspaceId,
+      sessionId: target.sessionId,
+      laneId,
+      // The label is opaque and derived, never asked for: an id a person has to
+      // invent is a second identity for the same lane.
+      label: `lane-${laneId.slice(0, 8)}`,
+      baseCommit: target.baseCommit,
+      providerId: UNWIRED_LANE_PROVIDER.providerId,
+      capabilities: UNWIRED_LANE_PROVIDER.capabilities,
+    });
+    if (disposed) {
+      return;
+    }
+    if (!result.ok) {
+      host.showWarning(LANE_START_FAILED[result.phase]);
+      return;
+    }
+    // The handoff's cwd stays in-process: E8.2's launch is what consumes it, and
+    // an absolute local path is not something this surface shows or sends.
+    host.showInformation(LANE_START_READY_MESSAGE);
   });
 
   const removeTrustListener = host.onWorkspaceTrustGranted(() => {

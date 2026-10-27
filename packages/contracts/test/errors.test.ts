@@ -4,6 +4,7 @@ import {
   ContractValidationError,
   errorCodeSchema,
   errorEnvelopeSchema,
+  gitErrorCodeSchema,
   parseContract,
 } from "../src/errors.ts";
 
@@ -24,6 +25,8 @@ test("errorCodeSchema rejects codes outside the enum", () => {
   assert.equal(errorCodeSchema.safeParse("not_a_code").success, false);
   assert.equal(errorCodeSchema.safeParse("forbidden").success, true);
   assert.equal(errorEnvelopeSchema.safeParse({ code: "not_a_code", message: "x" }).success, false);
+  assert.equal(gitErrorCodeSchema.safeParse("git_dirty").success, true);
+  assert.equal(gitErrorCodeSchema.safeParse("git_recovery_required").success, true);
 });
 
 test("errorEnvelopeSchema requires a message", () => {

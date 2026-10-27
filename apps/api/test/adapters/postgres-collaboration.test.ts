@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type {
   LaneId,
+  LaneWorktreeMetadata,
   PlanStepId,
   SessionId,
   UserId,
@@ -51,6 +52,12 @@ const GENERATED_ID = "44444444-4444-4444-8444-444444444444";
 const NOW = "2026-01-01T00:00:00.000Z";
 const LATER = "2026-01-01T00:15:00.000Z";
 const BASE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const WORKTREE: LaneWorktreeMetadata = {
+  label: "lane-one",
+  branch: "codehaven/session/lane-one",
+  baseCommit: BASE_COMMIT,
+  state: "ready",
+};
 
 type Reply = { readonly rows?: readonly unknown[]; readonly rowCount?: number };
 type Responder = (sql: string, values?: readonly unknown[]) => Reply;
@@ -221,6 +228,10 @@ const laneRow = (overrides: Record<string, unknown> = {}) => ({
   coordination_state: "active",
   joined_at: new Date(NOW),
   left_at: null,
+  worktree_label: null,
+  worktree_branch: null,
+  worktree_base_commit: null,
+  worktree_state: null,
   ...overrides,
 });
 
@@ -403,6 +414,64 @@ test("markLaneLeft stamps once", async () => {
 
   assert.match(body(fake.calls).sql, /left_at = coalesce\(left_at, \$3\)/);
   assert.equal(left?.leftAt, LATER);
+});
+
+test("attachLaneWorktree writes metadata without accepting a local path", async () => {
+  const { fake, ports } = fakeWith((sql) =>
+    /update lanes/i.test(sql)
+      ? {
+          rows: [
+            laneRow({
+              worktree_label: WORKTREE.label,
+              worktree_branch: WORKTREE.branch,
+              worktree_base_commit: WORKTREE.baseCommit,
+              worktree_state: WORKTREE.state,
+            }),
+          ],
+        }
+      : { rows: [] },
+  );
+
+  const attached = await ports.lanes.attachLaneWorktree(WORKSPACE, LANE, WORKTREE, LATER);
+
+  assert.ok(attached !== undefined && attached !== "conflict");
+  assert.deepEqual(attached.worktree, WORKTREE);
+  const update = body(fake.calls);
+  assert.match(update.sql, /worktree_label/);
+  assert.match(update.sql, /worktree_branch/);
+  assert.match(update.sql, /worktree_base_commit/);
+  assert.match(update.sql, /worktree_state/);
+  assert.ok(!/worktree_path|source/i.test(update.sql));
+  assert.deepEqual(update.values, [
+    LANE,
+    WORKSPACE,
+    WORKTREE.label,
+    WORKTREE.branch,
+    WORKTREE.baseCommit,
+    WORKTREE.state,
+    LATER,
+  ]);
+});
+
+test("attachLaneWorktree returns conflict for different existing metadata", async () => {
+  const existing = laneRow({
+    worktree_label: WORKTREE.label,
+    worktree_branch: WORKTREE.branch,
+    worktree_base_commit: WORKTREE.baseCommit,
+    worktree_state: WORKTREE.state,
+  });
+  const { ports } = fakeWith((sql) =>
+    /update lanes/i.test(sql)
+      ? { rows: [] }
+      : /from lanes/i.test(sql)
+        ? { rows: [existing] }
+        : { rows: [] },
+  );
+
+  assert.equal(
+    await ports.lanes.attachLaneWorktree(WORKSPACE, LANE, { ...WORKTREE, state: "missing" }, LATER),
+    "conflict",
+  );
 });
 
 // ---------------------------------------------------------------------------

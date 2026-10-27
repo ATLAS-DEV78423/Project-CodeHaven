@@ -119,6 +119,7 @@ test("the migrations define the expected tables", () => {
     "devices",
     "email_challenges",
     "invitations",
+    "lane_events",
     "lanes",
     "memberships",
     "memory_anchors",
@@ -279,6 +280,26 @@ test("lanes keeps the two lane states in two columns", () => {
   );
 });
 
+test("lanes stores only consistent metadata for one managed worktree", () => {
+  const columns = columnsByTable().get("lanes");
+  assert.ok(columns, "lanes must exist");
+  for (const column of [
+    "worktree_label",
+    "worktree_branch",
+    "worktree_base_commit",
+    "worktree_state",
+  ]) {
+    assert.ok(columns.has(column), `lanes must carry ${column}`);
+  }
+  const migration = migrations.find(({ file }) => file.startsWith("0014"))?.sql ?? "";
+  assert.match(migration, /alter table lanes\s+add column/);
+  assert.match(migration, /worktree_state text/);
+  assert.match(migration, /worktree_state in \('ready', 'missing', 'cleanup_pending'\)/);
+  assert.match(migration, /worktree_label is null.*worktree_branch is null/s);
+  assert.match(migration, /worktree_label is not null.*worktree_branch is not null/s);
+  assert.doesNotMatch(migration, /worktree_path/);
+});
+
 test("plan_steps carries the optimistic version token", () => {
   // D3's write is `... where id = $1 and version = $2`, so the column must be
   // non-null, start at 1, and never be allowed to reach 0 or below — a zero
@@ -329,6 +350,68 @@ test("outbox_events admits one row per event and keeps status and time in step",
   assert.match(body, /status in \('pending', 'delivered', 'failed', 'abandoned'\)/);
   assert.match(body, /check \(\(status = 'delivered'\) = \(delivered_at is not null\)\)/);
   assert.match(body, /available_at timestamptz not null default now\(\)/);
+});
+
+test("lane_events makes the append invariants structural", () => {
+  // ADR-0009 §3: a lane sequence that repeats, an event id that is reused, a run
+  // sequence that repeats and a negative number are all refused by the store, not
+  // only by the service. The check constraints are the second declaration and the
+  // one that survives a caller that never ran the schema.
+  const body = tableBody("lane_events");
+  assert.match(body, /run_sequence integer not null check \(run_sequence >= 1\)/);
+  assert.match(body, /lane_sequence integer not null check \(lane_sequence >= 1\)/);
+  assert.match(body, /unique \(lane_id, lane_sequence\)/);
+  assert.match(body, /unique \(lane_id, event_id\)/);
+  assert.match(body, /unique \(run_id, run_sequence\)/);
+
+  // The closed type set is the contract's, restated here because the projection
+  // branches on it: an unknown type would project as "none of the cases".
+  assert.match(
+    body,
+    /type in \('session_started', 'status_changed', 'progress_summary', 'approval_waiting', 'files_changed', 'session_finished', 'session_error'\)/,
+  );
+  assert.match(
+    body,
+    /agent_state in \('queued', 'running', 'waiting-approval', 'blocked', 'completed', 'failed', 'cancelled'\)/,
+  );
+
+  // `detail` is a shared status line, never a transcript.
+  assert.match(body, /char_length\(detail\) <= 500/);
+
+  // Every scope column is present, and the lane owns the row's lifetime.
+  const columns = columnsByTable().get("lane_events");
+  assert.ok(columns, "lane_events must exist");
+  for (const column of [
+    "workspace_id",
+    "session_id",
+    "lane_id",
+    "event_id",
+    "run_id",
+    "run_sequence",
+    "lane_sequence",
+    "type",
+    "agent_state",
+    "detail",
+    "changed_paths",
+    "occurred_at",
+    "recorded_at",
+  ]) {
+    assert.ok(columns.has(column), `lane_events must carry ${column}`);
+  }
+  assert.match(body, /lane_id uuid not null references lanes\(id\) on delete cascade/);
+
+  // Append-only: no `updated_at`, so a stored fact cannot be edited in place.
+  assert.ok(!/\bupdated_at\b/.test(body), "lane_events must not carry updated_at");
+});
+
+test("lane_events is workspace-scoped and append-only at the policy level", () => {
+  const migration = migrations.find(({ file }) => file.startsWith("0015"))?.sql ?? "";
+  assert.match(migration, /alter table lane_events enable row level security;/);
+  assert.match(migration, /alter table lane_events force row level security;/);
+  // Read and append only: an event log that can be rewritten is not a log.
+  assert.match(migration, /create policy lane_events_workspace_read on lane_events\s+for select/);
+  assert.match(migration, /create policy lane_events_workspace_append on lane_events\s+for insert/);
+  assert.doesNotMatch(migration, /create policy lane_events[^;]*for (update|delete|all)/);
 });
 
 test("each migration declares its schema version", () => {

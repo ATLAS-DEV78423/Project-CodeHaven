@@ -6,6 +6,7 @@ import {
   agentCapabilitiesSchema,
   type LaneId,
   laneIdSchema,
+  laneWorktreeMetadataSchema,
   providerIdSchema,
   type SessionId,
   sessionIdSchema,
@@ -116,6 +117,8 @@ export type LaneRef = SessionRef & { readonly laneId: LaneId };
 
 export type AgentStatusInput = LaneRef & { readonly status: string };
 
+export type AttachLaneWorktreeInput = LaneRef & { readonly metadata: unknown };
+
 export type CollaborationSessionService = {
   readonly createSession: (input: CreateSessionInput) => Promise<SessionOutcome<SessionView>>;
   readonly listSessions: (input: SessionActor) => Promise<SessionOutcome<readonly StoredSession[]>>;
@@ -126,6 +129,9 @@ export type CollaborationSessionService = {
   readonly joinLane: (input: JoinLaneInput) => Promise<SessionOutcome<StoredLane>>;
   readonly leaveLane: (input: LaneRef) => Promise<SessionOutcome<StoredLane>>;
   readonly setAgentStatus: (input: AgentStatusInput) => Promise<SessionOutcome<StoredLane>>;
+  readonly attachLaneWorktree: (
+    input: AttachLaneWorktreeInput,
+  ) => Promise<SessionOutcome<StoredLane>>;
   readonly readLanes: (input: SessionRef) => Promise<SessionOutcome<readonly StoredLane[]>>;
 };
 
@@ -512,6 +518,38 @@ export const createCollaborationSessionService = (
     return updated === undefined ? refuse("conflict") : ok(updated);
   };
 
+  const attachLaneWorktree = async (
+    input: AttachLaneWorktreeInput,
+  ): Promise<SessionOutcome<StoredLane>> => {
+    if (!(await allowed(input, "session.update"))) {
+      return refuse("forbidden");
+    }
+    const metadata = laneWorktreeMetadataSchema.safeParse(input.metadata);
+    if (!metadata.success) {
+      return refuse("invalid");
+    }
+    const lane = await lanes.findLane(input.workspaceId, input.laneId);
+    if (lane === undefined || lane.sessionId !== input.sessionId) {
+      return refuse("not_found");
+    }
+    if (lane.actorId !== input.actorUserId) {
+      return refuse("forbidden");
+    }
+    if (lane.leftAt !== undefined) {
+      return refuse("conflict");
+    }
+    const attached = await lanes.attachLaneWorktree(
+      input.workspaceId,
+      input.laneId,
+      metadata.data,
+      nowIso(),
+    );
+    if (attached === undefined) {
+      return refuse("not_found");
+    }
+    return attached === "conflict" ? refuse("conflict") : ok(attached);
+  };
+
   const readLanes = async (input: SessionRef): Promise<SessionOutcome<readonly StoredLane[]>> => {
     if (!(await allowed(input, "session.read"))) {
       return refuse("forbidden");
@@ -533,6 +571,7 @@ export const createCollaborationSessionService = (
     joinLane,
     leaveLane,
     setAgentStatus,
+    attachLaneWorktree,
     readLanes,
   };
 };

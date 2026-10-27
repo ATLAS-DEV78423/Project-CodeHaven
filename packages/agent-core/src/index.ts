@@ -6,6 +6,12 @@
  * a process: launching is the bridge's job (CP5.4), and a real provider's
  * adapter is CP5.5–5.6.
  */
+
+export {
+  type AcpClient,
+  type AcpNotification,
+  createAcpClient,
+} from "./acp.ts";
 export {
   type AgentAdapter,
   type AgentDetection,
@@ -29,3 +35,5 @@ export {
   type FakeStep,
   fakeScripts,
 } from "./fake-provider.ts";
+export { createOpenCodeAdapter, resolveOpenCodeExecutable } from "./opencode.ts";
+export type { AgentProcess, AgentProcessLaunch, AgentProcessPort } from "./process.ts";

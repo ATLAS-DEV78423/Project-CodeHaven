@@ -1,6 +1,7 @@
 import type {
   AgentCapabilities,
   LaneId,
+  LaneWorktreeMetadata,
   SessionId,
   UserId,
   WorkspaceId,
@@ -101,10 +102,15 @@ type LaneRow = {
   readonly coordination_state: LaneCoordinationState;
   readonly joined_at: Date;
   readonly left_at: Date | null;
+  readonly worktree_label: string | null;
+  readonly worktree_branch: string | null;
+  readonly worktree_base_commit: string | null;
+  readonly worktree_state: LaneWorktreeMetadata["state"] | null;
 };
 
 const LANE_COLUMNS = `id, workspace_id, session_id, actor_id, provider_id, capabilities,
-       agent_status, coordination_state, joined_at, left_at`;
+       agent_status, coordination_state, joined_at, left_at,
+       worktree_label, worktree_branch, worktree_base_commit, worktree_state`;
 
 const toStoredLane = (row: LaneRow): StoredLane => ({
   laneId: row.id as LaneId,
@@ -115,6 +121,19 @@ const toStoredLane = (row: LaneRow): StoredLane => ({
   capabilities: row.capabilities,
   agentStatus: row.agent_status,
   coordinationState: row.coordination_state,
+  ...(row.worktree_label === null ||
+  row.worktree_branch === null ||
+  row.worktree_base_commit === null ||
+  row.worktree_state === null
+    ? {}
+    : {
+        worktree: {
+          label: row.worktree_label,
+          branch: row.worktree_branch,
+          baseCommit: row.worktree_base_commit,
+          state: row.worktree_state,
+        },
+      }),
   joinedAt: row.joined_at.toISOString(),
   ...(row.left_at === null ? {} : { leftAt: row.left_at.toISOString() }),
 });
@@ -311,6 +330,55 @@ returning id`,
       );
       return result.rowCount === 1;
     },
+
+    attachLaneWorktree: async (workspaceId, laneId, metadata, at) =>
+      inWorkspace(pool, workspaceId, async (client) => {
+        const attached = await client.query<LaneRow>(
+          `update lanes
+      set worktree_label = $3,
+          worktree_branch = $4,
+          worktree_base_commit = $5,
+          worktree_state = $6,
+          updated_at = $7
+    where id = $1
+      and workspace_id = $2
+      and left_at is null
+      and worktree_label is null
+    returning ${LANE_COLUMNS}`,
+          [
+            laneId,
+            workspaceId,
+            metadata.label,
+            metadata.branch,
+            metadata.baseCommit,
+            metadata.state,
+            at,
+          ],
+        );
+        const attachedRow = attached.rows[0];
+        if (attachedRow !== undefined) {
+          return toStoredLane(attachedRow);
+        }
+
+        const existing = await client.query<LaneRow>(
+          `select ${LANE_COLUMNS} from lanes where id = $1 and workspace_id = $2`,
+          [laneId, workspaceId],
+        );
+        const row = existing.rows[0];
+        if (row === undefined || row.left_at !== null) {
+          return undefined;
+        }
+        const current = toStoredLane(row);
+        if (
+          current.worktree?.label === metadata.label &&
+          current.worktree.branch === metadata.branch &&
+          current.worktree.baseCommit === metadata.baseCommit &&
+          current.worktree.state === metadata.state
+        ) {
+          return current;
+        }
+        return "conflict";
+      }),
 
     findLane: async (workspaceId, laneId) => {
       const result = await inWorkspace(pool, workspaceId, (client) =>

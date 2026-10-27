@@ -8,6 +8,7 @@
   },
   "include": ["src/**/*.ts"],
   "references": [
+    { "path": "../../packages/agent-core" },
     { "path": "../../packages/collaboration-domain" },
     { "path": "../../packages/context-core" },
     { "path": "../../packages/contracts" },

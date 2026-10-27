@@ -96,6 +96,8 @@ const createFakeClient = (script: Script = {}) => {
       calls.push("agentStart");
       return refused("invalid");
     },
+    attachLaneWorktree: async () => refused("invalid"),
+    joinLane: async () => refused("invalid"),
   };
   return { client, calls };
 };

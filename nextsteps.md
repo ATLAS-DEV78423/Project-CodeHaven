@@ -1,6 +1,6 @@
 # Next steps — the roadmap, and what is actually done
 
-**Written:** 2026-10-26 · **Commit:** `6e3639fd` · **Branch:** `main`, clean
+**Written:** 2026-10-26 · **Baseline commit:** `5356acc52a8a6cba6194ef3e9928546f5c1540e0` · **Branch:** `main`, working tree dirty with this uncommitted wave
 **Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
 by session) · `docs/superpowers/plans/2026-10-25-forward-roadmap.md` (the slices, argued) ·
 `docs/evidence/` (one bundle per closed gate) · `docs/handoffs/2026-10-26-pick-up-here.md` (the first
@@ -25,20 +25,21 @@ PostgreSQL 16 as a non-superuser, the bridge launches and stops real processes, 
 and retrieves, the memory fabric is durable and reaches another client's agent-start package, and the
 editor paints a context preview a person can trim. What has never happened: **no agent has ever run
 through the product, no human has seen the UI, and two desktop clients have never converged.** The one
-thing that moves the product is not more backend — it is CP5.5 (a real provider behind the contract)
-and E8.2 (delivering the package the preview already shows).
+thing that moves the product is not more backend — it is E8.2's producer composition (a real run's
+events reaching the accepted lane-event route) and the agent launch that consumes a ready lane-start
+handoff.
 
 | Measure | Value |
 |---|---|
 | Packages / apps | 7 / 3 |
-| API routes | **52** |
-| Migrations | **13** (RLS on every tenant table) |
-| Test files | **122** (111 in packages+apps, 11 in `tests/`) |
-| Unit suite (this machine, no `DATABASE_URL`) | **1557 tests — 1454 pass, 39 fail, 64 skip** |
-| Integration suite | **60 tests — 46 pass, 14 fail** |
-| Editor-hosted smoke tests | **4 — pass in CI under xvfb** |
+| API routes | **55** |
+| Migrations | **15** (RLS on every tenant table) |
+| Test files | **136** (125 in packages+apps, 11 in `tests/`) |
+| Unit suite (this machine, no `DATABASE_URL`) | **1677 tests — 1612 pass, 65 skip** |
+| Integration suite | **60 tests — 60 pass** |
+| Editor-hosted smoke tests | **4 — pass locally under Xvfb** |
 | CI | **green twice** — `40262947619`, `40263288036` |
-| ADRs / evidence bundles | 7 / 6 |
+| ADRs / evidence bundles | 9 / 10 |
 | MVP by scope | **~45%** — and **0% demonstrated end to end** |
 
 ---
@@ -51,7 +52,8 @@ and E8.2 (delivering the package the preview already shows).
 
 - [P] `packages/contracts` — the wire-shape authority: zod schemas for identity, sessions, plan,
       activity, comments, presence, memory, memory events, coordination, agent capabilities, bridge
-      frames. 16 test files. Only runtime dependency is `zod`.
+      frames, lane worktree metadata, Git worktree frames and durable lane events. 18 test files. Only
+      runtime dependency is `zod`.
 - [P] `packages/collaboration-domain` — the pure coordination engine: claims, handoffs, checkpoints,
       resource overlap, deterministic replay. 9 test files.
 - [P] `packages/memory-core` — the memory domain, anchor freshness, the agent-start prompt package,
@@ -61,31 +63,34 @@ and E8.2 (delivering the package the preview already shows).
 - [P] `packages/index-core` — bounded scan, closed ignore list, sha256, incremental re-index against
       Git HEAD, FTS5 retrieval with four explainable reasons, symbol scan, credential screen,
       disposable SQLite cache. 10 test files, 83 tests.
-- [P] `packages/agent-core` — the frozen six-method `AgentAdapter`, the capability gate table, and the
-      deterministic fake provider covering the roadmap's ten scenarios. 2 test files.
+- [P] `packages/agent-core` — the frozen six-method `AgentAdapter`, the capability gate table, the
+      deterministic fake provider covering the roadmap's ten scenarios, and the ACP/OpenCode adapter
+      with its injected process port. 5 test files.
 - [P] `packages/db` — migrations and the SQL helpers. 3 test files; 4 of its tests spawn `psql`, which
       this machine does not have (CI runs them).
 
 **Apps**
 
-- [P] `apps/api` — 52 routes over PostgreSQL: identity (register, verify, sign-in, OTP, password reset,
+- [P] `apps/api` — 55 routes over PostgreSQL: identity (register, verify, sign-in, OTP, password reset,
       refresh, sign-out, `me`), workspaces, invitations (create/preview/accept/regenerate/revoke),
       members, repository identity, sessions, lanes, plan steps and dependencies, activity, SSE events,
-      realtime tickets, comments, presence, memory (5 routes), agent-start. 39 test files.
-- [P] `apps/local-agent-bridge` — authenticated NDJSON IPC over a Unix socket, six commands, process
-      launch/stop with cwd containment and a **closed environment allowlist**, `git.status`,
-      `git.identity`. 4 test files.
-- [P] `apps/desktop-extension` — activation, **seven** commands (connect/disconnect bridge, sign in/out,
-      Mission Control, context preview, context-exclusion toggle), status bar, collaboration view,
-      sign-in and sign-out with `SecretStorage`, Mission Control over the real routes, the context
-      preview, the checkout observer, per-workspace exclusions, the bridge manager. 16 test files, 238
-      tests.
+      realtime tickets, comments, presence, memory (5 routes), agent-start, lane worktrees, and lane
+      events (ingest and replay). 41 test files.
+- [P] `apps/local-agent-bridge` — authenticated NDJSON IPC over a Unix socket, process launch/stop
+      with cwd containment and a **closed environment allowlist**, Git status/identity/diff/worktree
+      commands, recovery journaling, and interactive agent transport.
+- [P] `apps/desktop-extension` — activation, **eight** commands (connect/disconnect bridge, sign in/out,
+      Mission Control, context preview, context-exclusion toggle, lane start), status bar, collaboration
+      view, sign-in and sign-out with `SecretStorage`, Mission Control over the real routes, the context
+      preview, the checkout observer, per-workspace exclusions, the bridge manager, and the lane-start
+      provisioning composition, and the bridge-backed agent transport. 20 test files.
 
 **Decisions and evidence**
 
-- [P] 7 ADRs (`docs/adr/`), each an irreversible choice with its rejected alternatives.
-- [P] 6 evidence bundles (`docs/evidence/`): CP2 exit, CP3 D6, CP3 exit, wave E memory persistence,
-      wave F index, CP4 preview.
+- [P] 9 ADRs (`docs/adr/`), each an irreversible choice with its rejected alternatives.
+- [P] 10 evidence bundles (`docs/evidence/`): CP2 exit, CP3 D6, CP3 exit, wave E memory persistence,
+      wave F index, CP4 preview, CP5.5 adapter, CP5.7 lane surface, CP6.1–6.2 worktrees, E8.2 agent
+      transport.
 - [P] `docs/compatibility/opencode-acp.md` — what OpenCode 2.0.32 actually offers over ACP, flag by
       flag, with the frames that establish it.
 
@@ -95,10 +100,10 @@ and E8.2 (delivering the package the preview already shows).
 |---|---|---|
 | Types (sources) | `tsc --build` | [P] clean |
 | Types (tests) | `tsc -p tsconfig.test.json` | [P] clean |
-| Lint | `biome check --formatter-enabled=false .` | [P] clean, 284 files |
-| Unit, no database | `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` | [P] 1557 — 1454 / 39 / 64 |
+| Lint | `biome check --formatter-enabled=false .` | [P] clean, 315 files |
+| Unit, no database | `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` | [P] 1677 — 1612 / 0 / 65 on Linux (2026-10-27); Windows still reports the Unix-socket failures (§6.2) |
 | Unit, with database | the same, `DATABASE_URL=…` | [P] 1548 — 1506 / 41 / 1 *(2026-10-25; not re-run after CP5.4)* |
-| Integration | `node --test "tests/integration/**/*.test.ts"` | [P] 60 — 46 / 14 |
+| Integration | `node --test "tests/integration/**/*.test.ts"` | [P] 60 — 60 / 0 |
 | Editor-hosted | CI, xvfb | [P] 4 pass |
 | Live adapters | `DATABASE_URL=… apps/api/test/adapters/*` | [P] 119 pass *(2026-10-25)* |
 | Memory agent-start, live | `DATABASE_URL=… memory-agent-start-live.test.ts` | [P] 1 pass |
@@ -115,11 +120,12 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
 - [P] **Editor → API.** Device token in the `Authorization` header only; a client path is resolved
       against the configured origin and refused before the token attaches; an error body is never read.
 - [P] **Editor → bridge.** NDJSON frames over a Unix socket, one handshake token from the bridge's
-      `session.json`, unauthenticated until the handshake succeeds. Six commands.
+      `session.json`, unauthenticated until the handshake succeeds. Twelve commands, including the three
+      Git worktree lifecycle calls and the three interactive agent transport calls.
 - [P] **Bridge → OS.** Argument array, never a shell string; cwd resolved and `realpath`-checked
       inside an approved root; **the child's environment is declared by the launch and nothing is
       inherited**; SIGTERM, a deadline, then SIGKILL.
-- [P] **API → PostgreSQL.** 13 migrations, `force row level security` on every tenant table, a
+- [P] **API → PostgreSQL.** 15 migrations, `force row level security` on every tenant table, a
       transaction-local `set_config` cast through `nullif(…, '')`, policies per command.
 - [P] **Memory fabric → agent-start route.** An approved memory on one server reaches another
       client's agent-start package (two servers, one database).
@@ -156,35 +162,39 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
 
 ### 3.1 Left to build
 
-**CP5.5 — the OpenCode adapter** (the one that changes the product)
-- [ ] `detect` — resolve the real binary (`%APPDATA%/npm/node_modules/@opencode/cli/bin/opencode.exe`;
+**CP5.5 — the OpenCode adapter** (semantic adapter and provider-through-bridge smoke proven; product loop remains open)
+- [P] `detect` — resolve the real binary (`%APPDATA%/npm/node_modules/@opencode/cli/bin/opencode.exe`;
       `spawn("opencode")` is `ENOENT`, and Windows cannot spawn a `.cmd` without a shell)
-- [ ] `start` — `opencode acp` + `initialize` + `session/new`
-- [ ] event mapping — ACP's six observed `session_update` kinds → the normalized seven; **drop
+- [P] `start` — `opencode acp` + `initialize` + `session/new` over the injected process port
+- [P] event mapping — ACP's six observed `session_update` kinds → the normalized seven; **drop
       `agent_thought_chunk` entirely** (it is a provider transcript, ADR-0006)
 - [ ] `send` — text, and approval **only if** a configuration makes OpenCode ask (it did not)
 - [ ] `stop` — `session/cancel`, unproven
-- [ ] `resume` — `session/load`, proven to work; the adapter does not use it yet
-- [ ] disconnect recovery — the run survives a lost connection
-- [ ] the manifest — `structuredEvents` true, `resume` true, `modelSelection` true,
-      **`approvals` false**, `cancellation` unproven
+- [P] `resume` — `session/load`, proven through the injected adapter transport
+- [P] disconnect handling — a lost ACP connection emits an error without falsely claiming completion
+- [P] the manifest — `structuredEvents` true, `resume` true, `modelSelection` true,
+       **`approvals` false**, `cancellation` unproven
+- [P] real OpenCode through the bridge (v2.0.32 first, v2.1.3 on the 2026-10-27 re-run) — explicit
+      `process.launch`, ACP completion, normalized events, transcript exclusion, and cross-process resume
 
 **CP5.6 — Codex and Claude adapters** with disclosed matrices
 - [ ] two more providers, or an honest "not supported" row per flag
 
 **CP5.7 — the lane surface**
-- [ ] a lane list with state, the agent's status and its next action
-- [ ] **the approval display** — executable, argv, cwd shown before the process starts (CP5.4 made
+- [P] a lane list with state, the agent's status and its next action
+- [P] **the approval display** — executable, argv, cwd shown before the process starts (CP5.4 made
       the approval *be* the command; nothing displays it yet)
 - [ ] the memory review queue (T9)
-- [ ] an interrupted-run surface
+- [P] an interrupted-run surface in the pure Mission Control presentation model
 
 **CP5.8 — transcripts, local only**
 - [ ] keep a provider transcript on this machine, or explicitly never keep one
 
-**CP6 — Git worktrees, snapshots, apply** (0%)
-- [ ] CP6.1 the worktree lifecycle (create, list, remove)
-- [ ] CP6.2 one worktree per lane; the lane's `worktree` field currently points at the checkout
+**CP6 — Git worktrees, snapshots, apply** (CP6.1 and CP6.2 metadata/provisioning seam proven; later slices open)
+- [P] CP6.1 the worktree lifecycle (create, list, remove)
+- [P] CP6.2 metadata persistence, the bridge-local provisioning seam, and its first production caller
+      (the `codehaven.startLane` command: join, create, verify, attach); agent launch from the ready
+      handoff is E8.2
 - [ ] CP6.3–6.6 snapshot, diff, three-way apply, conflict recovery journal
 - [ ] CP6.7–6.9 the routes, the evidence, the recovery tests
 
@@ -194,9 +204,14 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
       installed — decision 15)
 - [ ] notifications
 
-**E8.2 — the loop** (needs CP5.5 + an ADR for the lane-event route)
+**E8.2 — the loop** (route, interactive transport, and launch composition landed; product launch, producer, and user-visible run remain open)
+- [P] an interactive provider transport over the bridge — `agent.launch` / `agent.write` /
+      `agent.stop`, pushed stdout and one exit frame, a bridge-backed process port, and a
+      launch-from-handoff composition — deterministic tests pass; a real provider's *completion* was
+      intermittent on 2026-10-27 and is **not** claimed green (`2026-10-27-e8.2-agent-transport.md`)
+- [ ] wire `codehaven.startLane` to launch through that transport behind the exact-command approval
 - [ ] deliver the agent-start package through a real adapter
-- [ ] normalize provider events into the durable log
+- [ ] post normalized events to the durable lane-event route, and replay them into the surface
 - [ ] the first run a person can watch
 
 **CP8 — hardening, packaging, beta** (0%)
@@ -216,8 +231,9 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
 - [ ] **A human seeing the UI.** No screenshot exists. Four editor-hosted tests run under xvfb; that
       is a machine looking, not a person.
 - [ ] **Two desktop clients converging** (CP8.1). The client half is proven; the second client is not.
-- [ ] **A real provider through the bridge.** The ACP probe spoke to OpenCode directly; nothing has
-      gone through `process.launch`.
+- [P] **A real provider through the bridge.** OpenCode (v2.0.32, then v2.1.3 on the 2026-10-27 re-run)
+      has completed the explicit live ACP test through `process.launch`; product composition has not
+      started a lane yet.
 - [ ] **A real agent run end to end** — person → lane → agent → events → review.
 - [ ] **`cancellation` and disconnect recovery** over ACP.
 - [ ] **Approvals** — whether any configuration makes OpenCode ask for permission.
@@ -229,13 +245,17 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
 
 ### 3.3 Left to integrate
 
-- [ ] **Adapter ↔ bridge.** `process.launch` can start a process; no adapter calls it.
-- [ ] **Adapter events ↔ API.** The lane-event route is E8.2's open design point; it needs an ADR
-      before code.
+- [W] **Adapter ↔ bridge transport.** The provider-neutral process port, bridge-owned interactive
+      implementation, and real OpenCode smoke exist; product composition still does not launch an adapter.
+- [W] **Adapter events ↔ API.** ADR-0009's dedicated durable lane-event route exists and is tested:
+      migration `0015_lane_events`, the service, the `lane-events` routes, and the memory and Postgres
+      adapters (24 focused tests). What remains is the producer — no run posts normalized events, and
+      no composition supplies `laneEventPorts`.
 - [ ] **Coordination engine ↔ lane UI.** The model exists; no surface reads it.
 - [ ] **Memory proposals ↔ review queue.** The fabric can hold a proposal; nothing reviews it.
-- [ ] **Worktree ↔ lane.** CP6.2. Until then a lane points at the checkout, so two lanes would share
-      one working tree.
+- [W] **Worktree ↔ lane.** CP6.2 metadata persistence, a no-fallback provisioning seam, and the
+      `codehaven.startLane` command that invokes it before any launch exist; nothing launches an agent
+      from the ready handoff yet.
 - [ ] **Index ↔ memory drift.** The freshness resolver has an input it does not yet receive.
 - [ ] **The realtime stream ↔ the lane surface** (the extension holds a ticket; no lane consumes it).
 
@@ -253,11 +273,14 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
 
 **The first three things to do next**
 
-1. **CP5.5's `detect` + `start`** against the binary path recorded in
-   `docs/compatibility/opencode-acp.md`, mapping only the six observed update kinds.
-2. **The lane-event route ADR** — before any code, because E8.2 cannot be designed twice.
-3. **CP5.7's approval display** — the surface that shows the executable, argv and cwd the approval
-   already carries.
+1. **Agent launch from the ready handoff** — wire the command to the tested transport behind the exact
+   approval dialog, and gate it on `readiness: "ready"`.
+2. **E8.2's producer composition** — post a real run's normalized events to the accepted lane-event
+   route and replay them into the lane surface.
+3. **The provider's live completion** — the completion test is red on this machine for both the old
+   and new transport paths; find out why before any claim that the loop runs.
+4. **CP5.5 cancellation/approval follow-up** only after a provider configuration makes those
+   capabilities observable.
 
 ---
 

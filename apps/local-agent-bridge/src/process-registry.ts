@@ -16,6 +16,14 @@ export interface StoppedProcess {
   signal: string | null;
 }
 
+/** The interactive transport exposed to a bridge-owned agent adapter. */
+export interface InteractiveProcess extends LaunchedProcess {
+  stdout: AsyncIterable<string>;
+  writeLine: (line: string) => Promise<void>;
+  wait: () => Promise<{ exitCode: number | null; signal: string | null }>;
+  stop: () => Promise<StoppedProcess>;
+}
+
 /**
  * A spawn that never started.
  *
@@ -37,6 +45,8 @@ interface TrackedProcess {
   exitCode: number | null;
   signal: string | null;
   exited: boolean;
+  completion: Promise<StoppedProcess>;
+  complete: (result: StoppedProcess) => void;
 }
 
 /** The grace period a stopped process gets before it is killed. */
@@ -70,22 +80,93 @@ export class ProcessRegistry {
     env: Record<string, string>;
     logger: Logger;
   }): LaunchedProcess {
+    const { launched } = this.#start(input, ["ignore", "pipe", "pipe"]);
+    return launched;
+  }
+
+  /** Start a process with line-oriented stdin and stdout for an agent adapter. */
+  launchInteractive(input: {
+    executable: string;
+    args: string[];
+    cwd: string;
+    env: Record<string, string>;
+    logger: Logger;
+  }): InteractiveProcess {
+    const { child, launched, tracked } = this.#start(input, ["pipe", "pipe", "ignore"]);
+    const stdout = child.stdout;
+    const stdin = child.stdin;
+    if (stdout === null || stdin === null) {
+      throw new Error("the interactive process transport is unavailable");
+    }
+    stdout.setEncoding("utf8");
+    const writeLine = (line: string): Promise<void> => {
+      if (tracked.exited || stdin.destroyed || stdin.writableEnded) {
+        return Promise.reject(new Error("the process is not accepting input"));
+      }
+      return new Promise((resolve, reject) => {
+        stdin.write(`${line}\n`, "utf8", (error: Error | null | undefined) => {
+          if (error === undefined || error === null) resolve();
+          else reject(new Error("the process could not accept input"));
+        });
+      });
+    };
+
+    return {
+      ...launched,
+      stdout,
+      writeLine,
+      wait: () => tracked.completion,
+      stop: async () => {
+        try {
+          return await this.stop(launched.processId);
+        } catch (error) {
+          if (error instanceof ProcessSpawnError && error.code === "not_found") {
+            return tracked.completion;
+          }
+          throw error;
+        }
+      },
+    };
+  }
+
+  #start(
+    input: {
+      executable: string;
+      args: string[];
+      cwd: string;
+      env: Record<string, string>;
+      logger: Logger;
+    },
+    stdio: ["ignore" | "pipe", "pipe", "ignore" | "pipe"],
+  ): { child: ChildProcess; launched: LaunchedProcess; tracked: TrackedProcess } {
     const child = spawn(input.executable, input.args, {
       cwd: input.cwd,
       shell: false,
       env: input.env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio,
     });
-    child.stdout?.resume();
-    child.stderr?.resume();
+    if (stdio[2] === "pipe") child.stderr?.resume();
+    if (stdio[2] === "pipe") child.stdout?.resume();
 
     const processId = randomUUID();
-    const tracked: TrackedProcess = { child, exitCode: null, signal: null, exited: false };
+    let complete!: (result: StoppedProcess) => void;
+    const completion = new Promise<StoppedProcess>((resolve) => {
+      complete = resolve;
+    });
+    const tracked: TrackedProcess = {
+      child,
+      exitCode: null,
+      signal: null,
+      exited: false,
+      completion,
+      complete,
+    };
     this.#processes.set(processId, tracked);
     child.once("close", (code, signal) => {
       tracked.exitCode = code;
       tracked.signal = signal ?? null;
       tracked.exited = true;
+      tracked.complete({ processId, exitCode: code, signal: signal ?? null });
       // The child is gone: the registry does not keep it.
       this.#processes.delete(processId);
     });
@@ -104,7 +185,11 @@ export class ProcessRegistry {
     spawned.catch(() => {});
     this.#spawned.set(processId, spawned);
 
-    return { processId, pid: child.pid ?? 0, startedAt: new Date().toISOString() };
+    return {
+      child,
+      tracked,
+      launched: { processId, pid: child.pid ?? 0, startedAt: new Date().toISOString() },
+    };
   }
 
   /**

@@ -79,7 +79,34 @@ A second process, given the first process's `sessionId`, was sent `session/load`
 
 `resume: true`, exercised rather than taken from `loadSession: true`.
 
-## 5. The manifest flags, one by one
+## 5. `session/cancel` — cancellation, acknowledged by the prompt
+
+Re-probed 2026-10-27 on OpenCode `v2.1.3` (Linux, the `@opencode/cli/bin/opencode.exe acp` entry). A
+prompt asking for a long answer is written, then this frame immediately after it — no wait:
+
+```json
+{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_…"}}
+```
+
+It carries **no `id`**: in ACP `session/cancel` is a notification and is not answered directly. The
+acknowledgement is the pending request settling:
+
+```json
+{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled","_meta":{}}}
+```
+
+`stopReason` is the whole answer — `end_turn` on the five earlier runs, `cancelled` here. No other
+`session/update` kind arrived for the cancelled turn apart from `available_commands_update`.
+
+The adapter maps that to `session_finished(cancelled)` and returns
+`{state:"cancelled", graceful:true}`. If the frame cannot be written, or the provider does not settle
+the prompt within the 5 s deadline, the adapter terminates the process exactly as before (SIGTERM, 2 s,
+SIGKILL) and returns `graceful:false`; a run that fails while the cancel is in flight keeps
+`state:"failed"`.
+`packages/agent-core/test/opencode-live.ts` cancels a live run and asserts the terminal event and the
+flag against this binary.
+
+## 6. The manifest flags, one by one
 
 | Flag | Value | Basis |
 |---|---|---|
@@ -87,17 +114,17 @@ A second process, given the first process's `sessionId`, was sent `session/load`
 | `resume` | **true** | `session/load` replayed a prior session in a new process |
 | `modelSelection` | **true** | `configOptions` carries a `model` select with a `currentValue` |
 | `approvals` | **false** | a tool call ran with no `session/request_permission`; nothing was asked |
-| `cancellation` | **unproven** | `session/cancel` exists in ACP; not exercised, so not claimed |
+| `cancellation` | **true** | `session/cancel` (a notification) settled the pending `session/prompt` with `stopReason:"cancelled"` on 2.1.3, and the adapter's live test observes `graceful: true` |
 | `hooks` | **false** | no hook surface appears in the handshake |
 | `transcriptExport` | **false** | no export method; `session/load` replays, it does not export |
-| `localOnly` | **true, with a caveat** | the agent process is local; the model is remote (the select lists hosted models), so a prompt leaves this machine. See §6 |
+| `localOnly` | **true, with a caveat** | the agent process is local; the model is remote (the select lists hosted models), so a prompt leaves this machine. See §7 |
 | `memoryContext` | **false** | nothing in ACP carries the memory package |
 | `structuredMemoryProposals` | **false** | — |
 
-## 6. What this does not prove, and one thing it contradicts
+## 7. What this does not prove, and one thing it contradicts
 
-- **`cancellation` and disconnect recovery are unexercised.** ACP defines `session/cancel`; whether a
-  run survives a lost connection and reattaches is the CP5.5 gate, and nothing here tested it.
+- **Disconnect recovery is unexercised.** Cancellation is proven above; whether a run survives a lost
+  connection and reattaches was not tested, and the adapter reports a lost connection as a failure.
 - **One configuration, one tool.** A permission request may be reachable by configuration; this probe
   says what the default does, not what every configuration can do.
 - **`localOnly: true` is not obviously honest.** The manifest type is `z.literal(true)` — every
