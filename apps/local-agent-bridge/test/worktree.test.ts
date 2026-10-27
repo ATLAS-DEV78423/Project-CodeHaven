@@ -80,6 +80,25 @@ test("create/list/remove uses deterministic managed names and argument arrays", 
   assert.equal(existsSync(created.path), false);
 });
 
+test("a worktree created with an absolute path is found by that same path", async (t) => {
+  const { root, base } = repository(t);
+  const worktrees = createGitWorktreeManager({ root });
+  const created = await worktrees.create(input(base));
+  const listed = await worktrees.list({ workspaceId: WORKSPACE });
+  const found = listed.worktrees.find((entry) => entry.path === created.path);
+  assert.equal(found?.path, created.path);
+  // `list` normalised the path itself; the lookup behind `diff` and `remove` did
+  // not, so the same worktree was invisible to it. Pin the lookup, not the
+  // separator: any spelling git hands back must resolve to the path we created.
+  const diff = await worktrees.diff({
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    baseCommit: base,
+  });
+  assert.equal(diff.resultCode, "ok");
+});
+
 test("creation refuses dirty default, detached or stale repositories", async (t) => {
   const dirty = repository(t);
   writeFileSync(path.join(dirty.root, "dirty.txt"), "uncommitted\n");

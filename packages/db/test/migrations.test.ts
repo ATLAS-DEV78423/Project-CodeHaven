@@ -18,7 +18,9 @@ type TableBlock = { readonly name: string; readonly body: string };
 
 const tableBlocks = (sql: string): TableBlock[] => {
   const blocks: TableBlock[] = [];
-  for (const match of sql.matchAll(/create table ([a-z_]+) \(\n([\s\S]*?)\n\);/g)) {
+  // A Windows checkout with `core.autocrlf=true` delivers some migrations with
+  // CRLF, so the statement's own line endings cannot be assumed to be bare LF.
+  for (const match of sql.matchAll(/create table ([a-z_]+) \(\r?\n([\s\S]*?)\r?\n\);/g)) {
     const name = match[1];
     const body = match[2];
     if (name !== undefined && body !== undefined) {

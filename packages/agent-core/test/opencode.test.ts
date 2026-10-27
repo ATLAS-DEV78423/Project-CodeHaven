@@ -150,6 +150,25 @@ const waitFor = async (condition: () => boolean, what: string): Promise<void> =>
   throw new Error(`timed out waiting for ${what}`);
 };
 
+/**
+ * Await `work` while holding one referenced handle.
+ *
+ * A real provider process is a live handle, so the adapter's cancel-ack
+ * deadline — deliberately `unref`'d, because it must never keep the CLI alive —
+ * fires against it. The fake process holds no handle at all, so without this the
+ * event loop drains before the deadline and the test is cancelled instead of
+ * observing the timeout it asserts. The handle is released when `work` settles:
+ * this is a live loop, not a sleep, and it changes nothing the test asserts.
+ */
+const withLiveHandle = async <T>(work: Promise<T>): Promise<T> => {
+  const handle = setInterval(() => undefined, 1_000);
+  try {
+    return await work;
+  } finally {
+    clearInterval(handle);
+  }
+};
+
 const cancelTestAdapter = (process: FakeProcess, cancelTimeoutMs?: number) =>
   createOpenCodeAdapter({
     process: { launch: async () => process },
@@ -291,7 +310,7 @@ test("approval messages are refused and stopping is never reported graceful", as
     }),
     { ok: false, reason: "unsupported_capability" },
   );
-  const stopped = await adapter.stop({ run: started.value });
+  const stopped = await withLiveHandle(adapter.stop({ run: started.value }));
   assert.deepEqual(stopped, {
     ok: true,
     value: { runId: started.value.runId, state: "cancelled", graceful: false },
@@ -415,7 +434,7 @@ test("a provider silent past the cancellation deadline is terminated, not gracef
   assert.equal(started.ok, true);
   if (!started.ok) return;
 
-  assert.deepEqual(await adapter.stop({ run: started.value }), {
+  assert.deepEqual(await withLiveHandle(adapter.stop({ run: started.value })), {
     ok: true,
     value: { runId: started.value.runId, state: "cancelled", graceful: false },
   });
@@ -430,7 +449,7 @@ test("a provider that stops reading the cancel frame is killed on the deadline",
   assert.equal(started.ok, true);
   if (!started.ok) return;
 
-  assert.deepEqual(await adapter.stop({ run: started.value }), {
+  assert.deepEqual(await withLiveHandle(adapter.stop({ run: started.value })), {
     ok: true,
     value: { runId: started.value.runId, state: "cancelled", graceful: false },
   });

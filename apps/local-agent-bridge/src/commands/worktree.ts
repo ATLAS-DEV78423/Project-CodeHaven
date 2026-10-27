@@ -112,7 +112,10 @@ const parsePorcelain = (
       finish();
     } else if (line.startsWith("worktree ")) {
       finish();
-      current = { path: line.slice("worktree ".length), branch: null };
+      // Git prints the path in its own spelling (`C:/…` on Windows) while every
+      // caller compares against `path.resolve` (`C:\…`). Normalise here, once,
+      // so `list` and the lookup that `diff`/`remove` use agree on one key.
+      current = { path: path.resolve(line.slice("worktree ".length)), branch: null };
     } else if (current !== undefined && line.startsWith("HEAD ")) {
       current.head = line.slice("HEAD ".length);
     } else if (current !== undefined && line.startsWith("branch refs/heads/")) {
@@ -198,7 +201,7 @@ export class GitWorktreeManager {
     if (result.code !== 0) throw new GitWorktreeError("git_failed");
     const worktrees: LocalWorktree[] = [];
     for (const entry of parsePorcelain(result.stdout).values()) {
-      const resolved = path.resolve(entry.path);
+      const resolved = entry.path;
       if (!isInside(managedRoot, resolved)) continue;
       const relative = path.relative(managedRoot, resolved).split(path.sep);
       const sessionId = relative[0];
