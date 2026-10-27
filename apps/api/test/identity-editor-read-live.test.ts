@@ -302,6 +302,8 @@ const createFakeHost = () => {
     },
     input: async () => undefined,
     pick: async () => undefined,
+    // No launch is approved in this suite; a denial satisfies the seam.
+    confirmLaunch: async () => false,
   };
 
   return {

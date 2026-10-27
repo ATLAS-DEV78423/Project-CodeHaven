@@ -135,6 +135,9 @@ const createFakeHost = (
       calls.push({ name: "pick", items });
       return options.choice;
     },
+    // No test asks the person to approve a launch yet; a denial is the only
+    // safe answer a fake host can give.
+    confirmLaunch: async () => false,
     storagePath: (name) => {
       storagePaths.push(name);
       return `/storage/${name}`;

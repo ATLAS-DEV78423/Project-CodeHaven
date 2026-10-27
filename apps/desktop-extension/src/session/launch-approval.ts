@@ -46,6 +46,15 @@ export const presentLaunchApproval = (
   };
 };
 
+/**
+ * The only answer that launches anything.
+ *
+ * Everything else — a dismissed dialog, a cancel, a button some future version
+ * of the editor adds — is a denial. Stated once, as a function, because it is
+ * the single line that decides whether a child process starts.
+ */
+export const isApprovedChoice = (choice: string | undefined): boolean => choice === "Run";
+
 /** Denial is intentionally pure: it has no bridge dependency and cannot launch. */
 export const denyLaunch = (_approval: LaunchApprovalPresentation): LaunchApprovalDecision => ({
   status: "denied",

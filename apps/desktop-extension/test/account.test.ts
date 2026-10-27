@@ -157,6 +157,7 @@ const createFakeHost = (
       picked.push(items);
       return options.choice;
     },
+    confirmLaunch: async () => false,
   };
 
   return { host, secrets, prompts, picked };

@@ -6,6 +6,7 @@ import type {
   ContextPreviewRow,
   ContextPreviewSection,
 } from "../session/context-preview.ts";
+import { isApprovedChoice } from "../session/launch-approval.ts";
 import type {
   MissionControlPresentation,
   MissionControlRow,
@@ -425,6 +426,22 @@ export const createVsCodeHost = (context: vscode.ExtensionContext): VsCodeHost =
     },
     showWarning: (message) => {
       void vscode.window.showWarningMessage(message);
+    },
+    // The person sees the exact command — one argv entry per line, so no two
+    // arguments can read as one — and the folder it would run in. Only choosing
+    // "Run" is an approval; a dismissal is a denial, and nothing is launched.
+    confirmLaunch: async (presentation) => {
+      const detail = [
+        presentation.executable,
+        ...presentation.args.map((argument) => `  ${JSON.stringify(argument)}`),
+        `in ${presentation.cwd}`,
+      ].join("\n");
+      const choice = await vscode.window.showWarningMessage(
+        "Run this command on your machine?",
+        { modal: true, detail },
+        "Run",
+      );
+      return isApprovedChoice(choice);
     },
     // The OS keychain, not a settings file: settings sync, get committed by
     // accident, and turn up in a support bundle. `SecretStorage` is the editor's

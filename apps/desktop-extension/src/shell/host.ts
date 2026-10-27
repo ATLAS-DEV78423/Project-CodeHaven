@@ -1,5 +1,6 @@
 import type { ContextPreviewPresentation } from "../session/context-preview.ts";
 import type { SecretStore } from "../session/credential.ts";
+import type { LaunchApprovalPresentation } from "../session/launch-approval.ts";
 import type { MissionControlPresentation } from "../session/mission-control.ts";
 import type { ExclusionStore } from "./exclusions.ts";
 import type { ShellViewItem, StatusBarPresentation } from "./model.ts";
@@ -119,4 +120,15 @@ export interface ShellHost {
   input(options: ShellInputOptions): Promise<string | undefined>;
   /** Asks the user to choose one item. `undefined` when they dismiss the picker. */
   pick(items: readonly ShellPickItem[]): Promise<string | undefined>;
+  /**
+   * Ask the person to approve one local command.
+   *
+   * The presentation carries the exact executable, ordered argv and cwd, and no
+   * environment value: an env is a credential more often than not, and the person
+   * is approving a command, not an environment.
+   *
+   * `true` only when they chose to run it. A dismissed dialog is `false` — not an
+   * error, and never a default.
+   */
+  confirmLaunch(presentation: LaunchApprovalPresentation): Promise<boolean>;
 }
