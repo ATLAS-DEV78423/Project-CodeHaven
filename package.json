@@ -10,18 +10,21 @@
     "lint": "biome check --formatter-enabled=false .",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "typecheck": "tsc --build && tsc -p tsconfig.test.json",
+    "typecheck": "tsc --build --force && tsc -p tsconfig.test.json",
     "test": "node --test \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
     "test:opencode-live": "node --test packages/agent-core/test/opencode-live.ts",
     "test:opencode-bridge-live": "node --test apps/desktop-extension/test/opencode-bridge-live.ts",
     "test:integration": "node --test \"tests/integration/**/*.test.ts\"",
     "test:e2e": "node -e \"require('node:fs').existsSync('tests/e2e')||(console.error('No e2e suite yet (CP1.5). Create tests/e2e/extension-shell/.'),process.exit(1))\" && node --test \"tests/e2e/**/*.test.ts\"",
+    "db:up": "node scripts/live-db.mjs up",
+    "db:down": "node scripts/live-db.mjs down",
     "build": "tsc --build"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@types/node": "26.6.5",
     "@vscode/test-electron": "3.1.0",
+    "embedded-postgres": "16.14.0-beta.17",
     "typescript": "6.0.3"
   }
 }

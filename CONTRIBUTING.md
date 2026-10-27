@@ -43,11 +43,38 @@ Every change is checked with the same seven commands. They are the project's def
 ```bash
 pnpm lint             # biome check (lint + assists)
 pnpm format:check     # biome format
-pnpm typecheck        # tsc --build + the test program
+pnpm typecheck        # tsc --build --force + the test program
 pnpm test             # unit tests
 pnpm test:integration # integration tests (real bridge process, real socket)
 pnpm test:e2e         # editor-hosted smoke tests — needs a display; CI runs them under xvfb
 pnpm build            # type-emit (tsc --build)
+```
+
+`typecheck` forces the build on purpose. `tsc --build` alone exits 0 when every project's
+`.tsbuildinfo` says it is up to date, so on a tree that ships those files a green typecheck could
+mean "nothing was checked".
+
+## The live database
+
+The suites that talk to PostgreSQL need a database, and CI gets one from a service container. On a
+machine without Docker:
+
+```bash
+node scripts/live-db.mjs up     # prints the connection string, then supervises the server
+node scripts/live-db.mjs down   # stops it
+```
+
+`up` stays in the foreground because the server writes to its stderr pipe and dies when the process
+exits; run it in a second terminal, or in the background. It initialises the cluster as `postgres`
+and creates the application role `codehaven` as **`nosuperuser`, `nobypassrls`** — a superuser role
+would make every row-level-security test pass while proving nothing. The data lives in `.local/postgres`
+and survives a stop.
+
+Then run a live suite with the connection string it printed:
+
+```bash
+DATABASE_URL=postgres://codehaven:codehaven@127.0.0.1:55432/codehaven_test \
+  node --test "apps/api/test/adapters/*.test.ts"
 ```
 
 `pnpm --filter @codehaven/desktop-extension build` produces the extension bundle

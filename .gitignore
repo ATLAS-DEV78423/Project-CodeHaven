@@ -18,6 +18,7 @@ dist/
 *.tsbuildinfo
 .pnpm-store/
 .superpowers/
+.local/
 
 # Agent workspace state (memory, task scratch). `progress.md` is the record that
 # travels with the repository; this is the tooling's own working directory.
