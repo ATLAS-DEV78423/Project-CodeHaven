@@ -1,0 +1,258 @@
+// TypeScript 6 no longer auto-includes @types packages, and this package's tsconfig does
+// not opt into them; reference them here so process and Buffer resolve.
+/// <reference types="node" />
+import { pathToFileURL } from "node:url";
+import { Pool } from "pg";
+import { createPostgresPorts } from "./adapters/postgres.ts";
+import { migrateDatabase } from "./migrate.ts";
+import { createApiServer } from "./server.ts";
+
+/**
+ * The composition root.
+ *
+ * Everything the API needs to be a running process lives here: the database
+ * URL, the schema it must have before it listens, the pool every port shares,
+ * and the one place the pool and the http server are torn down. `server.ts`
+ * composes routes from ports; this file decides which ports exist.
+ *
+ * It refuses to be vacuous. A server started without a database would answer
+ * `unsupported` for every route it cannot persist and `unauthorized` for
+ * everything else, which passes a smoke test and proves nothing. So the
+ * absence of `DATABASE_URL` is a startup failure, not a degraded mode, and
+ * there is no memory-port fallback and no flag to turn one on: a memory-port
+ * server is exactly the server this checkpoint exists to refuse.
+ */
+
+/** The port a deployment gets when it does not name one. */
+const DEFAULT_PORT = 8080;
+
+/**
+ * The interface a deployment gets when it does not name one.
+ *
+ * Loopback, not every interface. This process serves a database of a person's
+ * repository source and prompts, and its route table contains endpoints that
+ * deliberately skip `authorize` (invite acceptance) next to the credential
+ * endpoints, so a wildcard bind would put a password oracle and an invite-token
+ * endpoint on whatever network the machine happens to be on. A LAN deployment
+ * names `HOST` explicitly; it is not a default.
+ */
+const DEFAULT_HOST = "127.0.0.1";
+
+/**
+ * Thrown when the environment does not say enough to start.
+ *
+ * It carries the NAME of the variable and never its value. A connection string
+ * is a credential, so an error that quoted the thing it refused would put a
+ * password into a log the moment the process failed to start.
+ */
+export class MissingConfigurationError extends Error {
+  readonly variable: string;
+
+  constructor(variable: string) {
+    super(`the ${variable} environment variable is required`);
+    this.name = "MissingConfigurationError";
+    this.variable = variable;
+  }
+}
+
+/** A required variable, refused when it is absent or blank. */
+const required = (env: Readonly<Record<string, string | undefined>>, name: string): string => {
+  const value = env[name];
+  if (value === undefined || value.trim() === "") {
+    throw new MissingConfigurationError(name);
+  }
+  return value;
+};
+
+/**
+ * The port to listen on.
+ *
+ * `0` is allowed and means "any free port", which is what the composition test
+ * uses. An unparseable value is refused here rather than inside `listen`, so
+ * the failure names the variable the operator set. The value is not echoed: it
+ * is not a secret, but a message that repeats rejected input is a habit that
+ * becomes a leak the first time the input is a credential.
+ */
+const portOf = (env: Readonly<Record<string, string | undefined>>): number => {
+  const raw = env.PORT;
+  if (raw === undefined || raw.trim() === "") {
+    return DEFAULT_PORT;
+  }
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error("the PORT environment variable is not a port number");
+  }
+  return port;
+};
+
+/** The interface to bind. Blank is absent, and the absent default is loopback. */
+const hostOf = (env: Readonly<Record<string, string | undefined>>): string => {
+  const raw = env.HOST;
+  if (raw === undefined || raw.trim() === "") {
+    return DEFAULT_HOST;
+  }
+  return raw.trim();
+};
+
+/**
+ * The realtime signing key, or nothing at all.
+ *
+ * Blank is absent, not a key: `CODEHAVEN_REALTIME_SECRET=` in a shell profile
+ * would otherwise reach the server as `""`, and an HMAC under a key everyone
+ * knows signs tickets anyone can forge. The server already treats an absent
+ * secret as an absent feature — the ticket route answers `unsupported` — so
+ * the honest composition is to omit it, never to substitute a default key.
+ */
+const realtimeSecretOf = (
+  env: Readonly<Record<string, string | undefined>>,
+): { readonly realtimeSecret?: string } => {
+  const secret = env.CODEHAVEN_REALTIME_SECRET;
+  return secret === undefined || secret.trim() === "" ? {} : { realtimeSecret: secret };
+};
+
+/** A running API, and the one way to stop it. */
+export type StartedApi = {
+  readonly url: string;
+  /** Stops accepting, drops open connections, closes the pool. Idempotent. */
+  readonly close: () => Promise<void>;
+};
+
+/**
+ * Start the API against `env`.
+ *
+ * The order is the contract: configuration is refused first, so a refusal
+ * leaves nothing to close; then the schema is applied, because a server that
+ * listens against a database without its tables fails every route with an
+ * error that reads like a code defect; then the ports, then the listener.
+ *
+ * The pool is created here rather than by `createPostgresPortsFromUrl` for one
+ * reason: that factory builds a pool it does not return, so nothing could
+ * close it, and a composition root that cannot close its own pool leaks a
+ * handle on every start. It calls the same `createPostgresPorts` — there is no
+ * second adapter factory.
+ */
+export const startApi = async (
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<StartedApi> => {
+  const databaseUrl = required(env, "DATABASE_URL");
+  const port = portOf(env);
+  const host = hostOf(env);
+
+  const pool = new Pool({ connectionString: databaseUrl });
+
+  let ports: ReturnType<typeof createPostgresPorts>;
+  try {
+    await migrateDatabase(pool);
+    ports = createPostgresPorts({ pool });
+  } catch (error) {
+    // Nothing was listening yet, but the pool is already open. Leaving it open
+    // would keep the process alive after a failed start.
+    await pool.end();
+    throw error;
+  }
+
+  // One instance of each shared port: `membershipWrites` and `audit` are the
+  // same rows seen by the invitation and workspace surfaces, and a second copy
+  // would read them through a different pool.
+  const server = createApiServer({
+    ports: { devices: ports.devices, memberships: ports.memberships },
+    invitationPorts: {
+      invitations: ports.invitations,
+      membershipWrites: ports.membershipWrites,
+      audit: ports.audit,
+      repositoryLinks: ports.repositoryLinks,
+    },
+    workspacePorts: {
+      workspaces: ports.workspaces,
+      membershipWrites: ports.membershipWrites,
+      audit: ports.audit,
+      repositoryLinks: ports.repositoryLinks,
+    },
+    sessionPorts: ports.collaboration,
+    commentPorts: ports.commentPorts,
+    presencePorts: ports.presencePorts,
+    memoryPorts: { memory: ports.memory, memberships: ports.memberships },
+    // Absent means the realtime routes answer `unsupported`, which is the
+    // server's own rule: an unsigned ticket would be a forgeable one.
+    ...realtimeSecretOf(env),
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error): void => {
+        server.off("listening", onListening);
+        reject(error);
+      };
+      const onListening = (): void => {
+        server.off("error", onError);
+        resolve();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(port, host);
+    });
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+
+  // The advertised address is read back from the socket, not restated: a url
+  // that names a host other than the bound one is a false claim about who can
+  // reach this server, which is the one thing a smoke test trusts.
+  const address = server.address();
+  const boundPort = typeof address === "object" && address !== null ? address.port : port;
+  const boundHost = typeof address === "object" && address !== null ? address.address : host;
+  const urlHost = boundHost.includes(":") ? `[${boundHost}]` : boundHost;
+
+  let closed = false;
+  const close = async (): Promise<void> => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error === undefined ? resolve() : reject(error)));
+        // A keep-alive socket from a request that just finished would otherwise
+        // hold `close` open until the client gave up.
+        server.closeAllConnections();
+      });
+    } finally {
+      // The pool is closed even when the listener refused to close, because a
+      // half-torn-down server that still owns connections is worse than an
+      // error the caller can see.
+      await pool.end();
+    }
+  };
+
+  return { url: `http://${urlHost}:${boundPort}`, close };
+};
+
+/** Run the API until a signal asks it to stop. */
+const main = async (): Promise<void> => {
+  const started = await startApi(process.env);
+  // The url is not a secret: it names a loopback port, not a credential.
+  process.stdout.write(`codehaven api listening on ${started.url}\n`);
+
+  const stop = (): void => {
+    void started.close().then(
+      () => process.exit(0),
+      () => process.exit(1),
+    );
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+};
+
+const isEntryPoint =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isEntryPoint) {
+  await main().catch((error: unknown) => {
+    // The name and message only. `MissingConfigurationError` names a variable;
+    // a driver error names a host at most, never the connection string.
+    const detail = error instanceof Error ? `${error.name}: ${error.message}` : "unknown error";
+    process.stderr.write(`the api did not start: ${detail}\n`);
+    process.exit(1);
+  });
+}

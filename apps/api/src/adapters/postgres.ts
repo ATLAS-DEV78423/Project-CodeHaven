@@ -393,9 +393,10 @@ on conflict (id) do update set
 /**
  * Wires a fresh pool to `databaseUrl`.
  *
- * The pool lives for the life of the process, which is what a server wants;
- * tests and short-lived tools inject their own pool into `createPostgresPorts`
- * so they can close it.
+ * It OWNS that pool and never returns it, so no caller can `end()` it: anything
+ * that must close what it opens — a server, a script, a test — must inject its
+ * own pool into `createPostgresPorts` instead, the way `apps/api/src/main.ts`
+ * does. Use this only where the pool is meant to live as long as the process.
  */
 export const createPostgresPortsFromUrl = (databaseUrl: string) =>
   createPostgresPorts({ pool: new Pool({ connectionString: databaseUrl }) });
