@@ -81,7 +81,7 @@ const item = (overrides: Record<string, unknown> = {}): MemoryItem =>
   }) as MemoryItem;
 
 /** The package the server would build: memory only, no index hits. */
-const serverPackage = (): AgentStartMemoryPackage =>
+const serverPackage = (removedMemoryIds?: readonly string[]): AgentStartMemoryPackage =>
   buildAgentStartMemoryPackage({
     actor: ACTOR,
     workspaceId: WORKSPACE,
@@ -92,6 +92,7 @@ const serverPackage = (): AgentStartMemoryPackage =>
     memoryItems: [item()],
     freshness: [{ memoryId: MEMORY, state: "fresh", reasons: [], checkedAt: TIMESTAMP }],
     localIndexHits: [],
+    ...(removedMemoryIds === undefined ? {} : { removedMemoryIds }),
   });
 
 const hit = (overrides: Partial<IndexHit> = {}): IndexHit => ({
@@ -141,7 +142,13 @@ const createFakeClient = (
       if (script.packageFailure !== undefined) {
         return script.packageFailure;
       }
-      return { ok: true, value: script.package ?? serverPackage() };
+      if (script.package !== undefined) {
+        return { ok: true, value: script.package };
+      }
+      // The server's own rule, run on what the request carried: a removal that
+      // never reached the body would leave the memory in the package.
+      const removed = (body as { readonly removedMemoryIds?: readonly string[] }).removedMemoryIds;
+      return { ok: true, value: serverPackage(removed) };
     },
     attachLaneWorktree: async () => ({
       ok: false,
@@ -161,6 +168,7 @@ const flow = (
     readonly hits?: readonly IndexHit[];
     readonly dropped?: number;
     readonly removedHitIds?: readonly string[];
+    readonly removedMemoryIds?: readonly string[];
     readonly workspace?: LocalWorkspaceState;
   } = {},
 ) => {
@@ -180,6 +188,9 @@ const flow = (
       workspace: overrides.workspace ?? workspaceState(),
       index,
       now: () => TIMESTAMP,
+      ...(overrides.removedMemoryIds === undefined
+        ? {}
+        : { removedMemoryIds: overrides.removedMemoryIds }),
       ...(overrides.removedHitIds === undefined ? {} : { removedHitIds: overrides.removedHitIds }),
     },
   };
@@ -301,6 +312,25 @@ test("a removed hit leaves the manifest and stays in the preview, marked", async
   // ...and the person still sees what they took out.
   assert.equal(result.preview.indexHits[0]?.removed, true);
   assert.equal(result.preview.indexApproxBytes, 0);
+});
+
+test("a removed memory reaches the request, so the prompt and the preview agree", async () => {
+  const { fake, options } = flow({ removedMemoryIds: [MEMORY] });
+
+  const result = await runAgentStart(options);
+
+  assert.equal(result.ok, true);
+  if (!result.ok) {
+    return;
+  }
+  // The person's list is on the request, twice: the preview and the server's
+  // prompt must be derived from the same list, or the gate is a display.
+  const body = fake.sent.agentStartBody as {
+    readonly removedMemoryIds?: readonly string[];
+  };
+  assert.deepEqual(body.removedMemoryIds, [MEMORY]);
+  assert.deepEqual(result.package.approvedMemory, []);
+  assert.equal(result.package.renderedInstructions.includes(item().statement), false);
 });
 
 test("hits the budget cut are counted, so 'your file is not in the context' has an answer", async () => {

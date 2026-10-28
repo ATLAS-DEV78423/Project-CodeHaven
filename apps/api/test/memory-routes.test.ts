@@ -373,6 +373,93 @@ test("an approved memory reaches the agent-start package", async (t) => {
   assert.match(String(body.promptHash), /^[0-9a-f]{64}$/);
 });
 
+/** The statement `content()` proposes, so a prompt can be checked for it. */
+const STATEMENT = "Every route validates its body with the contract's schema";
+
+test("a memory the person removed leaves the prompt, and the hash changes with it", async (t) => {
+  const api = await startApi(t);
+  const ownerToken = await api.signInAs(OWNER, "owner");
+  const viewerToken = await api.signInAs(VIEWER, "viewer");
+
+  assert.equal((await post(memoryUrl(api), content(MEMORY_A), ownerToken)).status, 201);
+  assert.equal(
+    (
+      await post(
+        memoryUrl(api, `/${MEMORY_A}/decision`),
+        { decision: "approve", reasonCode: "user_confirmed" },
+        ownerToken,
+      )
+    ).status,
+    200,
+  );
+
+  const body = agentStartBody([{ memoryId: MEMORY_A }]);
+  const withoutRemoval = await post(memoryUrl(api, "/agent-start"), body, viewerToken);
+  const withRemoval = await post(
+    memoryUrl(api, "/agent-start"),
+    { ...body, removedMemoryIds: [MEMORY_A] },
+    viewerToken,
+  );
+
+  assert.equal(withoutRemoval.status, 200);
+  assert.equal(withRemoval.status, 200);
+  const kept = asObject(withoutRemoval.body);
+  const removed = asObject(withRemoval.body);
+  assert.equal(String(kept.renderedInstructions).includes(STATEMENT), true);
+  // The exclusion changes the prompt the agent is given, not only the preview.
+  assert.equal(String(removed.renderedInstructions).includes(STATEMENT), false);
+  assert.equal(
+    (removed.approvedMemory as { memoryId: string }[]).some((entry) => entry.memoryId === MEMORY_A),
+    false,
+  );
+  assert.notEqual(removed.promptHash, kept.promptHash);
+});
+
+test("a malformed or oversized removal list is refused, and the id is not echoed", async (t) => {
+  const api = await startApi(t);
+  const ownerToken = await api.signInAs(OWNER, "owner");
+  const body = agentStartBody([]);
+
+  const malformed = await post(
+    memoryUrl(api, "/agent-start"),
+    { ...body, removedMemoryIds: ["not-a-memory-id"] },
+    ownerToken,
+  );
+  assert.equal(malformed.status, 400);
+  assert.deepEqual(asObject(malformed.body), INVALID);
+  // A refused id is a secret like any other: the answer must not repeat it.
+  assert.equal(JSON.stringify(malformed.body).includes("not-a-memory-id"), false);
+
+  const atCap = await post(
+    memoryUrl(api, "/agent-start"),
+    {
+      ...body,
+      // The cap boundary: 200 ids are well-formed, so this must be accepted —
+      // otherwise the refusal below would prove nothing about the cap.
+      removedMemoryIds: Array.from(
+        { length: 200 },
+        (_, index) => `${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`,
+      ),
+    },
+    ownerToken,
+  );
+  assert.equal(atCap.status, 200);
+
+  const oversized = await post(
+    memoryUrl(api, "/agent-start"),
+    {
+      ...body,
+      removedMemoryIds: Array.from(
+        { length: 201 },
+        (_, index) => `${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`,
+      ),
+    },
+    ownerToken,
+  );
+  assert.equal(oversized.status, 400);
+  assert.deepEqual(asObject(oversized.body), INVALID);
+});
+
 test("an approved memory with anchors and no freshness result is excluded as stale", async (t) => {
   const api = await startApi(t);
   const ownerToken = await api.signInAs(OWNER, "owner");

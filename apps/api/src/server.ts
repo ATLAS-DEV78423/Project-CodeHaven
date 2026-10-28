@@ -900,6 +900,24 @@ const memoryIdOf = (value: string | undefined): MemoryId | undefined => {
   return parsed.success ? parsed.data : undefined;
 };
 
+/** The cap on `removedMemoryIds`: a preview is a screen, not a store. */
+const MAX_REMOVED_MEMORY_IDS = 200;
+
+/**
+ * A list of memory ids, or `undefined` for "absent" and for "not a list".
+ *
+ * Each element goes through `memoryIdOf`, so there is one id rule in this file.
+ * The caller still has to tell absence from refusal — `undefined` covers both,
+ * and only the caller knows which it asked for.
+ */
+const memoryIdsOf = (value: unknown): readonly MemoryId[] | undefined => {
+  if (!Array.isArray(value) || value.length > MAX_REMOVED_MEMORY_IDS) {
+    return undefined;
+  }
+  const ids = value.map((entry) => memoryIdOf(typeof entry === "string" ? entry : undefined));
+  return ids.some((id) => id === undefined) ? undefined : (ids as readonly MemoryId[]);
+};
+
 /** The content a propose or a refresh body carries. */
 type MemoryContentBody = {
   readonly memoryId: MemoryId;
@@ -1029,6 +1047,11 @@ const parseMemoryDecisionBody = (
  * only party that can see its checkout, and a lie about freshness can only make
  * that caller's own agent trust a memory it should have doubted. Authorization
  * is not in this payload — it comes from the caller's membership, one layer down.
+ *
+ * `removedMemoryIds` is what the person struck out of the preview. It is a
+ * bounded list of opaque ids and nothing else — no statement, no path, no
+ * prompt — so a removal can shrink the instruction the agent is given, and
+ * cannot become a second channel into it.
  */
 const parseAgentStartBody = (
   value: unknown,
@@ -1039,12 +1062,13 @@ const parseAgentStartBody = (
       readonly userPrompt: string;
       readonly sessionGoal?: string;
       readonly freshness: readonly FreshnessResult[];
+      readonly removedMemoryIds?: readonly MemoryId[];
     }
   | undefined => {
   const record = asBoundedRecord(
     value,
     ["sessionId", "laneId", "userPrompt", "freshness"],
-    ["sessionGoal"],
+    ["sessionGoal", "removedMemoryIds"],
   );
   if (record === undefined) {
     return undefined;
@@ -1063,12 +1087,17 @@ const parseAgentStartBody = (
   if (sessionGoal !== undefined && typeof sessionGoal !== "string") {
     return undefined;
   }
+  const removedMemoryIds = memoryIdsOf(record.removedMemoryIds);
+  if (removedMemoryIds === undefined && record.removedMemoryIds !== undefined) {
+    return undefined;
+  }
   return {
     sessionId: sessionId.data,
     laneId: laneId.data,
     userPrompt,
     ...(sessionGoal === undefined ? {} : { sessionGoal }),
     freshness: freshness as readonly FreshnessResult[],
+    ...(removedMemoryIds === undefined ? {} : { removedMemoryIds }),
   };
 };
 

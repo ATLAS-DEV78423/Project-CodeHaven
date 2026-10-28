@@ -188,6 +188,11 @@ export const runAgentStart = async (
     laneId: options.laneId,
     userPrompt: options.userPrompt,
     ...(options.sessionGoal === undefined ? {} : { sessionGoal: options.sessionGoal }),
+    // The same list the preview will strike out: the server reduces the prompt
+    // with it, so what the person saw is what the agent is told.
+    ...(options.removedMemoryIds === undefined
+      ? {}
+      : { removedMemoryIds: options.removedMemoryIds }),
     freshness,
   });
   if (!started.ok) {

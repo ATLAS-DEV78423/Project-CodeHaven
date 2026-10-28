@@ -86,6 +86,10 @@ export type ApiMe = {
  * check an anchor, so the client computes it and the client is the only party
  * that could be wrong about it. This type says "an array of whatever the
  * freshness check produced", not "an array this client can interpret".
+ *
+ * `removedMemoryIds` is what the person struck out of the preview. It travels
+ * with the request so the server renders the prompt without those memories —
+ * otherwise the preview and the prompt would be derived from different lists.
  */
 export type AgentStartRequest = {
   readonly sessionId: string;
@@ -93,6 +97,7 @@ export type AgentStartRequest = {
   readonly userPrompt: string;
   readonly sessionGoal?: string;
   readonly freshness: readonly unknown[];
+  readonly removedMemoryIds?: readonly string[];
 };
 
 export type ApiFailureKind =

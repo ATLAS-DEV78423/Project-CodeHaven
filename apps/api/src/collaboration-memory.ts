@@ -122,6 +122,9 @@ export type ListMemoryInput = ServiceActor & { readonly sessionId?: SessionId };
  * working tree, so it cannot answer "has this drifted". An approved memory with
  * anchors and no freshness result is excluded as stale — that rule lives in
  * `selectMemoryForContext` and this service does not soften it.
+ *
+ * `removedMemoryIds` is the person's exclusions from the preview. The reduction
+ * itself is `buildAgentStartMemoryPackage`'s; this input only carries the list.
  */
 export type AgentStartMemoryInput = ServiceActor & {
   readonly sessionId: SessionId;
@@ -129,6 +132,7 @@ export type AgentStartMemoryInput = ServiceActor & {
   readonly userPrompt: string;
   readonly sessionGoal?: string;
   readonly freshness: readonly FreshnessResult[];
+  readonly removedMemoryIds?: readonly MemoryId[];
 };
 
 export type CollaborationMemoryService = {
@@ -472,6 +476,9 @@ export const createCollaborationMemoryService = (
         laneId: input.laneId,
         userPrompt: input.userPrompt,
         ...(input.sessionGoal === undefined ? {} : { sessionGoal: input.sessionGoal }),
+        ...(input.removedMemoryIds === undefined
+          ? {}
+          : { removedMemoryIds: input.removedMemoryIds }),
         // The policy is the one production rule, not a fresh one written for
         // this path: a memory the caller may not read never reaches the prompt.
         memoryPolicy: { scopePolicy: resolved.policy },
