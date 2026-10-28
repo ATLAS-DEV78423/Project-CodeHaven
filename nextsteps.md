@@ -179,13 +179,18 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
 - [P] event mapping — ACP's six observed `session_update` kinds → the normalized seven; **drop
       `agent_thought_chunk` entirely** (it is a provider transcript, ADR-0006)
 - [ ] `send` — text, and approval **only if** a configuration makes OpenCode ask (it did not)
-- [ ] `stop` — `session/cancel`, unproven
+- [P] `stop` — `session/cancel` is a notification; the pending prompt settles with
+      `stopReason:"cancelled"` and the adapter reports `graceful: true` (live probe on 2.1.3,
+      2026-10-27, `docs/compatibility/opencode-acp.md` §5; the deterministic cancel-path tests in
+      `packages/agent-core/test/opencode.test.ts` cover the deadline and the ungraceful fallback)
 - [P] `resume` — `session/load`, proven through the injected adapter transport
 - [P] disconnect handling — a lost ACP connection emits an error without falsely claiming completion
 - [P] the manifest — `structuredEvents` true, `resume` true, `modelSelection` true,
-      **`approvals` false**, **`cancellation` true in the code** — which contradicts this line's
-      earlier "unproven" and the CP5.5 bundle's "disabled". One flag, three documents: resolve it from
-      a passing live cancel test (the cancel path passed 2/2 on 2026-10-27), not from a preference
+      **`approvals` false**, **`cancellation` true**. The flag was the one contradiction in this
+      file: it said "unproven" here while the code said true and the CP5.5 bundle said "disabled".
+      Resolved from the passing live cancel probe above, not from a preference; the CP5.5 bundle
+      carries a dated correction. `approvals` stays false because OpenCode never asked — that is an
+      open decision (progress.md §10, decision 8), not a bug
 - [W] real OpenCode through the bridge (v2.0.32 first, v2.1.3 on the 2026-10-27 re-run) — explicit
       `process.launch`, ACP request/response, normalized events, transcript exclusion and
       cross-process resume all observed; **the completion itself was intermittent** (1 pass, then 2
