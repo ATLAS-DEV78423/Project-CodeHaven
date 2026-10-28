@@ -34,7 +34,8 @@ jobs:
       # `codehaven` owns nothing until the migrations run as it, is not a superuser, and has no
       # BYPASSRLS — so `force row level security` polices it exactly as it polices a real deployment.
       # `createrole` is required by packages/db/test/policies.test.ts, which creates a throwaway caller
-      # role to prove policies apply to a role that owns nothing at all.
+      # role to prove policies apply to a role that owns nothing at all. `createdb` is required by
+      # apps/api/test/migrate.test.ts, which creates and drops a throwaway database per test.
       DATABASE_URL: postgres://codehaven:codehaven@localhost:5432/codehaven_test
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +49,7 @@ jobs:
       - name: Provision the test database and its non-superuser role
         run: |
           psql "postgres://postgres:postgres@localhost:5432/postgres" -v ON_ERROR_STOP=1 <<'SQL'
-          create role codehaven login password 'codehaven' nosuperuser nobypassrls createrole;
+          create role codehaven login password 'codehaven' nosuperuser nobypassrls createrole createdb;
           create database codehaven_test owner codehaven;
           SQL
       - run: pnpm install --frozen-lockfile

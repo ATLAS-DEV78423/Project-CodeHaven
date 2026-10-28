@@ -48,10 +48,18 @@ const up = async () => {
   const client = pg.getPgClient();
   await client.connect();
   try {
+    // `createdb` is what lets `apps/api/test/migrate.test.ts` own a throwaway
+    // database per test instead of asserting "an empty database" against the
+    // shared, already-migrated one. It does not bypass row-level security the
+    // way a superuser would. The `else` brings a role created before this
+    // change up to date: the cluster is persistent, so `up` runs against an
+    // existing role far more often than against a fresh one.
     await client.query(
       `do $$ begin
          if not exists (select 1 from pg_roles where rolname = '${ROLE}') then
-           create role ${ROLE} login password '${PASSWORD}' nosuperuser nobypassrls;
+           create role ${ROLE} login password '${PASSWORD}' nosuperuser nobypassrls createdb;
+         else
+           alter role ${ROLE} createdb;
          end if;
        end $$;`,
     );
