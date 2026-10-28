@@ -1,0 +1,1 @@
+Root of the CodeHaven monorepo, defining the pnpm workspace, TypeScript project references, Biome lint/format config, and shared scripts for building, testing, and type-checking all packages and apps.

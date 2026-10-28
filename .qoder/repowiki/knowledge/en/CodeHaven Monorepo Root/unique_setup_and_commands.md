@@ -1,0 +1,1 @@
+Workspace installs via `pnpm install`; build runs `pnpm build` (which invokes `tsc --build` across all referenced projects); tests run via `pnpm test` (unit/integration suites under `packages/*/test` and `apps/*/test`), `pnpm test:integration`, or `pnpm test:e2e` (the latter gates on existence of `tests/e2e/extension-shell/`).

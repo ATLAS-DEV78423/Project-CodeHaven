@@ -1,0 +1,2 @@
+- New packages and apps are added by creating a sibling directory under `packages/` or `apps/` and registering its `tsconfig.json` path in the root `tsconfig.json` `references` array.
+- Linting and formatting go through Biome using the root `biome.json` config rather than per-package overrides, with 2-space indentation and a 100-column line width.
