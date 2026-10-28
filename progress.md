@@ -2,9 +2,10 @@
 
 **Last updated:** 2026-10-28, after E8.2's first implementation wave (§6.39)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Baseline commit:** `c6f5764c` · **Branch:** `e8.2-first-watched-run`, pushed to `origin`; `main` is
-still at `cc59006c` and has **not** been merged. A reported modification whose `git diff` is empty is
-CRLF only (`core.autocrlf=true`), so read the tree as clean in content.
+**Baseline commit:** `c6f5764c`, the last **code** commit of the E8.2 wave · **Branch:**
+`e8.2-first-watched-run`, pushed to `origin`; `main` is still at `cc59006c` and has **not** been merged.
+Everything on the branch after `c6f5764c` is documentation. A reported modification whose `git diff` is
+empty is CRLF only (`core.autocrlf=true`), so read the tree as clean in content.
 
 **What this file is.** The consolidated implementation record: what exists, how it is built, what has
 been verified, what is known to be broken, and where the work goes next. It replaces the scattered

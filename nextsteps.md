@@ -1,8 +1,8 @@
 # Next steps — the roadmap, and what is actually done
 
 **Written:** 2026-10-26 · **Re-audited:** 2026-10-27 (§6.38 of `progress.md`) · **Updated:**
-2026-10-28, after E8.2's first wave (§6.39) · **Baseline commit:** `c6f5764c` · **Branch:**
-`e8.2-first-watched-run`, pushed; `main` is still at `cc59006c`
+2026-10-28, after E8.2's first wave (§6.39) · **Baseline commit:** `c6f5764c`, the last **code** commit
+of that wave · **Branch:** `e8.2-first-watched-run`, pushed; `main` is still at `cc59006c`
 **Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
 by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md` (**the plan for what
 comes next**) · `docs/evidence/` (one bundle per closed gate) ·
