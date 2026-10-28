@@ -54,28 +54,39 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 
 | | |
 |---|---|
-| Checkpoints | CP0–CP1 in progress · **CP2, CP3 gates satisfied** · CP4 code-complete · **CP5.1–CP5.4 done** · CP6, CP7 surface, CP8 not started |
-| MVP | **~45% by scope, 0% demonstrated end to end** |
+| Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.5, CP6.1–CP6.2 landed** · CP5.6, CP5.8, CP6.3+, CP7 surface, CP8 not started |
+| **E8.2 — the loop** | **in flight on `e8.2-first-watched-run`: 10 of 19 tasks** — approval gate, API composition root, schema path and the CP5.5 honesty lane are done; the launch (B.2) and the event producer (C) are open |
+| MVP | **~47% by scope, 0% demonstrated end to end** |
 | The loop | **has never run.** No agent has been started by the product; no human has seen the UI |
-| Tests | 1557 unit (1454 pass / 39 fail / 64 skip on Windows) · 60 integration (46/14) · 4 editor-hosted |
-| CI | **green** (`40317273417`), and **not enforced** — a plan setting, not a commit |
+| Tests | **1698 unit — 1575 pass, 50 fail, 0 cancelled, 73 skip on Windows, no `DATABASE_URL`** · 121/121 live adapters and 46/60 integration with it · 4 editor-hosted. Every count is Windows + node 22; CI is Linux + node 26 and has not seen this branch |
+| CI | **green** (`40262947619`, `40263288036`), and **not enforced** — a plan setting, not a commit |
 
-Full detail: `nextsteps.md`. Do not copy these numbers into new documents; they will rot, and rot is
-this repository's most expensive recurring defect.
+Full detail: `nextsteps.md` (state) and `progress.md` §1 and §6.39 (record). Do not copy these numbers
+into new documents; they will rot, and rot is this repository's most expensive recurring defect.
 
 ---
 
 ## 4. What to do next
 
-The order is argued in `nextsteps.md` §4 and `docs/superpowers/plans/2026-10-25-forward-roadmap.md`:
+The order is argued in `nextsteps.md` §4 and, for the slice in flight, in
+`docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`. **The pick-up point is
+`docs/handoffs/2026-10-28-e8.2-midpoint.md`** — paste its §6 prompt block into a fresh session.
 
-1. **CP5.5** — the OpenCode adapter. `docs/compatibility/opencode-acp.md` records what its ACP
-   interface actually offers, flag by flag, from a real probe. **Use that document instead of guessing
-   from the provider's marketing.**
-2. **CP5.7** — the lane surface, including the approval display.
-3. **CP6.1–6.2** — worktrees, one per lane.
-4. **E8.2** — deliver the agent-start package through a real adapter. **This is the loop.** It needs an
-   ADR for the lane-event route before any code.
+1. **A final whole-branch review of `cc59006c..HEAD`**, then the checkpoint A evidence bundle. Both are
+   owed: the review has never run, and A's clauses hold with no bundle behind them.
+2. **E8.2 task B.2** — `codehaven.startLane` consumes the handoff it provisions. **This is the loop's
+   own wire**, and it is the next task in the plan.
+3. **E8.2 tasks C.1 → C.2 → C.3** (the producer), with **D.2** and **D.3** in parallel.
+4. **E8.2 tasks E.1 → E.2**, then **E.3**, which is a person watching a run and cannot be closed by an
+   agent.
+5. **CP5.6** — Codex and Claude, each with a disclosed matrix. `docs/compatibility/opencode-acp.md`
+   records what OpenCode's ACP interface actually offers, flag by flag, from a real probe. **Use that
+   document instead of guessing from the provider's marketing.**
+
+**Done, so do not re-plan it:** CP5.5, CP5.7's approval gate, CP6.1–6.2, E8.2 checkpoint 0, the
+approval gate at the process port, the API composition root and the schema path, and the CP5.5 honesty
+lane (the nine `cancelled` tests, the Windows worktree path bug, the CRLF migration regex, and the
+`cancellation` flag).
 
 ---
 

@@ -16,15 +16,31 @@
 
 ## Checkpoint status
 
-The checkboxes below are the **plan** of a checkpoint, not its status. This table is the status.
+The checkboxes below are the **plan** of a checkpoint, not its status. This table is the status, and it
+is kept short on purpose: the evidence lives in `docs/evidence/` (one bundle per closed gate), the
+detail lives in [`progress.md`](../progress.md) §1 and §6, and the checklists live in
+[`nextsteps.md`](../nextsteps.md). **Last reconciled 2026-10-28** against `progress.md` §1 — before
+that this table had said "CP3–CP8 not started" for four checkpoints that had already closed.
 
 | Checkpoint | State | Notes |
 |---|---|---|
-| CP0 — name, legal, product boundary, repository setup | **in progress** | The three architecture artifacts landed on 2026-10-23 (`docs/architecture/product-boundary.md`, `data-flow.md`, `mvp-exclusions.md`) together with `docs/adr/`. The rest of the evidence bundle is still missing: signed acceptance, the support matrix, the two spikes, the clickable prototype. The gate remains unmet. |
-| CP1 — platform skeleton and local extension shell | **in progress** | CP1.1 (toolchain), CP1.2 (contracts), CP1.3 (extension shell), and CP1.4 (local bridge) are implemented, reviewed, and pushed. The CP1 exit gate is still open: the editor-hosted smoke tests and the CI artifacts are CP1.5, and the "API contract package" round-trip names a package that does not exist yet. |
-| CP1.5 — editor seam, CI artifact, editor-hosted smoke tests | **in progress** | The compatibility matrix (`docs/compatibility/editor-os-git-matrix.md`), the fork patch inventory (`docs/fork-patch-inventory.md`) and the CI artifact hash are done. The editor-hosted smoke tests are blocked: the vendored editor is source-only and nothing in this repository builds it. `pnpm test:e2e` now fails loudly instead of passing vacuously. |
-| CP2 — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1 (schema), CP2.2 (auth and device sessions), CP2.3 (role/action matrix) and CP2.4 (secure invitations) are built and tested. CP2.5 (repository identity confirmation) is built and tested, and the port surface has now run against a real PostgreSQL 16 as a non-superuser role — locally; the CI job that repeats it has not executed yet. The gate's realtime clause was split by ADR-0003: the half that needs a live channel moved to CP3.4. Evidence: `docs/evidence/2026-10-24-cp2-exit-gate.md`. |
-| CP3 … CP8 | **not started** | |
+| CP0 — name, legal, product boundary, repository setup | **in progress** | The three architecture artifacts landed on 2026-10-23 (`docs/architecture/product-boundary.md`, `data-flow.md`, `mvp-exclusions.md`) together with `docs/adr/`. Still missing: signed acceptance, the support matrix, the two spikes, the clickable prototype. The gate remains unmet. |
+| CP1 — platform skeleton and local extension shell | **in progress** | CP1.1–CP1.4 implemented, reviewed and pushed. The exit gate is open on the "API contract package" round-trip, which names a package that does not exist. |
+| CP1.5 — editor seam, CI artifact, editor-hosted smoke tests | **executed in CI, passing** | The compatibility matrix, the fork patch inventory and the CI artifact hash are done, and the four editor-hosted smoke tests run under xvfb in CI and pass (`progress.md` §6.35). No display on this machine, so CI was their first run. |
+| CP2 — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command, and the port surface runs against a real PostgreSQL 16 as a non-superuser. Evidence: `docs/evidence/2026-10-24-cp2-exit-gate.md`. The realtime clause was split by ADR-0003. |
+| CP3 — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 met 2026-10-24** | Nine tables with policies (0010–0012), twenty-two routes, Postgres adapters for every table, two servers over one database. Evidence: `docs/evidence/2026-10-24-cp3-exit-gate.md`. The outbox still has no consumer, by decision (ADR-0005). |
+| CP4 — local code index and context assembly | **code-complete 2026-10-25; preview gate closed** | `packages/index-core` scans safely, indexes incrementally against Git HEAD, and retrieves with four explainable reasons; the hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire. Evidence: `docs/evidence/2026-10-24-wave-f-cp4-index.md`, `docs/evidence/2026-10-25-cp4-preview.md`. |
+| CP5 — local agent bridge and provider adapters | **in progress — nothing launches from the product** | The adapter contract, the fake provider, the OpenCode adapter, the ACP facts and the exact launch approval are proven; the approval gate moved to the process port and `confirm` is required (2026-10-28). **`launchLaneAgent` still has no production caller** — E8.2 task B.2. CP5.6 (Codex, Claude) and CP5.8 (transcripts) are open. |
+| CP6 — Git worktrees, snapshot transport, apply, conflict UX | **in progress — CP6.1, CP6.2 done** | Worktree lifecycle, recovery journaling, metadata persistence and the first production caller exist, and the Windows path defect that broke provisioning is fixed (2026-10-28). CP6.3–6.9 (snapshot, diff, three-way apply, conflict recovery) are open, and the roadmap's stop condition says they must not be improvised. |
+| CP7 — shared memory, overlap, notifications, polish | **fabric complete; surface not started** | The memory log, the rebuilt projection, five routes behind `createRoleMemoryPolicy` and a two-server test showing an approved memory reaching another client's package are done (`docs/evidence/2026-10-24-wave-e-memory-persistence.md`). The review queue, overlap warnings and notifications are open. |
+| CP8 — end-to-end hardening and beta | **not started** | — |
+
+**E8.2 — the first watched run** is the slice in flight and is not a checkpoint on this ladder: it is
+what makes the loop demonstrable, and the whole roadmap is waiting on it. Ten of its nineteen tasks are
+done (checkpoint 0 and the CP5.5 honesty lane closed; the approval gate and the API composition root
+landed); the launch from the ready handoff and the event producer are open. Plan:
+`docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`. State:
+`progress.md` §1 and §9.
 
 In flight on top of CP1, two pure-domain slices that sit outside this ladder:
 
@@ -36,13 +52,17 @@ In flight on top of CP1, two pure-domain slices that sit outside this ladder:
   `docs/superpowers/plans/2026-10-22-shared-memory-fabric-pure-domain.md`. Memory contracts,
   projection and replay, anchor freshness, the agent-start prompt package, MemPalace import/export.
 
-Both are complete as pure domain and cannot be integrated further until CP2 (identity/roles), CP3
-(durable events), CP4 (index/freshness source) and CP5 (adapter contract) exist. Neither is product
-progress, and the CP1 exit gate is unaffected by them.
+Both are complete as pure domain. **The dependencies they were waiting on now exist** — CP2 (identity
+and roles), CP3 (durable events), CP4 (index and freshness source) and CP5's adapter contract — so what
+remains for each is *integration*, not construction: something in `src/` has to call them. Neither is
+product progress until that happens, and the CP1 exit gate is unaffected by them.
 
-**Status and the ordered next actions live in
-`docs/handoffs/2026-10-23-unified-status-and-plan.md`.** The table above records checkpoint state;
-that document records what is verified, what was previously misreported, and what to do next.
+**Status and the ordered next actions do not live here.** The table above records checkpoint state; the
+record is [`progress.md`](../progress.md), the checklist is [`nextsteps.md`](../nextsteps.md), the
+rules are [`AGENTS.md`](../AGENTS.md), and the pick-up point is
+[`docs/handoffs/2026-10-28-e8.2-midpoint.md`](../handoffs/2026-10-28-e8.2-midpoint.md). This document is
+the contract — what each checkpoint means, what its gate is, and when to stop — and it is deliberately
+the slowest of the five to change.
 
 ## Global Constraints
 

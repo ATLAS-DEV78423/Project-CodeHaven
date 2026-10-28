@@ -1,11 +1,12 @@
 # Next steps — the roadmap, and what is actually done
 
-**Written:** 2026-10-26 · **Re-audited:** 2026-10-27 (§6.38 of `progress.md`) · **Baseline commit:**
-`cc59006c` · **Branch:** `main` (the tree's two "modified" migrations have an empty `git diff` — CRLF)
+**Written:** 2026-10-26 · **Re-audited:** 2026-10-27 (§6.38 of `progress.md`) · **Updated:**
+2026-10-28, after E8.2's first wave (§6.39) · **Baseline commit:** `c6f5764c` · **Branch:**
+`e8.2-first-watched-run`, pushed; `main` is still at `cc59006c`
 **Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
 by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md` (**the plan for what
 comes next**) · `docs/evidence/` (one bundle per closed gate) ·
-`docs/handoffs/2026-10-26-pick-up-here.md` (the first prompt for a new session)
+`docs/handoffs/2026-10-28-e8.2-midpoint.md` (**the first prompt for a new session**)
 
 **How to read this file.** Every checkbox below is one of three things, and the label says which:
 
@@ -24,11 +25,13 @@ compile.
 The pieces are mostly built and the loop has never run. The backend is live-tested against a real
 PostgreSQL 16 as a non-superuser, the bridge launches and stops real processes, the local index scans
 and retrieves, the memory fabric is durable and reaches another client's agent-start package, and the
-editor paints a context preview a person can trim. What has never happened: **no agent has ever run
-through the product, no human has seen the UI, and two desktop clients have never converged.** The one
-thing that moves the product is not more backend — it is E8.2's producer composition (a real run's
-events reaching the accepted lane-event route) and the agent launch that consumes a ready lane-start
-handoff.
+editor paints a context preview a person can trim. **As of 2026-10-28 the approval gate is real and the
+server can be started** — `confirm` is a required parameter of the launch, the process port refuses to
+start a child without a confirmed presentation, and `node apps/api/src/main.ts` migrates and listens.
+What has never happened: **no agent has ever run through the product, no human has seen the UI, and two
+desktop clients have never converged.** The one thing that moves the product is not more backend — it is
+E8.2's producer composition (a real run's events reaching the accepted lane-event route) and the agent
+launch that consumes a ready lane-start handoff.
 
 | Measure | Value |
 |---|---|
@@ -36,21 +39,22 @@ handoff.
 | API routes | **55** |
 | Migrations | **15** (RLS on every tenant table) |
 | Test files | **136** (125 in packages+apps, 11 in `tests/`) |
-| Unit suite — **Windows, no `DATABASE_URL`, measured 2026-10-27** | **1677 tests — 1549 pass, 54 fail, 9 cancelled, 65 skip** |
-| Unit suite — **Linux CI, no `DATABASE_URL`** | 1677 — 1612 pass, 65 skip (2026-10-27, E8.2 bundle) |
+| Unit suite — **Windows, no `DATABASE_URL`, measured 2026-10-28** | **1698 tests — 1575 pass, 50 fail, 0 cancelled, 73 skip** |
+| Unit suite — **Linux CI, no `DATABASE_URL`** | 1677 — 1612 pass, 65 skip (2026-10-27, E8.2 bundle; **not re-run since this wave**) |
+| Live adapters — **Windows, `DATABASE_URL` set** | **121 — 121 pass, 0 fail** (2026-10-28) |
 | Integration — **Windows** | 60 — 46 pass, 14 fail (the Unix socket) |
 | Integration — **Linux CI** | 60 — 60 pass |
 | Editor-hosted smoke tests | **4 — pass under Xvfb in CI** |
-| CI | **green** — `40262947619`, `40263288036`; **not a required check** |
-| ADRs / evidence bundles | 9 / 10 |
-| MVP by scope | **~45%** — and **0% demonstrated end to end** |
+| CI | **green** — `40262947619`, `40263288036`; **not a required check**, and it has not seen this branch |
+| ADRs / evidence bundles | 9 / **11** |
+| MVP by scope | **~47%** — and **0% demonstrated end to end** |
 
-**The two unit-suite rows are the same command on two platforms, and that is the point.** Earlier
+**The unit-suite rows are the same command on different platforms, and that is the point.** Earlier
 versions of this table printed one number without saying where it came from, which is how four
-documents ended up disagreeing (§7.1 of `progress.md`). The 54 Windows failures are **not** all the documented
-Unix-socket `EACCES` class: 6 of them are three diagnosed defects, one of which breaks
-`codehaven.startLane` provisioning on Windows. The 9 `cancelled` are a `timer.unref()`ed deadline in
-`packages/agent-core/test/opencode.test.ts` (§7.2 of `progress.md`).
+documents ended up disagreeing (§7.1 of `progress.md`). The 50 Windows failures are the documented
+Unix-socket `EACCES` class (34), POSIX modes, symlinks, and the 4 `psql`-gated `packages/db` tests.
+**0 cancelled** is this wave's change: the nine `cancelled` were a `timer.unref()`ed deadline in
+`packages/agent-core/test/opencode.test.ts`, and they were a pending promise, not a pass (§6.39).
 
 ---
 
@@ -202,9 +206,12 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
 
 **CP5.7 — the lane surface**
 - [P] a lane list with state, the agent's status and its next action
-- [ ] **the approval display** — `presentLaunchApproval` exists with tests and **no caller in `src/`**,
-      so nothing has ever painted an approval; the bridge client writes `approvedBy: "user"` itself
-      (§6.38). The gate moves to the process port, where it cannot be skipped — plan checkpoint A
+- [W] **the approval display** — `ShellHost.confirmLaunch` exists and is implemented as a modal that
+      names the exact command (`vscode-host.ts:432-444`), and the gate at the process port cannot be
+      skipped (A.1, A.2). **Nothing in production reaches it yet** — that is B.2 — and the bridge client
+      still writes `approvedBy: "user"` itself, so the contract cannot yet tell a human approval from an
+      extension's claim. `presentLaunchApproval` remains imported only by its test; the production
+      presentation is built in `launch-gate.ts`
 - [ ] the memory review queue (T9)
 - [P] an interrupted-run surface in the pure Mission Control presentation model
 
@@ -212,10 +219,12 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
 - [ ] keep a provider transcript on this machine, or explicitly never keep one
 
 **CP6 — Git worktrees, snapshots, apply** (CP6.1 and CP6.2 metadata/provisioning seam proven; later slices open)
-- [P] CP6.1 the worktree lifecycle (create, list, remove)
+- [P] CP6.1 the worktree lifecycle (create, list, remove) — **and the Windows defect that made it answer
+      `not_found` is fixed** (`#findWorktree` compared `path.resolve()`'s form against git's raw `C:/…`;
+      one normalisation in `parsePorcelain`, §6.39)
 - [P] CP6.2 metadata persistence, the bridge-local provisioning seam, and its first production caller
       (the `codehaven.startLane` command: join, create, verify, attach); agent launch from the ready
-      handoff is E8.2
+      handoff is E8.2 task B.2
 - [ ] CP6.3–6.6 snapshot, diff, three-way apply, conflict recovery journal
 - [ ] CP6.7–6.9 the routes, the evidence, the recovery tests
 
@@ -225,23 +234,35 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
       installed — decision 15)
 - [ ] notifications
 
-**E8.2 — the loop** (route, interactive transport, and launch composition landed; **none of them is
-called by the product** — see `progress.md` §6.38)
+**E8.2 — the loop** (ten of nineteen plan tasks done; **the launch and the producer are the two seams
+still open** — see `progress.md` §6.39)
 - [P] an interactive provider transport over the bridge — `agent.launch` / `agent.write` /
       `agent.stop`, pushed stdout and one exit frame, a bridge-backed process port, and a
       launch-from-handoff composition — deterministic tests pass; a real provider's *completion* was
       intermittent on 2026-10-27 and is **not** claimed green (`2026-10-27-e8.2-agent-transport.md`)
-- [ ] **`launchLaneAgent` has a production caller** — today it is imported by two test files and
-      nothing under `src/`, and `codehaven.startLane` discards the handoff it just built
-- [ ] **an approval a person actually gave** — `presentLaunchApproval` has no caller, and
-      `approvedBy: "user"` is written by the client. The gate belongs at the process port
-- [ ] deliver the agent-start package through a real adapter
+- [P] **an approval a person actually gave** — `ShellHost.confirmLaunch` is a modal naming the exact
+      `executable`, each argv entry and the `cwd`; `isApprovedChoice` decides, with a test on both
+      branches; `createConfirmedProcessPort` refuses to start a child without a confirmed presentation;
+      the presentation is frozen and the port gets a fresh copy (A.1, A.2)
+- [P] **"launch without asking" does not typecheck** — `confirm` is a **required** parameter of
+      `launchLaneAgent` (B.1). This is checkpoint A's third clause, and it is now structural
+- [P] **a server a person can start** — `apps/api/src/main.ts` (`startApi`), `apps/api/src/migrate.ts`,
+      and `scripts.start`; migrates before `listen`, refuses a missing/empty/behind schema, binds
+      `127.0.0.1`, treats a blank realtime secret as absent (D.0, D.1)
+- [ ] **`launchLaneAgent` has a production caller** — still imported by two test files and nothing under
+      `src/`; `codehaven.startLane` provisions a worktree and discards the handoff
+      (`activate.ts:836-838`). **This is task B.2 and the next thing to build**, and it is also how the
+      agent-start package finally reaches an agent — as `renderedInstructions`, never the package
+      (ADR-0006)
 - [ ] **a producer** — nothing posts a normalized event to ADR-0009's route; `laneEventPorts` is
-      supplied by no composition, and `createPostgresLaneEventPort` is imported by nothing
-- [ ] replay lane events into the surface
-- [ ] **a server a person can start** — there is no `main.ts` and `apps/api` declares no scripts, so
-      the product cannot be started at all (this was filed under CP8; it blocks E8.2, not the release)
-- [ ] the first run a person can watch
+      supplied by no composition, and `createPostgresLaneEventPort` is imported by nothing (C.1–C.3, D.2)
+- [ ] **a development seed** — `startApi` serves, and no account exists to sign in with (D.3)
+- [ ] replay lane events into the surface (E.1, E.2)
+- [ ] **a final whole-branch review** of `cc59006c..HEAD` — it has never run, and two of the ten commits
+      were reviewed by the controller after the subagents failed with HTTP 429
+- [ ] the checkpoint A evidence bundle (`docs/evidence/2026-10-28-e8.2a-approval.md`) — the clauses
+      hold, the bundle does not exist, so the gate is not closed
+- [ ] the first run a person can watch (E.3 — **manual; no agent can close it**)
 
 **CP8 — hardening, packaging, beta** (0%)
 - [ ] packaging, signing, update
@@ -252,7 +273,11 @@ called by the product** — see `progress.md` §6.38)
 - [ ] the `localOnly: z.literal(true)` contradiction — OpenCode with a hosted model sends the prompt,
       and the code in it, off this machine; the contract cannot say which meaning it intends
 - [ ] memory drift/freshness against a real checkout (waits on CP4's index being wired to it)
-- [ ] the production composition root (CP8)
+- [ ] **the six deferred minors** from E8.2's first wave — `withLiveHandle` has no upper bound, two
+      stale aliases in `worktree.ts`, the approval presentation built in two places, the `"Run"` label
+      duplicated, and `env` forwarded by reference. Listed in
+      `docs/handoffs/2026-10-28-e8.2-midpoint.md` §5
+- [ ] **a final whole-branch review** of `e8.2-first-watched-run` — never run
 
 ### 3.2 Left to test
 
@@ -263,13 +288,16 @@ called by the product** — see `progress.md` §6.38)
       has completed the explicit live ACP test through `process.launch`; product composition has not
       started a lane yet.
 - [ ] **A real agent run end to end** — person → lane → agent → events → review.
-- [ ] **`cancellation` and disconnect recovery** over ACP.
+- [P] **`cancellation`** — resolved from a live probe: `session/cancel` settled the pending prompt with
+      `stopReason:"cancelled"` and the adapter reported `graceful: true`. Disconnect recovery over ACP
+      is still untested beyond the deterministic fake.
 - [ ] **Approvals** — whether any configuration makes OpenCode ask for permission.
 - [ ] **The `psql`-gated `packages/db` tests** — they run in CI, never here (no binary).
 - [ ] **CP6's apply and conflict recovery** — the part the roadmap says must not be improvised.
-- [ ] **The unit suite with `DATABASE_URL`** — not re-run after CP5.4 (last: 1548 — 1506/41/1).
+- [ ] **The unit suite with `DATABASE_URL`** — still not re-run after CP5.4 (last: 1548 — 1506/41/1).
+      The *adapter* suites were re-run with it on 2026-10-28 and are 121/121.
 - [ ] **A Windows story for the bridge**, or a recorded statement that Windows is not supported. The
-      39 local failures are explained, not retired.
+      50 local failures are explained, not retired.
 
 ### 3.3 Left to integrate
 
@@ -300,22 +328,25 @@ into the four seams that actually block it.
 | Wave | Slices | Why this order | Gate |
 |---|---|---|---|
 | **1** | **CP5.5** ∥ CP5.7 ∥ CP6.1–6.2 | a real provider, a surface, a worktree — they share no files | **landed, with four seams unplugged (§6.38)** |
-| **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | a person watches an agent work in a lane |
+| **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **in flight, 10/19 tasks**: 0, A, X closed; D.0/D.1 and B.1 landed; **B.2, C.1–C.3, D.2–D.3, E.1–E.3 open** (§6.39) |
 | **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | a diff applies, a conflict recovers |
 | **4** | CP7 | the collaboration loop, on real lanes and real Git | an approved memory reaches a running agent |
 | **5** | CP8 | hardening, two clients, release | a stranger can install it |
 
-**The first four things to do next**
+**The first four things to do next — as of 2026-10-28, in this order**
 
-1. **Baseline (checkpoint 0)** — a live database that starts with one command, `tsc --build --force`,
-   and every number recorded with its platform. Nothing below can be measured without it.
-2. **The approval gate at the process port (A) ∥ the API composition root (D)** — they share no files
-   and each unblocks a different half of the demo.
-3. **The launch from the ready handoff (B)** — `codehaven.startLane` consumes what it provisions.
-4. **The producer (C), then the surface (E)** — a run leaves a durable trace, and the surface reads it.
+1. **A final whole-branch review** of `cc59006c..HEAD`, then the checkpoint A evidence bundle. The review
+   has never run and the gate is satisfied but not closed.
+2. **The launch from the ready handoff (B.2)** — `codehaven.startLane` consumes what it provisions. This
+   is the loop's own wire and the next task in the plan.
+3. **The producer (C.1 → C.2 → C.3)**, with **D.2** and **D.3** in parallel — a run leaves a durable
+   trace, and a person has an account to start one with.
+4. **The surface (E.1 → E.2)**, then **E.3**, which is a person watching a run and cannot be closed by
+   an agent.
 
-In parallel, **CP5.5's honesty lane**: the nine `cancelled` adapter tests and the intermittent live
-completion. A loop claim cannot survive an unexplained red live test, and the two may share a cause.
+Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
+every number with its platform), the approval gate at the process port (A.1, A.2, B.1), the API
+composition root and the schema path (D.0, D.1), and CP5.5's honesty lane (X.1, X.2).
 
 ---
 
@@ -346,18 +377,22 @@ node node_modules/typescript/bin/tsc --build --force
 node node_modules/typescript/bin/tsc -p tsconfig.test.json
 node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"
 node --test "tests/integration/**/*.test.ts"
+node scripts/live-db.mjs up          # second terminal: prints DATABASE_URL, supervises the server
 DATABASE_URL=… node --test "apps/api/test/adapters/*.test.ts"
 node node_modules/@biomejs/biome/bin/biome check --formatter-enabled=false .
 ```
 
 `--force` matters: 11 stale `.tsbuildinfo` files are present, so a green `tsc --build` can mean
-nothing was compiled.
+nothing was compiled. `live-db.mjs up` is a foreground supervisor — it belongs in its own terminal,
+and killing it stops the database.
 
-**Expected on this machine today (Windows, no `DATABASE_URL`, measured 2026-10-27):** 1677 unit tests —
-**1549 pass, 54 fail, 9 cancelled, 65 skip**; 60 integration tests — **46 pass, 14 fail**; `biome check`
-clean over 315 files. The 54 are mostly the Unix-socket `EACCES` class plus six diagnosed defects; the 9
-`cancelled` are a `timer.unref()`ed deadline in the adapter test. `biome format` stays red on a CRLF checkout (`core.autocrlf=true`). **On CI
-(`ubuntu-latest`): all of it green** — twice, most recently with the E8.2 wave.
+**Expected on this machine today (Windows 11, node `v22.22.2`, measured 2026-10-28):** unit suite
+**1698 tests — 1575 pass, 50 fail, 0 cancelled, 73 skip** (no `DATABASE_URL`); live adapters
+**121/121** and integration **46/60** with it; `biome check` clean over 322 files; `tsc` clean in both
+forms. The 50 failures are the Unix-socket `EACCES` class (34), POSIX modes, symlinks, and the 4
+`psql`-gated `packages/db` tests — explained, never weakened. **0 cancelled** is the 2026-10-28 change.
+`biome format` stays red on a CRLF checkout (`core.autocrlf=true`). **On CI (`ubuntu-latest`): all of
+it green** — twice, most recently with the pre-E8.2 wave; **CI has not yet seen this branch.**
 
 **Do not report a task complete because a document says so, or because the tests that exist pass.
 Report it complete when a gate says what "done" means and that gate was checked.**
