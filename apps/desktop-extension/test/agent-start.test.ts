@@ -162,9 +162,11 @@ const createFakeClient = (
       ok: false,
       failure: { kind: "invalid", message: "unused" },
     }),
+    // A lane that has not reported anything: the route answers an empty,
+    // caught-up page. A fake that refused here would fail the whole paint.
     readLaneEvents: async () => ({
-      ok: false,
-      failure: { kind: "invalid", message: "unused" },
+      ok: true,
+      value: { events: [], nextCursor: 0, latest: 0, caughtUp: true },
     }),
   };
   return { client, sent };

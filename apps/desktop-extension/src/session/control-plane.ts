@@ -144,6 +144,29 @@ const chooseSession = (rows: readonly SessionListRow[]): SessionListRow | undefi
 
 const malformed = (): ApiFailure => ({ kind: "malformed", message: MALFORMED_MESSAGE });
 
+/**
+ * The lane ids the lanes body names, for the replay reads.
+ *
+ * This is not a second lanes parser. The wire validates the whole body and
+ * refuses one it cannot read, so the only field needed here is the one a
+ * request is addressed by; a row that does not name a lane id has no replay to
+ * fetch, and the wire reports it in the surface. Duplicates collapse because two
+ * rows naming one lane are one lane, and one page is all a row can use.
+ */
+const laneIdsOf = (value: unknown): string[] => {
+  if (!isObject(value) || !Array.isArray(value.lanes)) {
+    return [];
+  }
+  const ids = new Set<string>();
+  for (const row of value.lanes) {
+    const laneId = isObject(row) ? asString(row.laneId) : undefined;
+    if (laneId !== undefined) {
+      ids.add(laneId);
+    }
+  }
+  return [...ids];
+};
+
 export const createControlPlaneReader = (client: ApiClient): ControlPlaneReader => ({
   read: async (request) => {
     const workspace = `/v1/workspaces/${encodeURIComponent(request.workspaceId)}`;
@@ -203,6 +226,44 @@ export const createControlPlaneReader = (client: ApiClient): ControlPlaneReader 
       return read?.ok ? read.value : undefined;
     };
 
+    // Lane ids are only known now, so a replay is a second round trip: one GET
+    // per lane, from the start of its own page. No polling, no cursor kept
+    // across reads — one paint, one set of reads. The page size is the route's
+    // own default, which is the server's clamp; asking for a number here would
+    // be a second clamp that could drift from it.
+    const laneIds = laneIdsOf(bodyOf(0));
+    const replays = await Promise.all(
+      laneIds.map((laneId) =>
+        client.readLaneEvents(
+          request.accessToken,
+          request.workspaceId,
+          chosen.sessionId,
+          laneId,
+          0,
+        ),
+      ),
+    );
+    for (const replay of replays) {
+      // The sibling rule, not a new one: `not_found` is an absent replay, so the
+      // row keeps the facts the lanes read gave it and shows no durable event. A
+      // vanished lane and an unreadable page are different answers — the first
+      // says "there is nothing here to replay", the second says "there is
+      // something here this build could not read". Dropping the second would
+      // paint an unknown last event as a lane that never reported one.
+      if (!replay.ok && replay.failure.kind !== "not_found") {
+        return replay;
+      }
+    }
+    const laneEvents: Record<string, unknown> = {};
+    for (const [index, laneId] of laneIds.entries()) {
+      const replay = replays[index];
+      // A lane with no readable page is absent from the payload; an empty page
+      // object would be a page that answered, which is a different claim.
+      if (replay?.ok) {
+        laneEvents[laneId] = replay.value;
+      }
+    }
+
     const assembled = missionControlFromWire({
       access: request.access,
       // Every read answered, so the surface is server-confirmed. The one case
@@ -212,6 +273,7 @@ export const createControlPlaneReader = (client: ApiClient): ControlPlaneReader 
       at: request.at,
       session: view.value,
       lanes: bodyOf(0),
+      laneEvents,
       plan: bodyOf(1),
       activity: bodyOf(2),
       comments: bodyOf(3),

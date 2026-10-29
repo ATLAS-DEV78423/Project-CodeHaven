@@ -431,9 +431,12 @@ const createFakeApi = (
     },
     // The surface does not read a replay in these flows; the stub exists so the
     // fake satisfies the client the shell is handed.
+    // A lane that has not reported anything: the route answers an empty,
+    // caught-up page. A fake that refused here would fail the whole paint
+    // instead of showing a lane with simply no events yet.
     readLaneEvents: async () => ({
-      ok: false,
-      failure: { kind: "invalid", message: "unused" },
+      ok: true,
+      value: { events: [], nextCursor: 0, latest: 0, caughtUp: true },
     }),
   };
   return { client, calls, sent };

@@ -33,6 +33,8 @@ const OWNER = "11111111-1111-4111-8111-111111111111";
 const SESSION_OLD = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const SESSION_NEW = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
 const SESSION_CLOSED = "cccccccc-cccc-4ccc-8ccc-ccccccccccc3";
+const LANE_A = "dddddddd-dddd-4ddd-8ddd-ddddddddddd4";
+const LANE_B = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const BASE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const TOKEN = "access-token-value";
 
@@ -111,7 +113,7 @@ const sessionViewBody = (removedUser?: string): unknown => ({
 const lanesBody = (): unknown => ({
   lanes: [
     {
-      laneId: "dddddddd-dddd-4ddd-8ddd-ddddddddddd4",
+      laneId: LANE_A,
       sessionId: SESSION_NEW,
       actorId: USER,
       providerId: "claude-code",
@@ -119,6 +121,31 @@ const lanesBody = (): unknown => ({
       agentStatus: "working",
       coordinationState: "active",
       joinedAt: "2026-10-24T12:30:00.000Z",
+    },
+  ],
+});
+
+/** Two lanes in the one session, so a test can count one replay read each. */
+const twoLanesBody = (): unknown => ({
+  lanes: [
+    {
+      laneId: LANE_A,
+      sessionId: SESSION_NEW,
+      actorId: USER,
+      providerId: "claude-code",
+      capabilities: ["read", "write"],
+      agentStatus: "working",
+      coordinationState: "active",
+      joinedAt: "2026-10-24T12:30:00.000Z",
+    },
+    {
+      laneId: LANE_B,
+      sessionId: SESSION_NEW,
+      actorId: OTHER_USER,
+      providerId: "opencode",
+      agentStatus: "idle",
+      coordinationState: "active",
+      joinedAt: "2026-10-24T12:31:00.000Z",
     },
   ],
 });
@@ -140,7 +167,7 @@ const planBody = (): unknown => ({
       title: "Prove it",
       state: "pending",
       version: 1,
-      laneId: "dddddddd-dddd-4ddd-8ddd-ddddddddddd4",
+      laneId: LANE_A,
     },
   ],
   dependencies: [
@@ -198,6 +225,34 @@ const presenceBody = (): unknown => ({
   ],
 });
 
+/** The lane replay route, as the reader asks for it: from the start, no cursor. */
+const laneEventPath = (laneId: string): string =>
+  `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_NEW}/lanes/${laneId}/events`;
+
+const REPLAY_AT = "2026-10-24T14:58:00.000Z";
+
+/** One stored lane event, as the replay route serves it: the envelope plus the server's two facts. */
+const storedEvent = (
+  laneSequence: number,
+  type: "session_started" | "session_finished",
+  agentState: "running" | "completed",
+) => ({
+  eventId: `99999999-9999-4999-8999-${String(laneSequence).padStart(12, "0")}`,
+  runId: "abababab-abab-4bab-8bab-abababababab",
+  runSequence: laneSequence,
+  laneSequence,
+  type,
+  agentState,
+  occurredAt: REPLAY_AT,
+  recordedAt: REPLAY_AT,
+});
+
+/** One lane's replay page, caught up, in ascending cursor order. */
+const replayBody = (events: readonly ReturnType<typeof storedEvent>[]): unknown => {
+  const cursor = events.at(-1)?.laneSequence ?? 0;
+  return { events, nextCursor: cursor, latest: cursor, caughtUp: true };
+};
+
 /** The body every route serves when the test has not said otherwise. */
 const defaultRoutes = (removedUser?: string): Record<string, unknown> => ({
   [`/v1/workspaces/${WORKSPACE}/sessions`]: sessionsBody(),
@@ -207,6 +262,7 @@ const defaultRoutes = (removedUser?: string): Record<string, unknown> => ({
   [`/v1/workspaces/${WORKSPACE}/activity`]: activityBody(),
   [`/v1/workspaces/${WORKSPACE}/sessions/${SESSION_NEW}/comments`]: commentsBody(),
   [`/v1/workspaces/${WORKSPACE}/presence`]: presenceBody(),
+  [laneEventPath(LANE_A)]: replayBody([storedEvent(1, "session_started", "running")]),
 });
 
 /**
@@ -284,6 +340,12 @@ const read = async (
   return { snapshot: result, requests };
 };
 
+/** The presented row for one lane, so a test can assert on what the surface shows. */
+const laneRow = (snapshot: MissionControlSnapshot, laneId: string) =>
+  deriveMissionControl(snapshot)
+    .sections.find((section) => section.id === "lanes")
+    ?.rows.find((row) => row.id === `lane:${laneId}`);
+
 test("the reader asks for the list first, then the six bodies of the chosen session", async (t) => {
   const { snapshot, requests } = await read(t, defaultRoutes());
 
@@ -298,6 +360,9 @@ test("the reader asks for the list first, then the six bodies of the chosen sess
       `/v1/workspaces/${WORKSPACE}/activity?after=0`,
       `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_NEW}/comments?includeResolved=true`,
       `/v1/workspaces/${WORKSPACE}/presence?sessionId=${SESSION_NEW}`,
+      // The lane ids are only known after the lanes read, so the replay is one
+      // more round trip, after the five.
+      `${laneEventPath(LANE_A)}?after=0`,
     ],
   );
 });
@@ -448,7 +513,7 @@ test("a body this build cannot read is malformed, not a half-filled surface", as
   routes[`/v1/workspaces/${WORKSPACE}/sessions/${SESSION_NEW}/lanes`] = {
     lanes: [
       {
-        laneId: "dddddddd-dddd-4ddd-8ddd-ddddddddddd4",
+        laneId: LANE_A,
         actorId: USER,
         providerId: "x",
         agentStatus: "daydreaming",
@@ -543,4 +608,117 @@ test("a session list this build cannot order is malformed, not a guess", async (
   if (!snapshot.ok) {
     assert.equal(snapshot.failure.kind, "malformed");
   }
+});
+
+test("a lane's row carries the four facts of its last durable event", async (t) => {
+  const { snapshot } = await read(t, defaultRoutes());
+
+  assert.equal(snapshot.ok, true);
+  if (!snapshot.ok) {
+    return;
+  }
+  const row = laneRow(snapshot.value, LANE_A);
+  assert.deepEqual(row?.lastEvent, {
+    type: "session_started",
+    agentState: "running",
+    occurredAt: REPLAY_AT,
+    laneSequence: 1,
+  });
+  // Four facts and no more: the page's detail and changed paths do not ride along.
+  assert.deepEqual(Object.keys(row?.lastEvent ?? {}).sort(), [
+    "agentState",
+    "laneSequence",
+    "occurredAt",
+    "type",
+  ]);
+});
+
+test("a replay after reconnect reproduces the same lane row", async (t) => {
+  // Two reads, two servers, the same served page: the row is a function of the
+  // page, not of anything the first read remembered.
+  const first = await read(t, defaultRoutes());
+  const second = await read(t, defaultRoutes());
+
+  assert.equal(first.snapshot.ok, true);
+  assert.equal(second.snapshot.ok, true);
+  if (!first.snapshot.ok || !second.snapshot.ok) {
+    return;
+  }
+  // Spelled out rather than implied: the row has an event at all.
+  assert.equal(laneRow(first.snapshot.value, LANE_A)?.lastEvent?.laneSequence, 1);
+  assert.deepEqual(laneRow(second.snapshot.value, LANE_A), laneRow(first.snapshot.value, LANE_A));
+});
+
+test("a lane whose replay is gone still shows, with no event and no failure", async (t) => {
+  const routes = defaultRoutes();
+  routes[laneEventPath(LANE_A)] = 404;
+  const { snapshot } = await read(t, routes);
+
+  assert.equal(snapshot.ok, true);
+  if (!snapshot.ok) {
+    return;
+  }
+  const row = laneRow(snapshot.value, LANE_A);
+  assert.ok(row, "the lane row vanished with its replay");
+  assert.equal(row.lastEvent, undefined);
+  // Everything the lanes read said is still on the row: only the event is absent.
+  assert.equal(snapshot.value.lanes[0]?.providerId, "claude-code");
+  assert.equal(snapshot.value.lanes[0]?.agentStatus, "working");
+});
+
+test("a lane whose replay cannot be read fails the read, like its sibling sections", async (t) => {
+  const routes = defaultRoutes();
+  routes[laneEventPath(LANE_A)] = 500;
+  const { snapshot } = await read(t, routes);
+
+  // The same rule the five section reads follow (a 404 is absent, anything else
+  // is a failure): a broken replay is not silently dropped to "no event", which
+  // would paint an unknown last event as a lane that has never reported one.
+  assert.equal(snapshot.ok, false);
+  if (snapshot.ok) {
+    return;
+  }
+  assert.equal(snapshot.failure.kind, "unavailable");
+
+  // A `forbidden` replay is the same answer for the same reason: the credential
+  // may read the session but not this lane, and that is not an absent lane.
+  const refused = await read(t, { ...defaultRoutes(), [laneEventPath(LANE_A)]: 403 });
+  assert.equal(refused.snapshot.ok, false);
+  if (!refused.snapshot.ok) {
+    assert.equal(refused.snapshot.failure.kind, "forbidden");
+  }
+});
+
+test("two lanes ask for exactly two replays, from the start of each lane", async (t) => {
+  const routes = defaultRoutes();
+  routes[`/v1/workspaces/${WORKSPACE}/sessions/${SESSION_NEW}/lanes`] = twoLanesBody();
+  // Two lanes, two different pages: A has finished its run, B has just started.
+  routes[laneEventPath(LANE_A)] = replayBody([
+    storedEvent(1, "session_started", "running"),
+    storedEvent(2, "session_finished", "completed"),
+  ]);
+  routes[laneEventPath(LANE_B)] = replayBody([storedEvent(1, "session_started", "running")]);
+  const { snapshot, requests } = await read(t, routes);
+
+  assert.equal(snapshot.ok, true);
+  if (!snapshot.ok) {
+    return;
+  }
+  const replays = requests.filter((request) => request.url.includes("/events"));
+  assert.equal(replays.length, 2);
+  assert.deepEqual(
+    replays.map((request) => request.url).sort(),
+    [`${laneEventPath(LANE_A)}?after=0`, `${laneEventPath(LANE_B)}?after=0`].sort(),
+  );
+  for (const request of replays) {
+    const query = new URL(request.url, "http://127.0.0.1").searchParams;
+    assert.equal(query.get("after"), "0");
+    // No page size is chosen here: the route's own default is the server's
+    // clamp (`LANE_EVENT_PAGE_LIMIT`), so this build never types a number that
+    // could drift from the one the server enforces.
+    assert.equal(query.get("limit"), null);
+  }
+  // Each lane reads its own page, not the other lane's.
+  assert.equal(laneRow(snapshot.value, LANE_A)?.lastEvent?.laneSequence, 2);
+  assert.equal(laneRow(snapshot.value, LANE_B)?.lastEvent?.laneSequence, 1);
 });
