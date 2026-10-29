@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createMemoryMembershipPort, createMemoryTokenPort } from "../src/adapters/memory.ts";
+import {
+  createMemoryAccountPort,
+  createMemoryChallengePort,
+  createMemoryCredentialPort,
+} from "../src/adapters/memory-credentials.ts";
+import { createRecordingEmailPort } from "../src/credentials/email.ts";
+import { identityPortsOf } from "../src/identity.ts";
 import { MissingConfigurationError, startApi } from "../src/main.ts";
+import { createApiServer } from "../src/server.ts";
 
 /**
  * The composition root's gate.
@@ -66,6 +75,47 @@ test("the server binds loopback when HOST is unset", {
     assert.equal(new URL(started.url).hostname, "127.0.0.1");
   } finally {
     await started.close();
+  }
+});
+
+test("a server wired with the identity group answers sign-in", async () => {
+  // `startApi` refuses without a database, so this builds the server it would
+  // build: the subject is the wiring, not the pool. Without `accountPorts` the
+  // route answers `501 unsupported`; with the group it parses and refuses the
+  // empty body, so a `400` is the observable proof that accounts are composed.
+  const memberships = createMemoryMembershipPort();
+  const accountPorts = identityPortsOf({
+    env: { CODEHAVEN_AUTH_HMAC_KEY: "0123456789abcdef0123456789abcdef" },
+    credentials: {
+      accounts: createMemoryAccountPort(),
+      credentials: createMemoryCredentialPort(),
+      challenges: createMemoryChallengePort(),
+    },
+    email: createRecordingEmailPort(),
+  });
+  // The group is proven present by `identity-composition.test.ts`; this asserts
+  // the server, so a `undefined` here would silently pass a 501.
+  assert.ok(accountPorts !== undefined);
+  const server = createApiServer({
+    ports: {
+      devices: createMemoryTokenPort({ memberships: memberships.memberships }),
+      memberships,
+    },
+    accountPorts,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === "object");
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/v1/auth/sign-in`, {
+      method: "POST",
+    });
+    assert.equal(response.status, 400);
+    const body = (await response.json()) as { readonly code?: string };
+    assert.equal(body.code, "invalid_request");
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 
