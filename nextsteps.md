@@ -38,11 +38,11 @@ launch that consumes a ready lane-start handoff.
 | Packages / apps | 7 / 3 |
 | API routes | **55** |
 | Migrations | **15** (RLS on every tenant table) |
-| Test files | **136** (125 in packages+apps, 11 in `tests/`) |
+| Test files | **147** (136 in packages+apps, 11 in `tests/`) |
 | Unit suite — **Windows, no `DATABASE_URL`, measured 2026-10-28** | **1698 tests — 1575 pass, 50 fail, 0 cancelled, 73 skip** |
-| Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1723 — 1650 pass, 0 fail, 73 skip** (2026-10-28) |
-| Unit suite — **Linux, `DATABASE_URL` set (Docker PostgreSQL 16.15)** | **1735 — 1734 pass, 0 fail, 1 skip**, with `packages/db/test/migrations.test.ts` run on its own — its "empty database" assertion is not isolation-safe (§3.2) |
-| Integration — **Linux, `DATABASE_URL` set** | **60 — 60 pass** (2026-10-28) |
+| Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1784 — 1707 pass, 0 fail, 77 skip** (2026-10-29, node `v26.7.0`) |
+| Unit suite — **Linux, `DATABASE_URL` set (Docker PostgreSQL 16)** | **1784 — 1782 pass, 1 fail, 1 skip** (2026-10-29), the failure being the known isolation one in `packages/db/test/migrations.test.ts`, which is **25/25 alone on a fresh database** (§3.2) |
+| Integration — **Linux, `DATABASE_URL` set** | **60 — 60 pass** (2026-10-29) |
 | Live adapters — **Windows, `DATABASE_URL` set** | **121 — 121 pass, 0 fail** (2026-10-28) |
 | Integration — **Windows** | 60 — 46 pass, 14 fail (the Unix socket) |
 | Integration — **Linux CI** | 60 — 60 pass |
