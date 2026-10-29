@@ -55,7 +55,7 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 | | |
 |---|---|
 | Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.5, CP6.1–CP6.2 landed** · CP5.6, CP5.8, CP6.3+, CP7 surface, CP8 not started |
-| **E8.2 — the loop** | **in flight on `e8.2-first-watched-run`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2) and the surface (E.1–E.2) landed. **E.3 (a person watching a run) is open and manual**, gated on fetching the replay and on `accountPorts`. `nextsteps.md` §3.1 is the list |
+| **E8.2 — the loop** | **in flight on `e8.2-first-watched-run`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. `nextsteps.md` §3.1 is the list |
 | MVP | **~47% by scope, 0% demonstrated end to end** |
 | The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI |
 | Tests | **branch `e8.2-first-watched-run`, Linux, 2026-10-28** — 1723 unit (1650 pass, 73 skip) without `DATABASE_URL`; 1735 with it (1734 pass, 1 skip, one file run separately); 60/60 integration. Full detail and the Windows record: `nextsteps.md` §1 |
@@ -73,20 +73,23 @@ The order is argued in `nextsteps.md` §4 and, for the slice in flight, in
 `nextsteps.md` §4** ("the first four things to do next"); the midpoint handoff is history now that its
 sixteen tasks have landed.
 
-1. **E.2b — the surface fetches a replay.** `createControlPlaneReader` passes no `laneEvents`, so a lane
-   row shows no durable event even though the reader and the mapping are proven.
-2. **`accountPorts` in `apps/api/src/main.ts`** — `/v1/auth/sign-in` answers `501` on a real server, so
-   the seeded account cannot be signed into.
-3. **E.3 — a person watching a run**, which is the only E8.2 task left, and **cannot be closed by an
-   agent**.
-4. **CP5.6** — Codex and Claude, each with a disclosed matrix. `docs/compatibility/opencode-acp.md`
+1. **E.3 — a person watching a run**, which is the only E8.2 task left, and **cannot be closed by an
+   agent**. Nothing on the code side blocks it: sign-in, the workspace at role `owner`, the open
+   session, one lane and a replay page are proven over HTTP. The runbook is
+   `docs/evidence/2026-10-28-e8.2e-surface.md`.
+2. **CP5.6** — Codex and Claude, each with a disclosed matrix. `docs/compatibility/opencode-acp.md`
    records what OpenCode's ACP interface actually offers, flag by flag, from a real probe. **Use that
    document instead of guessing from the provider's marketing.**
+3. **A real email provider** — the identity group's delivery port is a recorder, so a production
+   deployment with a key is refused at startup rather than promising a code it cannot send. Choosing
+   the provider is a person's decision.
+4. **A realtime lane stream** — the extension holds a ticket and no lane consumes it, so a row refreshes
+   on a read, not when an event lands.
 
 **Done, so do not re-plan it:** CP5.5, CP5.7's approval gate, CP6.1–6.2, E8.2 checkpoint 0, the
 approval gate at the process port, the API composition root and the schema path, the CP5.5 honesty
 lane, the whole-branch review and the checkpoint A bundle, and E8.2's launch, producer, seed, durable
-lane-event port and surface tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2, P.1).
+lane-event port, surface and identity tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2b, P.1).
 
 ---
 

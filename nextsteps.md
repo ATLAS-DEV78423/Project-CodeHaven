@@ -271,13 +271,21 @@ see `progress.md` §6.40)
       each name their own next action (E.1)
 - [P] **the read side exists** — `readLaneEvents` parses the replay page through the contract and the
       wire projects one lane's latest event to `type`, `agentState`, `occurredAt`, `laneSequence` (E.2)
-- [ ] **nothing fetches a replay yet** — `createControlPlaneReader` passes no `laneEvents`, so a live
-      row shows no durable event. The reader and the mapping are proven; the call is not written. This
-      is E.2b and the next task: it adds a second round trip (lane ids are only known after the lanes
-      read), one GET per lane, and a rule for a lane whose replay read fails
-- [ ] **`/v1/auth/sign-in` answers `501` on a real server** — `main.ts` passes no `accountPorts`. The
-      seed's account exists and the service is proven, but nobody can sign in through the API. This is
-      the first thing that blocks a person from watching a run
+- [P] **nothing fetches a replay yet** — corrected: the reader now fetches each lane's replay after the
+      lanes read (ids are only known then), one GET per lane at the route's own limit, into the wire's
+      `laneEvents`. A 404 is an absent replay and the row keeps its other facts; any other failure fails
+      the read, as the sibling reads do. Proven against fake routes
+- [P] **`/v1/auth/sign-in` answers `501` on a real server** — corrected: `main.ts` composes
+      `accountPorts` from the same three credential stores the routes use, keyed by
+      `CODEHAVEN_AUTH_HMAC_KEY` (blank = absent, so the routes keep answering `501`; under 32 characters
+      refused without echoing it; a recorder delivery port in production refused rather than shipping a
+      code into an array). **Proven against a real server**: `200` with a session, `401` for a wrong
+      password, then `/v1/workspaces` `200` at role `owner`
+- [P] **the seeded session had no lane** — so neither the preview nor the start could proceed
+      (`startLane` names the lane the session list showed it). The seed now joins one through the same
+      service the route calls, and a re-join by the claim's own actor is the same claim rather than a
+      conflict — without that, every lane a person could see was impossible to start. **Proven over
+      HTTP**: one lane `idle`/`active` and a `200` caught-up empty replay page
 - [P] **a final whole-branch review** of `cc59006c..HEAD` — `review-whole-branch.md`: 0 blockers,
       0 majors, 4 minors, 5 nits
 - [P] the checkpoint A evidence bundle (`docs/evidence/2026-10-28-e8.2a-approval.md`) — all three
@@ -333,8 +341,7 @@ see `progress.md` §6.40)
 - [W] **Adapter events ↔ API.** ADR-0009's dedicated durable lane-event route exists and is tested:
       migration `0015_lane_events`, the service, the `lane-events` routes, the memory adapter, and now
       the Postgres adapter against a live database. A run posts its envelopes to it, in order, once
-      (C.1–C.3). What remains is the read side's caller: nothing fetches a replay for the surface to
-      show (E.2b).
+      (C.1–C.3), and the surface now fetches each lane's replay and paints the latest event (E.2b).
 - [ ] **Coordination engine ↔ lane UI.** The model exists; no surface reads it.
 - [ ] **Memory proposals ↔ review queue.** The fabric can hold a proposal; nothing reviews it.
 - [P] **Worktree ↔ lane.** CP6.2 metadata persistence, a no-fallback provisioning seam, and the
@@ -357,39 +364,41 @@ into the four seams that actually block it.
 | Wave | Slices | Why this order | Gate |
 |---|---|---|---|
 | **1** | **CP5.5** ∥ CP5.7 ∥ CP6.1–6.2 | a real provider, a surface, a worktree — they share no files | **landed, with four seams unplugged (§6.38)** |
-| **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **18/19 tasks landed**; **E.3 open and manual**, gated on two small seams: E.2b (fetch the replay) and `accountPorts` in `main.ts` (§6.40) |
+| **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **18/19 tasks landed**; **E.3 open and manual**, and nothing else blocks it: the replay, `accountPorts` and the seed's lane are landed and proven over HTTP (§6.40) |
 | **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | a diff applies, a conflict recovers |
 | **4** | CP7 | the collaboration loop, on real lanes and real Git | an approved memory reaches a running agent |
 | **5** | CP8 | hardening, two clients, release | a stranger can install it |
 
-**The first four things to do next — as of 2026-10-28, in this order**
+**The first four things to do next — as of 2026-10-29, in this order**
 
-1. **E.2b — fetch the replay.** `createControlPlaneReader` must pass a `laneEvents` payload: read the
-   lanes, then one `readLaneEvents` per lane id, and decide what a lane whose replay read fails shows.
-   Until this lands, a row has no durable event even though the reader and the mapping are proven.
-2. **`accountPorts` in `main.ts`.** `/v1/auth/sign-in` answers `501` today, so the seeded account cannot
-   be signed into through the API. Do not invent an OTP HMAC secret; find the one the identity group
-   expects and wire it deliberately.
-3. **E.3 — the first watched run.** A person, a display, an agent started by the product, an event
+1. **E.3 — the first watched run.** A person, a display, an agent started by the product, an event
    arriving on a lane row. **Manual; no agent can close it, and it must never be ticked on an agent's
-   report.**
-4. **CP5.6** — Codex and Claude, each with a disclosed matrix, from `docs/compatibility/opencode-acp.md`
+   report.** Everything it needs is landed and proven over HTTP: sign-in, the workspace at role
+   `owner`, the open session, one lane, and a replay page. The runbook is
+   `docs/evidence/2026-10-28-e8.2e-surface.md`.
+2. **CP5.6** — Codex and Claude, each with a disclosed matrix, from `docs/compatibility/opencode-acp.md`
    rather than from a provider's marketing.
+3. **A real email provider.** The identity group's delivery port is a recorder, so a deployment with
+   `NODE_ENV=production` and a key is refused at startup rather than promising a code it cannot send.
+   Choosing the provider is a product decision, not a wiring task.
+4. **A realtime lane stream.** The extension holds a ticket; no lane consumes it, so the row refreshes
+   when a read happens and not when an event lands. This is what makes a watched run *live* rather than
+   polled.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
 every number with its platform), the approval gate at the process port (A.1, A.2, B.1), the API
 composition root and the schema path (D.0, D.1), CP5.5's honesty lane (X.1, X.2), the whole-branch
-review and the checkpoint A bundle, and E8.2's launch, producer, seed, durable port and surface tasks
-(B.2, C.1–C.3, D.2–D.3, E.1–E.2, P.1).
+review and the checkpoint A bundle, and E8.2's launch, producer, seed, durable port, surface and
+identity tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2, E.2b, P.1).
 
 ---
 
 ## 5. Blocked on a person, not on work
 
-- [ ] **The first watched run (E.3).** Two work items come first — E.2b (the surface fetches a replay)
-      and `accountPorts` in `main.ts` (so a person can sign in) — and then a person with a display. It
-      has not happened. **It must never be ticked on an agent's report**, and no document may claim a
-      demonstrated run before someone has seen one.
+- [ ] **The first watched run (E.3).** Nothing on the code side blocks it any more — the replay fetch,
+      the identity group and the seeded lane are landed and proven over HTTP (§3.1) — so all that
+      remains is a person with a display. It has not happened. **It must never be ticked on an agent's
+      report**, and no document may claim a demonstrated run before someone has seen one.
 - [ ] **CI cannot be a required check.** `gh api …/branches/main/protection` →
       `403 Upgrade to GitHub Pro or make this repository public`. The repo is private on a Free plan.
       Three ways out: make it public, upgrade the plan, or gate inside the workflow. Until one
