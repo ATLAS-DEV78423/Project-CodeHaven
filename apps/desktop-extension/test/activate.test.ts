@@ -8,6 +8,7 @@ import type {
   AgentStopResult,
   BridgeAgentEvent,
   IndexHit,
+  LaneEventEnvelope,
   LaneWorktreeMetadata,
   WorktreeCreatePayload,
   WorktreeCreateResult,
@@ -18,6 +19,7 @@ import type {
   ApiClient,
   ApiFailure,
   ApiLane,
+  ApiLaneEventAck,
   ApiLaneWorktree,
   ApiResult,
   ApiSession,
@@ -355,12 +357,15 @@ const createFakeApi = (
     joinLane?: ApiResult<ApiLane>;
     /** What the worktree attachment answers. Default: a refusal this suite ignores. */
     attach?: ApiResult<ApiLaneWorktree>;
+    /** What the lane-event route answers. Default: the event is accepted. */
+    appendLaneEvent?: ApiResult<ApiLaneEventAck>;
   } = {},
 ) => {
   const calls: string[] = [];
   const sent = {
     joinBodies: [] as JoinLaneRequest[],
     attached: [] as LaneWorktreeMetadata[],
+    laneEvents: [] as LaneEventEnvelope[],
   };
   const client: ApiClient = {
     signIn: async () => {
@@ -414,10 +419,16 @@ const createFakeApi = (
       sent.joinBodies.push(body);
       return script.joinLane ?? { ok: false, failure: { kind: "invalid", message: "unused" } };
     },
-    appendLaneEvent: async () => ({
-      ok: false,
-      failure: { kind: "invalid", message: "unused" },
-    }),
+    appendLaneEvent: async (_token, _workspaceId, _sessionId, _laneId, envelope) => {
+      calls.push(`event:${envelope.runSequence}`);
+      sent.laneEvents.push(envelope);
+      return (
+        script.appendLaneEvent ?? {
+          ok: true,
+          value: { laneSequence: sent.laneEvents.length, recordedAt: envelope.occurredAt },
+        }
+      );
+    },
   };
   return { client, calls, sent };
 };
@@ -1656,6 +1667,70 @@ test("starting a previewed lane joins, provisions, attaches, launches, and says 
   assert.equal(agent.starts.length, 1);
   assert.equal(agent.starts[0]?.workspaceRoot, WORKTREE_PATH);
   assert.equal(agent.starts[0]?.instructions, EMPTY_PACKAGE.renderedInstructions);
+
+  // The run's events reached the durable route: the command returned at once, so
+  // the posts settle a turn later — and a delivered event says nothing.
+  await flush();
+  assert.deepEqual(
+    api.sent.laneEvents.map((event) => event.runSequence),
+    [1],
+  );
+  assert.equal(fake.callsOf("showWarning").length, 0);
+  fake.controller.dispose();
+});
+
+test("a run whose events cannot be reported says so once, and never what the server answered", async () => {
+  const agent = agentAdapterFactory();
+  const fake = previewSetup(
+    {
+      joinLane: { ok: true, value: JOINED_LANE },
+      attach: {
+        ok: true,
+        value: {
+          laneId: JOINED_LANE.laneId,
+          sessionId: JOINED_LANE.sessionId,
+          worktree: {
+            label: "lane",
+            branch: "codehaven/session/lane",
+            baseCommit: "0123456789abcdef0123456789abcdef01234567",
+            state: "ready",
+          },
+        },
+      },
+      appendLaneEvent: {
+        ok: false,
+        failure: { kind: "unavailable", message: "the server could not be reached" },
+      },
+    },
+    { approve: true, adapterFactory: agent.factory },
+  );
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  await fake.run(COMMAND_IDS.startLane);
+
+  // The command confirmed the launch before the run's tail settled: it does not
+  // wait for a run that lasts as long as the agent works.
+  const readyAt = fake.calls.findIndex(
+    (call) => call.name === "showInformation" && /running in the lane's worktree/.test(call.message),
+  );
+  assert.ok(readyAt >= 0, "the launch was never confirmed");
+
+  await flush();
+
+  const warnings = fake.callsOf("showWarning").map((call) => call.message);
+  // One fixed sentence, once: not the client's kind sentence, not the failure
+  // the route sent back.
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0] ?? "", /could not be reported/);
+  assert.equal(warnings[0]?.includes("could not be reached"), false);
+  assert.equal(warnings[0]?.includes(WORKTREE_PATH), false);
+
+  // The warning came after the confirmation: had the command waited for the
+  // run's tail, it would have held the confirmation for the length of the run.
+  const warnedAt = fake.calls.findIndex((call) => call.name === "showWarning");
+  assert.ok(warnedAt > readyAt);
   fake.controller.dispose();
 });
 

@@ -19,10 +19,19 @@ export const toLaneEventEnvelopes = (input: {
   readonly runId: RunId;
   readonly events: readonly AgentEvent[];
   readonly eventId: () => EventId;
+  /**
+   * The number the first event in this batch carries, minus one.
+   *
+   * A stream is posted one event at a time, so the producer cannot map the whole
+   * run in one call; the offset lets it map a single event without re-deriving
+   * the sequence of every event before it. Absent means a batch that starts the
+   * run.
+   */
+  readonly startSequence?: number;
 }): readonly LaneEventEnvelope[] =>
   input.events.map((event, index) => ({
     eventId: input.eventId(),
     runId: input.runId,
-    runSequence: index + 1,
+    runSequence: (input.startSequence ?? 0) + index + 1,
     ...event,
   }));

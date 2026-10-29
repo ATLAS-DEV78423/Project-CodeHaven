@@ -1,7 +1,7 @@
 import type { AgentAdapter, AgentProcessPort } from "@codehaven/agent-core";
 import { createOpenCodeAdapter } from "@codehaven/agent-core";
 import type { AgentStartMemoryPackage, ContextPreview } from "@codehaven/context-core";
-import type { AgentEvent, IndexHit, WorkspaceId } from "@codehaven/contracts";
+import type { IndexHit, WorkspaceId } from "@codehaven/contracts";
 import {
   collectLocalWorkspaceState,
   type WorkspaceStateFailureReason,
@@ -173,6 +173,16 @@ const PREVIEW_REQUIRED_MESSAGE =
   "Preview this lane's context first — the agent is told exactly what you reviewed.";
 
 /**
+ * What the lane-start command says when the run's events could not be recorded.
+ *
+ * A run whose events the durable route refused is still running; what is lost is
+ * the history of it. One sentence, fixed: the failure the client reported is a
+ * kind, and neither it nor anything the provider said is shown.
+ */
+const EVENTS_UNREPORTED_MESSAGE =
+  "The agent's events could not be reported, so this lane's history is incomplete.";
+
+/**
  * What the lane-start command says when a phase failed.
  *
  * One sentence per phase, and the phase is the point: "could not be verified"
@@ -275,27 +285,6 @@ export const activateShell = (
     options.adapterFactory ??
     ((port: AgentProcessPort) =>
       createOpenCodeAdapter({ process: port, platform: globalThis.process.platform, env: hostEnv }));
-
-  /**
-   * Read a run's event stream to its end, and drop what it says.
-   *
-   * The stream has to be read by somebody: a run whose events nobody drains is a
-   * run this client cannot see finish, and the adapter's queue grows for as long
-   * as it runs. C.3 posts these envelopes and E.2 paints them into the lane
-   * surface; until then the drain is here and the events go no further.
-   */
-  const drainLaneEvents = (events: AsyncIterable<AgentEvent>): void => {
-    void (async () => {
-      try {
-        for await (const event of events) {
-          void event;
-        }
-      } catch {
-        // A stream that breaks is the run's own failure, and the surface that
-        // shows it is E.2's. Nothing here can report it without inventing one.
-      }
-    })();
-  };
 
   /**
    * The account, when this build has a server.
@@ -918,10 +907,10 @@ export const activateShell = (
       confirm: (presentation) => host.confirmLaunch(presentation),
       hostEnv,
     });
-    if (disposed) {
-      return;
-    }
     if (!result.ok) {
+      if (disposed) {
+        return;
+      }
       // A lane phase keeps its own fixed sentence: the phase is what tells a
       // person whether something was created on this machine. A launch refusal
       // already carries its own, and "not approved" is a decision rather than a
@@ -931,9 +920,22 @@ export const activateShell = (
       );
       return;
     }
+    // The run is long-lived and this command is not: the posts settle after it
+    // returns, so nothing here waits for them — but a run whose events could not
+    // be recorded says so, once, rather than leaving a lane that looks live. The
+    // handler is attached even when the shell has gone away: a rejection nobody
+    // holds is a rejection the process throws away by crashing.
+    void result.posted.catch(() => {
+      if (disposed) {
+        return;
+      }
+      host.showWarning(EVENTS_UNREPORTED_MESSAGE);
+    });
+    if (disposed) {
+      return;
+    }
     // The handoff's cwd stays in-process: the launch used it, and an absolute
     // local path is not something this surface shows or sends.
-    drainLaneEvents(result.events);
     host.showInformation(LANE_START_READY_MESSAGE);
   });
 

@@ -8,6 +8,7 @@ import type {
   AgentLaunchResult,
   AgentStopResult,
   BridgeAgentEvent,
+  LaneEventEnvelope,
   LaneId,
   ProviderId,
   SessionId,
@@ -18,11 +19,12 @@ import type {
 } from "@codehaven/contracts";
 import type {
   ApiLane,
+  ApiLaneEventAck,
   ApiLaneWorktree,
   ApiResult,
   JoinLaneRequest,
 } from "../src/session/api-client.ts";
-import { runLane } from "../src/session/lane-run.ts";
+import { LaneEventsUnreported, runLane } from "../src/session/lane-run.ts";
 
 /**
  * The lane run: provision, then launch, from the package the preview produced.
@@ -40,6 +42,27 @@ const BASE = "0123456789abcdef0123456789abcdef01234567";
 const CWD = "/home/ada/.codehaven/worktrees/lane";
 const AGENT_STARTED = "2026-01-01T00:00:00.000Z";
 const ACCESS_TOKEN = "access-token-value";
+
+/** Three events of one run, so the loop has a first, a middle and a last. */
+const STARTED: AgentEvent = {
+  type: "session_started",
+  agentState: "running",
+  occurredAt: AGENT_STARTED,
+};
+
+const PROGRESS: AgentEvent = {
+  type: "progress_summary",
+  agentState: "running",
+  occurredAt: AGENT_STARTED,
+  detail: "reading the plan",
+};
+
+const FINISHED_OK: AgentEvent = {
+  type: "session_finished",
+  agentState: "completed",
+  occurredAt: AGENT_STARTED,
+  detail: "completed",
+};
 
 const CAPABILITIES: AgentCapabilities = {
   structuredEvents: false,
@@ -112,11 +135,11 @@ const joined = (): ApiLane => ({
 });
 
 /** A minimal adapter: it launches through its port, as a real one does. */
-const fakeAdapter = (options: { readonly launchWith?: AgentProcessPort } = {}) => {
+const fakeAdapter = (
+  options: { readonly launchWith?: AgentProcessPort; readonly events?: readonly AgentEvent[] } = {},
+) => {
   const starts: AgentStartInput[] = [];
-  const events: readonly AgentEvent[] = [
-    { type: "session_started", agentState: "running", occurredAt: AGENT_STARTED },
-  ];
+  const events: readonly AgentEvent[] = options.events ?? [STARTED];
   const adapter: AgentAdapter = {
     providerId: "generic" as ProviderId,
     detect: async () => ({ available: true }),
@@ -165,11 +188,15 @@ const setup = (
   script: {
     readonly join?: ApiResult<ApiLane>;
     readonly list?: WorktreeListResult;
+    /** The post that fails, counting from zero. Every other post is accepted. */
+    readonly failAt?: number;
   } = {},
 ) => {
   const order: string[] = [];
   const frames: Array<{ executable: string; args: string[]; cwd: string }> = [];
   const joinBodies: JoinLaneRequest[] = [];
+  /** Every envelope the run offered to the durable route, in the order offered. */
+  const posts: LaneEventEnvelope[] = [];
 
   const worktree = {
     createWorktree: async (payload: WorktreeCreatePayload): Promise<WorktreeCreateResult> => {
@@ -200,6 +227,23 @@ const setup = (
         value: { laneId: LANE, sessionId: SESSION, worktree: WORKTREE_METADATA },
       };
     },
+    appendLaneEvent: async (
+      _accessToken: string,
+      _workspaceId: string,
+      _sessionId: string,
+      _laneId: string,
+      envelope: LaneEventEnvelope,
+    ): Promise<ApiResult<ApiLaneEventAck>> => {
+      const attempt = posts.length;
+      posts.push(envelope);
+      if (script.failAt === attempt) {
+        return {
+          ok: false,
+          failure: { kind: "unavailable", message: "the server could not be reached" },
+        };
+      }
+      return { ok: true, value: { laneSequence: attempt + 1, recordedAt: envelope.occurredAt } };
+    },
   };
 
   const transport = {
@@ -229,6 +273,7 @@ const setup = (
     order,
     frames,
     joinBodies,
+    posts,
     bridge,
     input: {
       lane: {
@@ -281,15 +326,14 @@ test("the agent is told the previewed instructions, never the package", async ()
   assert.deepEqual(fake.order, ["join", "create", "verify", "attach", "launch"]);
   assert.deepEqual(fake.frames, [{ executable: "/usr/bin/opencode", args: ["acp"], cwd: CWD }]);
 
-  // The stream the run produced is handed to the caller, undrained.
-  const seen: AgentEvent[] = [];
-  for await (const event of result.events) {
-    seen.push(event);
-  }
+  // The run owns its stream: the caller reads the count it delivered, and there
+  // is no second reader to hand the stream to.
+  assert.equal(await result.posted, 1);
   assert.deepEqual(
-    seen.map((event) => event.type),
+    fake.posts.map((event) => event.type),
     ["session_started"],
   );
+  assert.equal("events" in result, false);
 });
 
 test("a denied approval refuses in the launch phase and starts no process", async () => {
@@ -310,9 +354,95 @@ test("a denied approval refuses in the launch phase and starts no process", asyn
   assert.equal(result.phase, "launch");
   assert.match(result.message, /not approved/i);
   assert.equal("events" in result, false);
+  // A lane no agent started has no events, so nothing was offered to the route.
+  assert.equal(fake.posts.length, 0);
   // Nothing reached the bridge, and the person was asked about the exact command.
   assert.equal(fake.frames.length, 0);
   assert.deepEqual(presented, [{ executable: "/usr/bin/opencode", args: ["acp"], cwd: CWD }]);
+});
+
+test("a run posts one envelope per event, in stream order and once each", async () => {
+  const fake = setup();
+
+  const result = await runLane({
+    ...fake.input,
+    adapterFactory: () => fakeAdapter({ events: [STARTED, PROGRESS, FINISHED_OK] }).adapter,
+    confirm: async () => true,
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  // Every event was delivered, and the tail says how many.
+  assert.equal(await result.posted, 3);
+  assert.deepEqual(
+    fake.posts.map((event) => event.runSequence),
+    [1, 2, 3],
+  );
+  assert.deepEqual(
+    fake.posts.map((event) => event.type),
+    ["session_started", "progress_summary", "session_finished"],
+  );
+  // One idempotency key per event: a retry inside this process reuses it, and a
+  // second event with the same key would be stored as the first one.
+  assert.equal(new Set(fake.posts.map((event) => event.eventId)).size, 3);
+
+  // There is no status call: the service projects the lane's status from these
+  // states — running is "working", completed is "idle" (ADR-0009 §4).
+  assert.deepEqual(
+    fake.posts.map((event) => event.agentState),
+    ["running", "running", "completed"],
+  );
+
+  // The run id is ours, minted here: the adapter's own process handle is a
+  // plain string for a provider run and must not be mistaken for this identity.
+  assert.equal(
+    fake.posts.every((event) => event.runId === result.runId),
+    true,
+  );
+  assert.match(result.runId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.notEqual(result.runId, "run-1");
+
+  // A second execution is a different run, even against the same lane.
+  const other = setup();
+  const second = await runLane({
+    ...other.input,
+    adapterFactory: () => fakeAdapter().adapter,
+    confirm: async () => true,
+  });
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  assert.notEqual(second.runId, result.runId);
+});
+
+test("a post that fails stops the loop, and the run's tail rejects with one fixed sentence", async () => {
+  // The second event is the one the route refuses.
+  const fake = setup({ failAt: 1 });
+
+  const result = await runLane({
+    ...fake.input,
+    adapterFactory: () => fakeAdapter({ events: [STARTED, PROGRESS, FINISHED_OK] }).adapter,
+    confirm: async () => true,
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  await assert.rejects(result.posted, (error: unknown) => {
+    assert.ok(error instanceof LaneEventsUnreported);
+    // The failure is one fixed sentence: not the client's kind sentence, not a
+    // server body, and nothing the provider said.
+    assert.match(error.message, /could not be recorded/i);
+    assert.equal(error.message.includes("could not be reached"), false);
+    return true;
+  });
+
+  // The third event was never offered: continuing would post a sequence with a
+  // hole in it, which is a lane the surface reports as running forever.
+  assert.deepEqual(
+    fake.posts.map((event) => event.runSequence),
+    [1, 2],
+  );
 });
 
 test("a refused join reports the join phase and builds no adapter", async () => {

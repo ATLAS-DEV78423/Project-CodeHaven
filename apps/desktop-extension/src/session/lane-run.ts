@@ -1,13 +1,16 @@
+import { randomUUID } from "node:crypto";
 import type { AgentAdapter, AgentProcessPort, AgentRefusalReason } from "@codehaven/agent-core";
 import type { AgentStartMemoryPackage } from "@codehaven/context-core";
-import type { AgentEvent } from "@codehaven/contracts";
+import type { EventId, RunId } from "@codehaven/contracts";
 import { type AgentTransportBridge, launchLaneAgent } from "./agent-transport.ts";
+import type { ApiClient } from "./api-client.ts";
+import { toLaneEventEnvelopes } from "./lane-events-producer.ts";
 import { type LaneStartFailurePhase, type StartLaneInput, startLane } from "./lane-start.ts";
 import type { LaunchApprovalPresentation } from "./launch-approval.ts";
 import type { LaneStartHandoff, WorktreeProvisionBridge } from "./worktree-provisioning.ts";
 
 /**
- * The lane run: provision the worktree, then start an agent in it.
+ * The lane run: provision the worktree, start an agent in it, and feed the lane.
  *
  * THE INSTRUCTIONS ARE THE ONES A PERSON REVIEWED
  *
@@ -24,17 +27,43 @@ import type { LaneStartHandoff, WorktreeProvisionBridge } from "./worktree-provi
  * `startLane` reports, plus `launch`. Nothing here retries a step that failed:
  * a lane that could not be joined has no worktree, and a launch that was not
  * approved has no process.
+ *
+ * THE RUN OWNS ITS OWN STREAM
+ *
+ * Once the agent is running, the run reads its events and posts each one to the
+ * lane. It is the only reader: a second consumer would either duplicate the
+ * post or silently take half the stream, so the stream is not handed out and
+ * the delivery happens behind `posted`.
  */
 
 /** The phases a lane run can fail in, in the order they run. */
 export type LaneRunFailurePhase = LaneStartFailurePhase | "launch";
 
+/**
+ * What a run's tail rejects with when its events could not be recorded.
+ *
+ * The message is fixed and carries no provider text, no server body and no id:
+ * a post that failed is a fact about delivery, and the surface that shows it
+ * says the same sentence to everyone. `phase` names where the run stopped, so a
+ * caller can report the failure without parsing prose.
+ */
+export class LaneEventsUnreported extends Error {
+  readonly phase = "events" as const;
+
+  constructor() {
+    super("The lane's events could not be recorded.");
+    this.name = "LaneEventsUnreported";
+  }
+}
+
 export type LaneRunResult =
   | {
       readonly ok: true;
       readonly handoff: LaneStartHandoff;
-      /** The adapter's own stream for the run, for whoever consumes events. */
-      readonly events: AsyncIterable<AgentEvent>;
+      /** The CodeHaven run id this execution is recorded under (ADR-0009 §4). */
+      readonly runId: RunId;
+      /** Resolves with the count delivered, and rejects on the first failure. */
+      readonly posted: Promise<number>;
     }
   | { readonly ok: false; readonly phase: LaneRunFailurePhase; readonly message: string };
 
@@ -58,7 +87,7 @@ export const LAUNCH_REFUSED: Readonly<Record<"approval_denied" | AgentRefusalRea
 /** Everything one lane run needs, all of it supplied by the composition root. */
 export type RunLaneInput = {
   /**
-   * The lane to start.
+   * The lane to start, and the route its events are posted to.
    *
    * Its bridge is both the provisioning seam and the agent transport: the same
    * connection creates and verifies the worktree and starts the process in it,
@@ -66,6 +95,13 @@ export type RunLaneInput = {
    */
   readonly lane: StartLaneInput & {
     readonly bridge: WorktreeProvisionBridge & AgentTransportBridge;
+    /**
+     * The client the run feeds the lane through.
+     *
+     * A start only joins and attaches, so `StartLaneInput` asks for those two;
+     * a run also appends events, so it needs the same client's append.
+     */
+    readonly client: StartLaneInput["client"] & Pick<ApiClient, "appendLaneEvent">;
   };
   /**
    * The package the person reviewed in the context preview.
@@ -107,5 +143,58 @@ export const runLane = async (input: RunLaneInput): Promise<LaneRunResult> => {
     return { ok: false, phase: "launch", message: LAUNCH_REFUSED[launch.reason] };
   }
 
-  return { ok: true, handoff: lane.handoff, events: launch.events };
+  // Ours, not the provider's: `AgentRun.runId` names a provider process, while
+  // the branded id is what these events are recorded under, fresh per
+  // execution — a resumed run is a new one (ADR-0009 §4).
+  const runId = randomUUID() as RunId;
+  // Minted once per event, so a retry inside this process carries the same
+  // idempotency key and a later run carries a new one.
+  const eventId = (): EventId => randomUUID() as EventId;
+
+  /**
+   * Post the stream, one envelope at a time, and stop at the first refusal.
+   *
+   * The loop belongs to the run, not to the caller: an event nothing posts is
+   * an event the lane never sees, and a dropped one leaves a lane the surface
+   * reports as running forever. Each post is awaited before the next event is
+   * read, so the route's order is the stream's order, and a failure ends the
+   * loop rather than making the gap permanent with the next post.
+   */
+  const posted = (async (): Promise<number> => {
+    let delivered = 0;
+    try {
+      for await (const event of launch.events) {
+        const envelope = toLaneEventEnvelopes({
+          runId,
+          events: [event],
+          eventId,
+          startSequence: delivered,
+        })[0];
+        if (envelope === undefined) {
+          // One event in, one envelope out; refusing to post is the only honest
+          // answer if that ever stopped being true.
+          throw new LaneEventsUnreported();
+        }
+        const ack = await input.lane.client.appendLaneEvent(
+          input.lane.accessToken,
+          lane.handoff.workspaceId,
+          lane.handoff.sessionId,
+          lane.handoff.laneId,
+          envelope,
+        );
+        if (!ack.ok) {
+          throw new LaneEventsUnreported();
+        }
+        delivered += 1;
+      }
+    } catch {
+      // A refused post and a stream that broke are one answer to the caller: the
+      // run's events are not all recorded. Neither the server's answer nor the
+      // provider's own error travels out of here.
+      throw new LaneEventsUnreported();
+    }
+    return delivered;
+  })();
+
+  return { ok: true, handoff: lane.handoff, runId, posted };
 };
