@@ -3,8 +3,10 @@
  *
  * The contract is six methods and a capability manifest; the fake is a scripted
  * provider that makes the ten roadmap scenarios repeatable. Nothing here starts
- * a process: launching is the bridge's job (CP5.4), and a real provider's
- * adapter is CP5.5–5.6.
+ * a process: launching is the bridge's job (CP5.4). Three real adapters are
+ * exported beside the fake — OpenCode (CP5.5, ACP), Codex and Claude Code
+ * (CP5.6, line-delimited JSON) — and each declares only what its documented
+ * interface was shown to offer.
  */
 
 export {
@@ -27,6 +29,8 @@ export {
   eventAllowedBy,
   REQUIRED_CAPABILITY,
 } from "./adapter.ts";
+export { createClaudeAdapter, resolveClaudeExecutable } from "./claude.ts";
+export { createCodexAdapter, resolveCodexExecutable } from "./codex.ts";
 export {
   createFakeAdapter,
   type FakeControl,
@@ -35,5 +39,6 @@ export {
   type FakeStep,
   fakeScripts,
 } from "./fake-provider.ts";
+export { jsonLines, MAX_NDJSON_LINE, NdjsonError } from "./ndjson.ts";
 export { createOpenCodeAdapter, resolveOpenCodeExecutable } from "./opencode.ts";
 export type { AgentProcess, AgentProcessLaunch, AgentProcessPort } from "./process.ts";

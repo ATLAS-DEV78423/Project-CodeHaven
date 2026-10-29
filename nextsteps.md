@@ -203,8 +203,35 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
       fails under the product environment, and the pre-existing live test failed too). The transport
       carries ACP; the provider's completion is unexplained
 
-**CP5.6 — Codex and Claude adapters** with disclosed matrices
-- [ ] two more providers, or an honest "not supported" row per flag
+**CP5.6 — Codex and Claude adapters** with disclosed matrices (written and tested; **no provider run
+observed**, and neither is selected by the product yet)
+- [W] **Codex** — `packages/agent-core/src/codex.ts`: `codex exec --json` JSONL → the normalized
+      seven; `detect` runs `codex --version` through the process port; `start` is an argument array
+      (`exec --json -s workspace-write -C <cwd> -- <instructions>`), `resume` addresses the stored
+      thread id and sets the sandbox through a config override (`exec resume` has no `-s`); `send`
+      refuses both kinds; `stop` terminates the process and says what that means. Event shapes are
+      **documented** (tag `rust-v0.163.0`, developers.openai.com), not observed
+- [P] **the measured fact that shaped both adapters** — the bridge's interactive transport keeps the
+      agent's stdin as an open pipe (ACP needs it), and `codex exec` **waits for that pipe's EOF**
+      before it does anything (`Reading additional input from stdin...`, held for the full 15 s of a
+      test pipe on 2026-10-29); `claude -p` waits **3 s**, then proceeds. The port now has `endInput`
+      (bridge command `agent.endInput`, closed allowlist), both adapters close stdin right after
+      launch, and the bridge proves the child sees EOF
+- [W] **Claude Code** — `packages/agent-core/src/claude.ts`: `--print --output-format stream-json
+      --verbose --permission-mode acceptEdits --permission-prompts none`, prompt positional; only a
+      `result` envelope produces a finish (success or failure), a stream that ends without one is a
+      crash; the session id from `system/init` feeds `--resume`; `send` refuses
+- [P] **shared framing** — `packages/agent-core/src/ndjson.ts`: chunk-boundary-safe JSONL, bounded at
+      256 KiB, blank lines skipped, a non-JSON line refused without echoing it; 7 tests
+- [P] adapters exported from `@codehaven/agent-core` beside OpenCode and the fake
+- [ ] **not observed, by design** — no `codex exec` and no `claude -p` model call was made from this
+      tree, so every matrix row is "documented" or "observed from `--help`/source", never "a real run
+      produced this". `packages/agent-core/test/codex-live.ts` and `claude-live.ts` are the probes a
+      person runs deliberately (off the default glob, and they spend tokens)
+- [ ] **not selected** — the extension still starts OpenCode for every lane; choosing a provider from
+      the lane's declaration is CP5.7's surface, and `UNWIRED_LANE_PROVIDER` still says `generic`
+- [ ] `localOnly` still cannot express "the process runs here" vs "no repository content leaves this
+      machine" (`AGENTS.md` §9)
 
 **CP5.7 — the lane surface**
 - [P] a lane list with state, the agent's status and its next action
@@ -365,7 +392,7 @@ into the four seams that actually block it.
 |---|---|---|---|
 | **1** | **CP5.5** ∥ CP5.7 ∥ CP6.1–6.2 | a real provider, a surface, a worktree — they share no files | **landed, with four seams unplugged (§6.38)** |
 | **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **18/19 tasks landed**; **E.3 open and manual**, and nothing else blocks it: the replay, `accountPorts` and the seed's lane are landed and proven over HTTP (§6.40) |
-| **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | a diff applies, a conflict recovers |
+| **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | a diff applies, a conflict recovers — **CP5.6's adapters are written; its gate is a live probe, not a test** |
 | **4** | CP7 | the collaboration loop, on real lanes and real Git | an approved memory reaches a running agent |
 | **5** | CP8 | hardening, two clients, release | a stranger can install it |
 
@@ -376,8 +403,11 @@ into the four seams that actually block it.
    report.** Everything it needs is landed and proven over HTTP: sign-in, the workspace at role
    `owner`, the open session, one lane, and a replay page. The runbook is
    `docs/evidence/2026-10-28-e8.2e-surface.md`.
-2. **CP5.6** — Codex and Claude, each with a disclosed matrix, from `docs/compatibility/opencode-acp.md`
-   rather than from a provider's marketing.
+2. **CP5.6 — the two live probes.** The adapters and their matrices are landed (§3.1), and every row
+   says "documented", because no model call was made from this tree. `node --test
+   packages/agent-core/test/codex-live.ts` and `…/claude-live.ts` are what turn those rows into
+   "observed"; each spends tokens and needs a signed-in CLI. Choosing a provider *per lane* is CP5.7's
+   surface, not this.
 3. **A real email provider.** The identity group's delivery port is a recorder, so a deployment with
    `NODE_ENV=production` and a key is refused at startup rather than promising a code it cannot send.
    Choosing the provider is a product decision, not a wiring task.

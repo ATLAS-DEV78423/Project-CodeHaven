@@ -54,7 +54,7 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 
 | | |
 |---|---|
-| Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.5, CP6.1–CP6.2 landed** · CP5.6, CP5.8, CP6.3+, CP7 surface, CP8 not started |
+| Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.6, CP6.1–CP6.2 landed** · CP5.7–5.8, CP6.3+, CP8 not started. CP5.6's adapters are written and unit-proven; **no Codex or Claude model call has been observed** — `docs/compatibility/{codex-cli,claude-code}.md` say which rows are documented and the live probes are the path to "observed" |
 | **E8.2 — the loop** | **in flight on `e8.2-first-watched-run`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. `nextsteps.md` §3.1 is the list |
 | MVP | **~47% by scope, 0% demonstrated end to end** |
 | The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI |
@@ -77,16 +77,17 @@ sixteen tasks have landed.
    agent**. Nothing on the code side blocks it: sign-in, the workspace at role `owner`, the open
    session, one lane and a replay page are proven over HTTP. The runbook is
    `docs/evidence/2026-10-28-e8.2e-surface.md`.
-2. **CP5.6** — Codex and Claude, each with a disclosed matrix. `docs/compatibility/opencode-acp.md`
-   records what OpenCode's ACP interface actually offers, flag by flag, from a real probe. **Use that
-   document instead of guessing from the provider's marketing.**
+2. **CP5.6's live probes** — the Codex and Claude adapters and their matrices are landed
+   (`nextsteps.md` §3.1); **no model call was made here**, so no row is observed. `node --test
+   packages/agent-core/test/codex-live.ts` and `…/claude-live.ts` are the deliberate, token-spending
+   step that changes that. Do not claim either provider works until one of them passes.
 3. **A real email provider** — the identity group's delivery port is a recorder, so a production
    deployment with a key is refused at startup rather than promising a code it cannot send. Choosing
    the provider is a person's decision.
 4. **A realtime lane stream** — the extension holds a ticket and no lane consumes it, so a row refreshes
    on a read, not when an event lands.
 
-**Done, so do not re-plan it:** CP5.5, CP5.7's approval gate, CP6.1–6.2, E8.2 checkpoint 0, the
+**Done, so do not re-plan it:** CP5.5, CP5.6's adapters and matrices (its live probe is *not* done), CP5.7's approval gate, CP6.1–6.2, E8.2 checkpoint 0, the
 approval gate at the process port, the API composition root and the schema path, the CP5.5 honesty
 lane, the whole-branch review and the checkpoint A bundle, and E8.2's launch, producer, seed, durable
 lane-event port, surface and identity tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2b, P.1).
