@@ -361,6 +361,57 @@ test("provider cancellation and bridge termination remain distinct", () => {
   assert.doesNotMatch(bridgeText, /provider cancellation/);
 });
 
+/** The lane row and the next action the surface builds for one lane. */
+const presentLane = (lane: MissionControlLane) => {
+  const presentation = deriveMissionControl({ ...baseSnapshot(), lanes: [lane] });
+  const row = presentation.sections
+    .find((section) => section.id === "lanes")
+    ?.rows.find((candidate) => candidate.id === `lane:${lane.laneId}`);
+  assert.ok(row);
+  return {
+    ending: row.ending,
+    nextAction: presentation.nextAction.text,
+    actionId: presentation.nextAction.id,
+  };
+};
+
+test("the four endings are four different rows", () => {
+  const lane = baseSnapshot().lanes[0];
+  assert.ok(lane);
+  const lanes: MissionControlLane[] = [
+    { ...lane, agentState: "completed" },
+    { ...lane, agentState: "failed" },
+    { ...lane, agentState: "cancelled", termination: "provider-cancelled" },
+    { ...lane, agentState: "cancelled", termination: "bridge-terminated" },
+  ];
+
+  const rows = lanes.map(presentLane);
+  assert.deepEqual(
+    rows.map((row) => row.ending),
+    ["completed", "failed", "cancelled", "terminated"],
+  );
+  // The point of the distinction: each ending leads somewhere different.
+  assert.equal(new Set(rows.map((row) => row.nextAction)).size, 4);
+  assert.equal(new Set(rows.map((row) => row.actionId)).size, 4);
+});
+
+test("a cancellation with no termination is the provider's own ending", () => {
+  const lane = baseSnapshot().lanes[0];
+  assert.ok(lane);
+  const row = presentLane({ ...lane, agentState: "cancelled" });
+  assert.equal(row.ending, "cancelled");
+});
+
+test("a lane that has not stopped has no ending and no ending action", () => {
+  const lane = baseSnapshot().lanes[0];
+  assert.ok(lane);
+  for (const agentState of ["queued", "running", "waiting-approval"] as const) {
+    const row = presentLane({ ...lane, agentState });
+    assert.equal(row.ending, undefined);
+    assert.equal(row.actionId, "start-next-step");
+  }
+});
+
 test("presence is a predicate: a lease stops counting when the clock passes it", () => {
   const live: MissionControlSnapshot = {
     ...baseSnapshot(),

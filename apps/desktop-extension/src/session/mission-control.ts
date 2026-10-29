@@ -72,6 +72,19 @@ export type MissionControlAgentState = AgentState;
 /** Why a cancelled-looking run stopped. These are different user-visible facts. */
 export type MissionControlTermination = "provider-cancelled" | "bridge-terminated";
 
+/**
+ * Which of four things ended a run.
+ *
+ * A run that stopped is not one fact. It completed, it failed, a provider
+ * cancelled it, or the bridge terminated it — and each answer implies a
+ * different next action, so the surface may not collapse them. In particular
+ * `cancelled` plus `termination: "bridge-terminated"` is a bridge termination,
+ * not a provider cancellation: the adapter already draws that line (decision
+ * 38), and redrawing it differently here would tell a person to restart work
+ * the provider had not stopped.
+ */
+export type MissionControlEnding = "completed" | "failed" | "cancelled" | "terminated";
+
 /** The local worktree facts the lane can present without sending source. */
 export interface MissionControlWorktree {
   readonly path?: string;
@@ -241,6 +254,12 @@ export interface MissionControlRow {
   readonly severity: MissionControlSeverity;
   readonly iconId: string;
   readonly commandId?: string;
+  /**
+   * Set on a lane row whose run has stopped: which of the four endings it was.
+   * Absent while the run is still in flight, so a caller can tell "not ended"
+   * from any particular ending.
+   */
+  readonly ending?: MissionControlEnding;
 }
 
 /** One section of the surface. */
@@ -369,6 +388,88 @@ const interruptedLane = (snapshot: MissionControlSnapshot): MissionControlLane |
     )
     .sort((left, right) => byText(left.laneId, right.laneId))[0];
 
+/**
+ * Which ending a lane's own fields describe, or nothing while it is in flight.
+ *
+ * `termination` is the explicit reason and outranks the normalized state: a
+ * provider cancellation and a bridge termination both arrive as notes on a
+ * cancelled-looking run, and only the termination says which one happened. A
+ * `cancelled` state with no termination is the provider's own ending.
+ */
+const laneEnding = (lane: MissionControlLane): MissionControlEnding | undefined => {
+  if (lane.termination === "bridge-terminated") return "terminated";
+  if (lane.termination === "provider-cancelled") return "cancelled";
+  switch (lane.agentState) {
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "cancelled":
+      return "cancelled";
+    default:
+      return undefined;
+  }
+};
+
+/** The order in which a reader should meet two ended lanes. Failures first. */
+const ENDING_ORDER: readonly MissionControlEnding[] = [
+  "failed",
+  "terminated",
+  "cancelled",
+  "completed",
+];
+
+/** The first lane that has stopped, most alarming ending first. */
+const endedLane = (
+  snapshot: MissionControlSnapshot,
+): { readonly lane: MissionControlLane; readonly ending: MissionControlEnding } | undefined =>
+  snapshot.lanes
+    .flatMap((lane) => {
+      const ending = laneEnding(lane);
+      return ending === undefined ? [] : [{ lane, ending }];
+    })
+    .sort(
+      (left, right) =>
+        ENDING_ORDER.indexOf(left.ending) - ENDING_ORDER.indexOf(right.ending) ||
+        byText(left.lane.laneId, right.lane.laneId),
+    )[0];
+
+/**
+ * The next action a stopped run implies.
+ *
+ * Four endings, four destinations — never one sentence reused for another
+ * ending. The bridge sentence names the provider only to deny it, because a
+ * person whose bridge dropped must not look for a provider problem.
+ */
+const endingAction = (
+  lane: MissionControlLane,
+  ending: MissionControlEnding,
+): MissionControlAction => {
+  const id = shortId(lane.laneId);
+  switch (ending) {
+    case "completed":
+      return {
+        id: "lane-completed",
+        text: `Lane ${id} completed. Review what it produced before the session starts the next plan step.`,
+      };
+    case "failed":
+      return {
+        id: "lane-failed",
+        text: `Lane ${id} failed. Read the failure and decide whether to run it again before anything else starts.`,
+      };
+    case "cancelled":
+      return {
+        id: "lane-cancelled",
+        text: `Lane ${id} was cancelled by its provider. Start it again only if that work is still needed.`,
+      };
+    case "terminated":
+      return {
+        id: "lane-terminated",
+        text: `Lane ${id} was terminated by the bridge, not the provider. Reconnect the bridge before trusting what the run left behind.`,
+      };
+  }
+};
+
 /** The comments whose anchor no longer points at what it was written on. */
 const staleComments = (snapshot: MissionControlSnapshot): MissionControlComment[] =>
   snapshot.comments
@@ -390,9 +491,12 @@ const staleComments = (snapshot: MissionControlSnapshot): MissionControlComment[
  * 6. a blocked plan step — the session is stopped until somebody unblocks it;
  * 7. a comment whose anchor moved — a review remark about the wrong lines is
  *    worse than no remark;
- * 8. work in progress — the interesting thing is what the lane is doing;
- * 9. pending work — start the next step;
- * 10. nothing — say so plainly rather than inventing an action.
+ * 8. a lane that is interrupted — it needs recovery before new work;
+ * 9. a lane that has stopped — its ending, not the next plan step, is what the
+ *    person must act on, and the four endings are four different actions;
+ * 10. work in progress — the interesting thing is what the lane is doing;
+ * 11. pending work — start the next step;
+ * 12. nothing — say so plainly rather than inventing an action.
  *
  * Presence is deliberately not in this list. A session with nobody live is not
  * blocked: presence may be dropped and must not be required for correctness.
@@ -479,6 +583,11 @@ const nextAction = (snapshot: MissionControlSnapshot): MissionControlAction => {
       id: "recover-lane",
       text: `Lane ${shortId(interrupted.laneId)} is ${interrupted.agentStatus === "interrupted" ? "interrupted" : "paused"}. Recover it before starting ordinary pending work.`,
     };
+  }
+
+  const ended = endedLane(snapshot);
+  if (ended !== undefined) {
+    return endingAction(ended.lane, ended.ending);
   }
 
   const running = firstInProgress(snapshot);
@@ -642,6 +751,7 @@ const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
       const owner = lane.ownerId ?? lane.actorId;
       const task = lane.task ?? steps.get(lane.laneId);
       const worktree = lane.worktree;
+      const ending = laneEnding(lane);
       const worktreeText =
         worktree === undefined
           ? "unavailable"
@@ -653,6 +763,7 @@ const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
         `Owner: ${shortId(owner)}`,
         ...(task === undefined ? [] : [`Task: ${task}`]),
         `Agent state: ${statusDescription(lane)}`,
+        ...(ending === undefined ? [] : [`Ending: ${ending}`]),
         `Coordination state: ${lane.coordinationState}`,
         `Worktree: ${worktreeText}`,
         `Snapshot: ${lane.snapshotStatus ?? "none"}`,
@@ -663,9 +774,10 @@ const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
         // Two states, reported separately: the agent's status is what the process
         // is doing, the coordination state is what the record permits.
         description: details.join("; "),
-        tooltip: `Lane ${lane.laneId} runs ${lane.providerId} for actor ${lane.actorId}: agent ${statusDescription(lane)}, coordination ${lane.coordinationState}.`,
+        tooltip: `Lane ${lane.laneId} runs ${lane.providerId} for actor ${lane.actorId}: agent ${statusDescription(lane)}${ending === undefined ? "" : `, ending ${ending}`}, coordination ${lane.coordinationState}.`,
         severity: interrupted.has(lane.laneId) ? "attention" : "info",
         iconId: lane.agentStatus === "working" ? "pulse" : "hubot",
+        ...(ending === undefined ? {} : { ending }),
       };
       return [row, ...capabilityRows(lane)];
     });
