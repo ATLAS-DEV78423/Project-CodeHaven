@@ -100,6 +100,8 @@ const fakeProcess = (
         });
       }
     },
+    // The ACP adapter is interactive and never closes stdin: the client keeps it.
+    endInput: async () => undefined,
     wait: async () => new Promise(() => undefined),
     stop: async () => {
       didStop = true;

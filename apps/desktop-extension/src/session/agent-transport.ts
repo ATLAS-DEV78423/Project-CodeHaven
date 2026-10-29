@@ -41,6 +41,7 @@ export interface AgentTransportBridge {
     env: Record<string, string>;
   }) => Promise<AgentLaunchResult>;
   readonly writeAgent: (agentId: string, line: string) => Promise<void>;
+  readonly endAgentInput: (agentId: string) => Promise<void>;
   readonly stopAgent: (agentId: string) => Promise<AgentStopResult>;
   readonly onAgentEvent: (listener: (event: BridgeAgentEvent) => void) => () => void;
 }
@@ -166,6 +167,7 @@ export const createBridgeAgentProcessPort = (options: {
     return {
       stdout,
       writeLine: (line: string) => options.bridge.writeAgent(started.agentId, line),
+      endInput: () => options.bridge.endAgentInput(started.agentId),
       wait: () => exit,
       stop: async () => {
         if (settled !== undefined) {

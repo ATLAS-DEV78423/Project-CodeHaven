@@ -20,6 +20,8 @@ export interface StoppedProcess {
 export interface InteractiveProcess extends LaunchedProcess {
   stdout: AsyncIterable<string>;
   writeLine: (line: string) => Promise<void>;
+  /** Close the child's stdin. Closing an already-closed pipe is not an error. */
+  endInput: () => Promise<void>;
   wait: () => Promise<{ exitCode: number | null; signal: string | null }>;
   stop: () => Promise<StoppedProcess>;
 }
@@ -115,6 +117,23 @@ export class ProcessRegistry {
       ...launched,
       stdout,
       writeLine,
+      endInput: (): Promise<void> =>
+        new Promise<void>((resolve) => {
+          const settled = (): void => {
+            stdin.off("error", settled);
+            stdin.off("close", settled);
+            resolve();
+          };
+          if (tracked.exited || stdin.destroyed || stdin.writableEnded) {
+            settled();
+            return;
+          }
+          // The pipe being gone is the outcome asked for, so an error or a
+          // close here is never a failure and the promise never rejects.
+          stdin.once("error", settled);
+          stdin.once("close", settled);
+          stdin.end(settled);
+        }),
       wait: () => tracked.completion,
       stop: async () => {
         try {

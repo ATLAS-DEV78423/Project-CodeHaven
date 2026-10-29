@@ -40,6 +40,7 @@ const fakeProcess = (): FakeProcess => {
     writeLine: async (line) => {
       writes.push(line);
     },
+    endInput: async () => undefined,
     wait: async () => new Promise(() => undefined),
     stop: async () => ({ exitCode: null, signal: "SIGTERM" }),
   };

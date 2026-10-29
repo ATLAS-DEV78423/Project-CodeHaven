@@ -259,6 +259,7 @@ const setup = (
       return { agentId: "agent-1", pid: 1001, startedAt: AGENT_STARTED };
     },
     writeAgent: async (): Promise<void> => undefined,
+    endAgentInput: async (): Promise<void> => undefined,
     stopAgent: async (agentId: string): Promise<AgentStopResult> => ({
       agentId,
       exitCode: 0,

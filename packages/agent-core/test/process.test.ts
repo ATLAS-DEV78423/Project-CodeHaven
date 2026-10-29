@@ -9,6 +9,7 @@ const processFor = (lines: readonly string[]): AgentProcess => ({
     },
   },
   writeLine: async () => undefined,
+  endInput: async () => undefined,
   wait: async () => ({ exitCode: 0, signal: null }),
   stop: async () => ({ exitCode: null, signal: "SIGTERM" }),
 });

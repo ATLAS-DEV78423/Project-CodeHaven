@@ -77,6 +77,8 @@ export interface BridgeClient {
   launchAgent(input: LaunchProcessInput): Promise<AgentLaunchResult>;
   /** Write one line to the agent's stdin. */
   writeAgent(agentId: string, line: string): Promise<void>;
+  /** Close the agent's stdin: the run will read no more input. */
+  endAgentInput(agentId: string): Promise<void>;
   /** Stop the agent, or observe the exit it already had. */
   stopAgent(agentId: string): Promise<AgentStopResult>;
   /**
@@ -485,6 +487,10 @@ export const connectBridge = async (options: {
     await request("agent.write", { agentId, line });
   };
 
+  const endAgentInput = async (agentId: string): Promise<void> => {
+    await request("agent.endInput", { agentId });
+  };
+
   const stopAgent = async (agentId: string): Promise<AgentStopResult> => {
     const payload = await request("agent.stop", { agentId });
     return parseResult(() => parseContract(agentStopResultSchema, payload));
@@ -521,6 +527,7 @@ export const connectBridge = async (options: {
     removeWorktree,
     launchAgent,
     writeAgent,
+    endAgentInput,
     stopAgent,
     onAgentEvent,
     close,

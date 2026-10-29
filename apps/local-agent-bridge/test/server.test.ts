@@ -1284,3 +1284,67 @@ test("the bridge accepts a socket in a nested directory of the session directory
   assert.equal(sessionFile, path.join(sessionDirectory, "session.json"));
   assert.equal(existsSync(path.join(nested, "bridge.sock")), true);
 });
+
+test("agent.endInput closes the child's stdin, and an unknown agent is refused", async (t) => {
+  const root = workspaceRoot(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+
+  client.send({
+    id: "launch",
+    command: "agent.launch",
+    payload: {
+      workspaceId: bridge.workspaceId(0),
+      env: LAUNCH_ENV,
+      approval: {
+        approvedAt: new Date().toISOString(),
+        approvedBy: "user",
+        executable: process.execPath,
+        // The child says so on stdout when its stdin ends, which is the fact a
+        // provider like `codex exec` waits for.
+        args: [
+          "-e",
+          'process.stdin.on("end", () => process.stdout.write("eof\\n")); process.stdin.resume();',
+        ],
+        cwd: root,
+      },
+    },
+  });
+  const launched = await client.next();
+  assert.equal(launched.status, "ok");
+  const agentId = launched.payload?.agentId;
+  assert.equal(typeof agentId, "string");
+  if (typeof agentId !== "string") return;
+
+  /** Read frames until one matches, so an interleaved stdout line cannot race. */
+  const until = async (match: (frame: Record<string, unknown>) => boolean) => {
+    for (;;) {
+      const frame = (await client.next()) as unknown as Record<string, unknown>;
+      if (match(frame)) return frame;
+    }
+  };
+
+  client.send({ id: "missing", command: "agent.endInput", payload: { agentId: "not-an-agent" } });
+  const refusal = await until((frame) => frame.id === "missing");
+  assert.equal(refusal.status, "error");
+  assert.equal((refusal.error as { code?: string } | undefined)?.code, "not_found");
+
+  // The closed allowlist refuses a payload with anything beyond the agent id.
+  client.send({ id: "extra", command: "agent.endInput", payload: { agentId, line: "no" } });
+  const extra = await until((frame) => frame.id === "extra");
+  assert.equal(extra.status, "error");
+  assert.equal((extra.error as { code?: string } | undefined)?.code, "invalid_request");
+
+  client.send({ id: "end", command: "agent.endInput", payload: { agentId } });
+  const answer = await until((frame) => frame.id === "end");
+  assert.equal(answer.status, "ok");
+
+  const echo = await until((frame) => frame.event === "agent.stdout");
+  assert.equal(echo.agentId, agentId);
+  assert.equal(echo.line, "eof");
+
+  const exit = await until((frame) => frame.event === "agent.exit");
+  assert.equal(exit.agentId, agentId);
+  assert.equal(exit.exitCode, 0);
+});

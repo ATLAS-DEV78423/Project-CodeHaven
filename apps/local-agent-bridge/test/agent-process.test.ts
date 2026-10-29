@@ -48,6 +48,27 @@ test("writes lines to stdin and delivers stdout in order", async (t) => {
   assert.deepEqual(await agent.wait(), { exitCode: 0, signal: null });
 });
 
+test("closes stdin through the registry, and closing it twice is not an error", async (t) => {
+  const port = portFor(t);
+  const child = await port.launch({
+    executable: process.execPath,
+    args: [
+      "-e",
+      'process.stdin.on("end", () => process.stdout.write("eof\\n")); process.stdin.resume();',
+    ],
+    cwd: workspace(t),
+    env,
+  });
+
+  const output = collect(child.stdout);
+  await child.endInput();
+  // The pipe is already ended: the second close is the outcome asked for again.
+  await child.endInput();
+
+  assert.equal(await output, "eof\n");
+  assert.deepEqual(await child.wait(), { exitCode: 0, signal: null });
+});
+
 test("preserves EOF and exit status", async (t) => {
   const port = portFor(t);
   const child = await port.launch({

@@ -65,10 +65,12 @@ const fakeBridge = () => {
     env: Record<string, string>;
   }> = [];
   const writes: Array<{ agentId: string; line: string }> = [];
+  const endedInput: string[] = [];
   const stopped: string[] = [];
   const listeners = new Set<(event: BridgeAgentEvent) => void>();
   let nextAgent = 0;
   let stopResult: AgentStopResult = { agentId: "", exitCode: 0, signal: null };
+  let endInputFailure: Error | undefined;
 
   const bridge: AgentTransportBridge = {
     launchAgent: async (input): Promise<AgentLaunchResult> => {
@@ -78,6 +80,10 @@ const fakeBridge = () => {
     },
     writeAgent: async (agentId, line) => {
       writes.push({ agentId, line });
+    },
+    endAgentInput: async (agentId) => {
+      if (endInputFailure !== undefined) throw endInputFailure;
+      endedInput.push(agentId);
     },
     stopAgent: async (agentId) => {
       stopped.push(agentId);
@@ -101,11 +107,15 @@ const fakeBridge = () => {
     bridge,
     launched,
     writes,
+    endedInput,
     stopped,
     emit,
     listenerCount: () => listeners.size,
     setStopResult: (result: AgentStopResult) => {
       stopResult = result;
+    },
+    failEndInput: (error: Error) => {
+      endInputFailure = error;
     },
   };
 };
@@ -266,6 +276,19 @@ test("a lost connection settles the wait with an unknown exit, not a clean one",
   fake.emit({ event: "agent.exit", agentId: "agent-1", exitCode: null, signal: null });
 
   assert.deepEqual(await process.wait(), { exitCode: null, signal: null });
+});
+
+test("the port closes stdin for its own agent, and a bridge refusal rejects", async () => {
+  const fake = fakeBridge();
+  const port = createBridgeAgentProcessPort({ bridge: fake.bridge, workspaceId: WORKSPACE });
+  const process = await port.launch(LAUNCH);
+
+  await process.endInput();
+  assert.deepEqual(fake.endedInput, ["agent-1"]);
+  assert.deepEqual(fake.writes, []);
+
+  fake.failEndInput(new Error("the agent input could not be closed"));
+  await assert.rejects(process.endInput(), /the agent input could not be closed/);
 });
 
 test("the launch composition starts the adapter in the handoff's worktree", async () => {

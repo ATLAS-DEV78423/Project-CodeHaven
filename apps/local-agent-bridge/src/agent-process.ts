@@ -13,6 +13,8 @@ export type AgentProcessLaunch = {
 export type AgentProcess = {
   readonly stdout: AsyncIterable<string>;
   readonly writeLine: (line: string) => Promise<void>;
+  /** Close the child's stdin; closing an already-closed pipe is not an error. */
+  readonly endInput: () => Promise<void>;
   readonly wait: () => Promise<{
     readonly exitCode: number | null;
     readonly signal: string | null;
@@ -45,6 +47,7 @@ export const createAgentProcessPort = (options: {
     return {
       stdout: launched.stdout,
       writeLine: launched.writeLine,
+      endInput: launched.endInput,
       wait: async () => {
         const result = await launched.wait();
         return { exitCode: result.exitCode, signal: result.signal };

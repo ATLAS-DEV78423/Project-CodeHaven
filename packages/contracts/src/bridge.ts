@@ -49,6 +49,7 @@ export const bridgeCommandSchema = z.enum([
   "git.worktree.remove",
   "agent.launch",
   "agent.write",
+  "agent.endInput",
   "agent.stop",
 ]);
 
@@ -244,6 +245,18 @@ export const agentWritePayloadSchema = z.strictObject({
   line: z.string().max(AGENT_MAX_LINE_LENGTH),
 });
 
+/**
+ * Close the agent's stdin: "there is no more input".
+ *
+ * No payload beyond the agent id, because the request carries nothing to write.
+ * It exists because a CLI that reads stdin when it is a pipe either waits for
+ * EOF (`codex exec`) or waits out a timeout (`claude -p`), and an adapter that
+ * sends its prompt as an argument still has to say the input is over.
+ */
+export const agentEndInputPayloadSchema = z.strictObject({
+  agentId: z.string().min(1).max(64),
+});
+
 export const agentStopPayloadSchema = z.strictObject({
   agentId: z.string().min(1).max(64),
 });
@@ -381,6 +394,11 @@ export const bridgeRequestSchema = z.discriminatedUnion("command", [
   }),
   z.strictObject({
     id: requestIdSchema,
+    command: z.literal("agent.endInput"),
+    payload: agentEndInputPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
     command: z.literal("agent.stop"),
     payload: agentStopPayloadSchema,
   }),
@@ -440,6 +458,7 @@ export type WorktreeRemoveResult = z.infer<typeof worktreeRemoveResultSchema>;
 export type AgentLaunchPayload = z.infer<typeof agentLaunchPayloadSchema>;
 export type AgentLaunchResult = z.infer<typeof agentLaunchResultSchema>;
 export type AgentWritePayload = z.infer<typeof agentWritePayloadSchema>;
+export type AgentEndInputPayload = z.infer<typeof agentEndInputPayloadSchema>;
 export type AgentStopPayload = z.infer<typeof agentStopPayloadSchema>;
 export type AgentStopResult = z.infer<typeof agentStopResultSchema>;
 export type AgentOutputEvent = z.infer<typeof agentOutputEventSchema>;

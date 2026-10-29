@@ -481,6 +481,21 @@ export const createBridgeServer = (options: {
           send(socket, { id: requestId, status: "ok", payload: {} });
           return;
         }
+        case "agent.endInput": {
+          const agent = agents.get(payload.agentId);
+          if (agent === undefined) {
+            refuse(socket, requestId, "not_found", "the agent is not running", false);
+            return;
+          }
+          try {
+            await agent.process.endInput();
+          } catch {
+            refuse(socket, requestId, "internal", "the agent input could not be closed", false);
+            return;
+          }
+          send(socket, { id: requestId, status: "ok", payload: {} });
+          return;
+        }
         case "agent.stop": {
           const agent = agents.get(payload.agentId);
           if (agent === undefined) {

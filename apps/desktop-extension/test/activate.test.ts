@@ -283,6 +283,7 @@ const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => 
         return { agentId: "agent-1", pid: 1001, startedAt: NOW.toISOString() };
       },
       writeAgent: async (): Promise<void> => undefined,
+      endAgentInput: async (): Promise<void> => undefined,
       stopAgent: async (agentId: string): Promise<AgentStopResult> => ({
         agentId,
         exitCode: 0,
