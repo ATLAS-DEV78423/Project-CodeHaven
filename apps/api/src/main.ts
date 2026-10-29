@@ -4,6 +4,8 @@
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { createPostgresPorts } from "./adapters/postgres.ts";
+import { createRecordingEmailPort } from "./credentials/email.ts";
+import { DevelopmentSeedRefused, seedDevelopment } from "./dev-seed.ts";
 import { migrateDatabase } from "./migrate.ts";
 import { createApiServer } from "./server.ts";
 
@@ -118,6 +120,66 @@ export type StartedApi = {
 };
 
 /**
+ * The development seed, when and only when it is asked for.
+ *
+ * Two gates, and both are load-bearing:
+ *
+ * 1. `CODEHAVEN_DEV_SEED=1`. Nothing else turns it on — not a profile, not a
+ *    database that happens to be empty, not a missing flag. A seed that ran by
+ *    default would be a known password on every deployment.
+ * 2. Production refuses even with the flag set, before the password is read, so
+ *    the refusal cannot be about a value and cannot leak one. The same rule as
+ *    the absent realtime secret: an unset variable must never resolve to a
+ *    working default.
+ *
+ * The password is required rather than defaulted. A default would be a
+ * credential in this file, printed nowhere and equal for everyone; naming the
+ * variable in a refusal is the honest alternative, and `required` names it
+ * without echoing it. The address is fixed (`DEVELOPMENT_SEED_EMAIL`) and is
+ * documented in the runbook, because a log line is not where a runbook lives.
+ *
+ * The delivery port is the in-process recorder, for the reason the seed gives:
+ * there is no provider yet, and the code never leaves this process. What is
+ * logged is ids and counts — a workspace id, a session id — never the address,
+ * the password or the one-time code.
+ */
+const seedIfAsked = async (
+  env: Readonly<Record<string, string | undefined>>,
+  ports: ReturnType<typeof createPostgresPorts>,
+): Promise<void> => {
+  if (env.CODEHAVEN_DEV_SEED !== "1") {
+    return;
+  }
+  if (env.NODE_ENV === "production") {
+    throw new DevelopmentSeedRefused();
+  }
+  const password = required(env, "CODEHAVEN_DEV_SEED_PASSWORD");
+  // Optional, because a placeholder base commit is still a session: it just
+  // refuses at the first lane. A person who wants a run passes their HEAD.
+  const baseCommit = env.CODEHAVEN_DEV_SEED_BASE_COMMIT;
+  const seeded = await seedDevelopment({
+    ports: {
+      accounts: ports.accounts,
+      credentials: ports.credentials,
+      challenges: ports.challenges,
+      workspaces: ports.workspaces,
+      membershipWrites: ports.membershipWrites,
+      memberships: ports.memberships,
+      repositoryLinks: ports.repositoryLinks,
+      sessions: ports.collaboration.sessions,
+      lanes: ports.collaboration.lanes,
+      audit: ports.audit,
+    },
+    email: createRecordingEmailPort(),
+    password,
+    ...(baseCommit === undefined ? {} : { baseCommit }),
+  });
+  process.stdout.write(
+    `codehaven development seed: workspace ${seeded.workspaceId} session ${seeded.sessionId}\n`,
+  );
+};
+
+/**
  * Start the API against `env`.
  *
  * The order is the contract: configuration is refused first, so a refusal
@@ -144,6 +206,10 @@ export const startApi = async (
   try {
     await migrateDatabase(pool);
     ports = createPostgresPorts({ pool });
+    // The seed writes through the same ports the routes serve from, and a
+    // refusal here closes the pool with every other failure in this block: a
+    // half-seeded database must not become a listening server.
+    await seedIfAsked(env, ports);
   } catch (error) {
     // Nothing was listening yet, but the pool is already open. Leaving it open
     // would keep the process alive after a failed start.
