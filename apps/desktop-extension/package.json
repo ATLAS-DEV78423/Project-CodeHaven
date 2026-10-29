@@ -92,7 +92,7 @@
       },
       {
         "command": "codehaven.startLane",
-        "title": "Start Lane (Provision Worktree)",
+        "title": "Start Lane (Launch Agent)",
         "icon": "$(git-branch)"
       }
     ],

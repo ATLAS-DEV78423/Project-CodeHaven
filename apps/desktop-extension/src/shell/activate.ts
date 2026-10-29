@@ -1,23 +1,22 @@
-import { randomUUID } from "node:crypto";
-import type { ContextPreview } from "@codehaven/context-core";
-import type { IndexHit, LaneId, WorkspaceId } from "@codehaven/contracts";
+import type { AgentAdapter, AgentProcessPort } from "@codehaven/agent-core";
+import { createOpenCodeAdapter } from "@codehaven/agent-core";
+import type { AgentStartMemoryPackage, ContextPreview } from "@codehaven/context-core";
+import type { AgentEvent, IndexHit, WorkspaceId } from "@codehaven/contracts";
 import {
   collectLocalWorkspaceState,
   type WorkspaceStateFailureReason,
   type WorkspaceStateOutcome,
 } from "@codehaven/memory-core";
 import { runAgentStart } from "../session/agent-start.ts";
+import type { AgentTransportBridge } from "../session/agent-transport.ts";
 import type { ApiClient } from "../session/api-client.ts";
 import {
   type ContextPreviewPresentation,
   deriveContextPreview,
   emptyContextPreview,
 } from "../session/context-preview.ts";
-import {
-  type LaneStartFailurePhase,
-  startLane,
-  UNWIRED_LANE_PROVIDER,
-} from "../session/lane-start.ts";
+import { runLane } from "../session/lane-run.ts";
+import { type LaneStartFailurePhase, UNWIRED_LANE_PROVIDER } from "../session/lane-start.ts";
 import { openLocalIndex } from "../session/local-index.ts";
 import {
   deriveMissionControl,
@@ -38,10 +37,11 @@ import { deriveShellState, shellViewItems, statusBarPresentation } from "./model
  *
  * The shell owns the handle and closes it; the manager only learns whether
  * the bridge is connected. The handle is also the bridge itself: a lane start
- * creates and verifies a worktree through it, so the shell cannot offer that
+ * creates and verifies a worktree through it, and the run it starts launches the
+ * agent's process through the same handle, so the shell cannot offer that
  * command on a transport that cannot do the work.
  */
-export interface ShellClient extends WorktreeProvisionBridge {
+export interface ShellClient extends WorktreeProvisionBridge, AgentTransportBridge {
   close(): void | Promise<void>;
 }
 
@@ -105,6 +105,15 @@ export interface ActivateShellOptions {
     readonly root: string;
     readonly indexPath: string;
   }) => Promise<OpenedLocalIndex>;
+  /**
+   * How a lane start reaches a provider, when it launches.
+   *
+   * The default is the real provider adapter over the bridge port: it resolves
+   * the executable from this machine's `PATH` at start time, reading the same
+   * environment the launch declares. A test injects one, so an approved launch
+   * is asserted without an installed provider.
+   */
+  adapterFactory?: (process: AgentProcessPort) => AgentAdapter;
 }
 
 /** What the shell says when the workspace is not trusted. */
@@ -150,8 +159,18 @@ const LANE_START_BRIDGE_MESSAGE = "Connect the local bridge to start a lane on t
 /** What the lane-start command says when the control plane names no open session. */
 const LANE_START_NO_SESSION_MESSAGE = "There is no open session to start a lane in.";
 
-/** What the lane-start command says when a lane's worktree is ready. */
-const LANE_START_READY_MESSAGE = "The lane's worktree is ready on this machine.";
+/** What the lane-start command says once the agent it launched is running. */
+const LANE_START_READY_MESSAGE = "The agent is running in the lane's worktree.";
+
+/**
+ * What the lane-start command says when there is no preview for the lane.
+ *
+ * A launch is only honest if the agent is told what a person already read, so a
+ * run with no matching preview is refused rather than launched with instructions
+ * nobody saw. The sentence names the action that fixes it.
+ */
+const PREVIEW_REQUIRED_MESSAGE =
+  "Preview this lane's context first — the agent is told exactly what you reviewed.";
 
 /**
  * What the lane-start command says when a phase failed.
@@ -242,6 +261,41 @@ export const activateShell = (
   };
 
   const now = options.now ?? (() => new Date());
+
+  /**
+   * The environment a launch reads, and the adapter a lane start composes.
+   *
+   * One value with two readers: the adapter resolves the provider's executable
+   * from it, and the launch filters it to the closed allowlist before a child
+   * sees any of it, so nothing is inherited wholesale. No executable path is
+   * hard-coded: a machine without the provider says so at start time.
+   */
+  const hostEnv = globalThis.process.env;
+  const adapterFactory =
+    options.adapterFactory ??
+    ((port: AgentProcessPort) =>
+      createOpenCodeAdapter({ process: port, platform: globalThis.process.platform, env: hostEnv }));
+
+  /**
+   * Read a run's event stream to its end, and drop what it says.
+   *
+   * The stream has to be read by somebody: a run whose events nobody drains is a
+   * run this client cannot see finish, and the adapter's queue grows for as long
+   * as it runs. C.3 posts these envelopes and E.2 paints them into the lane
+   * surface; until then the drain is here and the events go no further.
+   */
+  const drainLaneEvents = (events: AsyncIterable<AgentEvent>): void => {
+    void (async () => {
+      try {
+        for await (const event of events) {
+          void event;
+        }
+      } catch {
+        // A stream that breaks is the run's own failure, and the surface that
+        // shows it is E.2's. Nothing here can report it without inventing one.
+      }
+    })();
+  };
 
   /**
    * The account, when this build has a server.
@@ -428,6 +482,16 @@ export const activateShell = (
 
   /** The inputs of the last run that painted, until a newer one replaces them. */
   let lastRun: PreviewRun | undefined;
+  /**
+   * The package the last successful preview produced, and the lane it was for.
+   *
+   * A launch is told what a person reviewed, so the package has to outlive the
+   * paint that showed it: re-fetching it at launch would make "the agent is told
+   * what you saw" a claim that two server reads happened to agree. It is cleared
+   * when a preview fails, because a package that no longer matches the surface is
+   * not something a launch may use.
+   */
+  let lastPreview: { readonly run: PreviewRun; readonly package: AgentStartMemoryPackage } | undefined;
   // Counts preview runs. A run that finishes after a newer one started is
   // dropped, for the same reason a stale connect is: the surface must not paint
   // the result of an attempt the person has already moved past.
@@ -444,6 +508,7 @@ export const activateShell = (
       return;
     }
     if (!observed.ok) {
+      lastPreview = undefined;
       host.showWarning(PREVIEW_UNOBSERVABLE_MESSAGE[observed.reason]);
       paintContextPreview(emptyContextPreview());
       return;
@@ -458,6 +523,7 @@ export const activateShell = (
       if (disposed || seq !== previewSeq) {
         return;
       }
+      lastPreview = undefined;
       host.showWarning(PREVIEW_INDEX_MESSAGE);
       paintContextPreview(emptyContextPreview());
       return;
@@ -485,11 +551,13 @@ export const activateShell = (
         // The flow's failure is a kind and the client's fixed sentence; the
         // surface shows the sentence and the empty preview, never a half-read
         // package.
+        lastPreview = undefined;
         host.showWarning(result.message);
         paintContextPreview(emptyContextPreview());
         return;
       }
       lastRun = run;
+      lastPreview = { run, package: result.package };
       paintContextPreview(result.preview);
     } finally {
       opened.index.close();
@@ -754,16 +822,17 @@ export const activateShell = (
   });
 
   /**
-   * Start a lane: join it, then create and verify its worktree on this machine.
+   * Start a lane: join it, create and verify its worktree, then launch the agent.
    *
-   * This is the production caller of `prepareLaneStart`. It does not launch an
-   * agent — that is E8.2's seat — so the handoff it produces is reported as
-   * ready and not otherwise used here.
+   * This is the production caller of `runLane`, and the loop's own wire: after it
+   * the product starts an agent a person has approved, in the worktree it
+   * provisioned, told the instructions they reviewed.
    *
    * The refusals come first and in the order a person can act on them: a build
    * with no server, then a signed-out account, then a bridge that is not
-   * connected. Nothing is read from the server and nothing is created locally
-   * until both a credential and a bridge exist.
+   * connected, then a lane nobody previewed. Nothing is read from the server and
+   * nothing is created locally until a credential and a bridge exist; nothing is
+   * joined until there is a preview for the very lane being started.
    */
   host.registerCommand(COMMAND_IDS.startLane, async () => {
     if (disposed) {
@@ -781,6 +850,14 @@ export const activateShell = (
     const bridge = client;
     if (manager.state.status !== "connected" || bridge === null) {
       host.showInformation(LANE_START_BRIDGE_MESSAGE);
+      return;
+    }
+    // A launch is only as honest as the package a person read. This refusal
+    // comes before anything is read from the server or joined, because the fix
+    // is an action they can take, not a retry that might work.
+    const preview = lastPreview;
+    if (preview === undefined) {
+      host.showInformation(PREVIEW_REQUIRED_MESSAGE);
       return;
     }
     const session = await account.currentSession();
@@ -808,33 +885,55 @@ export const activateShell = (
       host.showInformation(LANE_START_NO_SESSION_MESSAGE);
       return;
     }
+    // The lane a person may start is the one the preview was for. This build
+    // offers the session's first lane — which lane asked is not a choice yet —
+    // so a preview for another lane is a preview for a different agent.
+    const laneId = loaded?.lanes[0]?.laneId;
+    if (
+      laneId === undefined ||
+      preview.run.sessionId !== target.sessionId ||
+      preview.run.laneId !== laneId
+    ) {
+      host.showInformation(PREVIEW_REQUIRED_MESSAGE);
+      return;
+    }
 
-    // This build joins a lane with a capability set that claims nothing, because
-    // no agent adapter is wired into the extension yet (CP5.5 / E8.2).
-    const laneId = randomUUID() as LaneId;
-    const result = await startLane({
-      bridge,
-      client: accountOption.client,
-      accessToken: session.accessToken,
-      workspaceId: session.workspaceId as WorkspaceId,
-      sessionId: target.sessionId,
-      laneId,
-      // The label is opaque and derived, never asked for: an id a person has to
-      // invent is a second identity for the same lane.
-      label: `lane-${laneId.slice(0, 8)}`,
-      baseCommit: target.baseCommit,
-      providerId: UNWIRED_LANE_PROVIDER.providerId,
-      capabilities: UNWIRED_LANE_PROVIDER.capabilities,
+    const result = await runLane({
+      lane: {
+        bridge,
+        client: accountOption.client,
+        accessToken: session.accessToken,
+        workspaceId: session.workspaceId as WorkspaceId,
+        sessionId: target.sessionId,
+        laneId,
+        // The label is opaque and derived, never asked for: an id a person has to
+        // invent is a second identity for the same lane.
+        label: `lane-${laneId.slice(0, 8)}`,
+        baseCommit: target.baseCommit,
+        providerId: UNWIRED_LANE_PROVIDER.providerId,
+        capabilities: UNWIRED_LANE_PROVIDER.capabilities,
+      },
+      package: preview.package,
+      adapterFactory,
+      confirm: (presentation) => host.confirmLaunch(presentation),
+      hostEnv,
     });
     if (disposed) {
       return;
     }
     if (!result.ok) {
-      host.showWarning(LANE_START_FAILED[result.phase]);
+      // A lane phase keeps its own fixed sentence: the phase is what tells a
+      // person whether something was created on this machine. A launch refusal
+      // already carries its own, and "not approved" is a decision rather than a
+      // failure of the lane.
+      host.showWarning(
+        result.phase === "launch" ? result.message : LANE_START_FAILED[result.phase],
+      );
       return;
     }
-    // The handoff's cwd stays in-process: E8.2's launch is what consumes it, and
-    // an absolute local path is not something this surface shows or sends.
+    // The handoff's cwd stays in-process: the launch used it, and an absolute
+    // local path is not something this surface shows or sends.
+    drainLaneEvents(result.events);
     host.showInformation(LANE_START_READY_MESSAGE);
   });
 

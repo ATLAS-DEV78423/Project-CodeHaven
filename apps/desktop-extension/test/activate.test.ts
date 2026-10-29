@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { AgentAdapter, AgentProcessPort, AgentRun, AgentStartInput } from "@codehaven/agent-core";
 import { type AgentStartMemoryPackage, MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
 import type {
+  AgentEvent,
+  AgentLaunchResult,
+  AgentStopResult,
+  BridgeAgentEvent,
   IndexHit,
   LaneWorktreeMetadata,
   WorktreeCreatePayload,
@@ -20,6 +25,7 @@ import type {
 } from "../src/session/api-client.ts";
 import type { ContextPreviewPresentation } from "../src/session/context-preview.ts";
 import { CREDENTIAL_KEY, type SecretStore } from "../src/session/credential.ts";
+import type { LaunchApprovalPresentation } from "../src/session/launch-approval.ts";
 import { activateShell } from "../src/shell/activate.ts";
 import { COMMAND_IDS } from "../src/shell/commands.ts";
 import type {
@@ -48,6 +54,7 @@ type RecordedCall =
   | { name: "showInformation"; message: string }
   | { name: "showWarning"; message: string }
   | { name: "input"; options: ShellInputOptions }
+  | { name: "confirmLaunch"; presentation: LaunchApprovalPresentation }
   | { name: "pick"; items: readonly ShellPickItem[] };
 
 /**
@@ -64,6 +71,8 @@ const createFakeHost = (
     answers?: (string | undefined)[];
     /** The item the picker chooses, by id. `undefined` dismisses it. */
     choice?: string;
+    /** What the person answers to a launch approval. A refusal by default. */
+    approve?: boolean;
   } = {},
 ) => {
   const calls: RecordedCall[] = [];
@@ -135,9 +144,12 @@ const createFakeHost = (
       calls.push({ name: "pick", items });
       return options.choice;
     },
-    // No test asks the person to approve a launch yet; a denial is the only
-    // safe answer a fake host can give.
-    confirmLaunch: async () => false,
+    // No test asks the person to approve a launch unless it says so; a denial is
+    // the only safe answer a fake host can give by default.
+    confirmLaunch: async (presentation) => {
+      calls.push({ name: "confirmLaunch", presentation });
+      return options.approve ?? false;
+    },
     storagePath: (name) => {
       storagePaths.push(name);
       return `/storage/${name}`;
@@ -212,6 +224,8 @@ const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => 
   let created: WorktreeCreateResult | undefined;
   let createCalls = 0;
   let listCalls = 0;
+  const launched: Array<{ executable: string; args: string[]; cwd: string }> = [];
+  const listeners = new Set<(event: BridgeAgentEvent) => void>();
   return {
     client: {
       close: () => {
@@ -254,10 +268,35 @@ const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => 
                 ],
         };
       },
+      // The agent surface: a launch is the one frame a refused run must never
+      // send, so every frame is kept for a test to count.
+      launchAgent: async (input: {
+        workspaceId: string;
+        executable: string;
+        args: string[];
+        cwd: string;
+        env: Record<string, string>;
+      }): Promise<AgentLaunchResult> => {
+        launched.push({ executable: input.executable, args: input.args, cwd: input.cwd });
+        return { agentId: "agent-1", pid: 1001, startedAt: NOW.toISOString() };
+      },
+      writeAgent: async (): Promise<void> => undefined,
+      stopAgent: async (agentId: string): Promise<AgentStopResult> => ({
+        agentId,
+        exitCode: 0,
+        signal: null,
+      }),
+      onAgentEvent: (listener: (event: BridgeAgentEvent) => void): (() => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
     },
     isClosed: () => closed,
     createCalls: () => createCalls,
     listCalls: () => listCalls,
+    launches: () => launched,
   };
 };
 
@@ -390,6 +429,8 @@ const setup = (
     trusted?: boolean;
     answers?: (string | undefined)[];
     choice?: string;
+    /** What the person answers to a launch approval. A refusal by default. */
+    approve?: boolean;
     stored?: ApiSession;
     api?: ReturnType<typeof createFakeApi>;
     /** What the checkout observer answers. Default: an observable clean state. */
@@ -398,6 +439,8 @@ const setup = (
     hits?: readonly IndexHit[];
     /** The index opening fails, as a machine fact rather than a data one. */
     indexFailure?: boolean;
+    /** How a lane start reaches a provider. Default: the fake below, never a real one. */
+    adapterFactory?: (process: AgentProcessPort) => AgentAdapter;
   } = {},
 ) => {
   const fake = createFakeHost(options);
@@ -444,6 +487,7 @@ const setup = (
         },
       };
     },
+    ...(options.adapterFactory === undefined ? {} : { adapterFactory: options.adapterFactory }),
   });
   return {
     ...fake,
@@ -1139,13 +1183,21 @@ const previewSetup = (
   script: Parameters<typeof createFakeApi>[0] = {},
   options: NonNullable<Parameters<typeof setup>[0]> = {},
 ) => {
+  // The bodies object itself, so a test can change what a later read answers:
+  // what the session offers when the lane is started need not be what the
+  // preview was offered for.
+  const gets: Record<string, unknown> = {
+    ...controlPlaneBodiesWithLane(),
+    [MEMORY_LIST_PATH]: { memories: [] },
+  };
   const api = createFakeApi({
-    gets: { ...controlPlaneBodiesWithLane(), [MEMORY_LIST_PATH]: { memories: [] } },
+    gets,
     agentStart: { ok: true, value: EMPTY_PACKAGE },
     ...script,
   });
   return {
     api,
+    gets,
     ...setup({
       stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
       api,
@@ -1309,12 +1361,12 @@ test("an index that cannot be opened is a machine fact, not a data failure", asy
 
 /**
  * The lane-start command: join the lane, provision its worktree, attach the
- * safe metadata.
+ * safe metadata, then launch the agent a person approved.
  *
- * The composition itself is `lane-start.test.ts`. What is asserted here is the
- * wiring: the two refusals that come before any work (no bridge, no account),
- * and that a failure is reported by the phase that failed rather than as a
- * path, a token or a server body.
+ * The compositions themselves are `lane-start.test.ts` and `lane-run.test.ts`.
+ * What is asserted here is the wiring: the refusals that come before any work,
+ * that a launch needs a preview for the very lane being started, and that a
+ * person's "no" starts nothing.
  */
 
 /** A lane the fake join route answers with, under the loaded session. */
@@ -1324,6 +1376,71 @@ const JOINED_LANE: ApiLane = {
   providerId: "generic",
   agentStatus: "idle",
   coordinationState: "active",
+};
+
+/** The route that names the lane the session offers. */
+const LANES_PATH = `${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}/lanes`;
+
+/**
+ * A fake adapter that launches through its port, as a real one does.
+ *
+ * The executable is a fixture rather than a provider on this machine: what is
+ * under test is that the launch reaches the bridge only after a person approved
+ * the exact command, not whether OpenCode is installed.
+ */
+const agentAdapterFactory = () => {
+  const starts: AgentStartInput[] = [];
+  const events: readonly AgentEvent[] = [
+    { type: "session_started", agentState: "running", occurredAt: NOW.toISOString() },
+  ];
+  const adapter = (port: AgentProcessPort): AgentAdapter => ({
+    providerId: "generic",
+    detect: async () => ({ available: true }),
+    capabilities: async () => ({
+      providerId: "generic",
+      providerVersion: "0.0.0-test",
+      capabilities: {
+        structuredEvents: true,
+        approvals: false,
+        cancellation: true,
+        resume: true,
+        hooks: false,
+        modelSelection: true,
+        transcriptExport: false,
+        localOnly: true,
+        memoryContext: false,
+        structuredMemoryProposals: false,
+      },
+      detectedAt: NOW.toISOString(),
+    }),
+    start: async (input) => {
+      starts.push(input);
+      await port.launch({
+        executable: "/cli/opencode",
+        args: ["acp"],
+        cwd: input.workspaceRoot,
+        env: {},
+      });
+      return { ok: true, value: { runId: "run-1" } as AgentRun };
+    },
+    send: async () => ({ ok: true, value: undefined }),
+    stop: async () => ({
+      ok: true,
+      value: { runId: "run-1", state: "cancelled", graceful: true },
+    }),
+    events: () => ({
+      [Symbol.asyncIterator]: () => {
+        let index = 0;
+        return {
+          next: async () =>
+            index < events.length
+              ? { value: events[index++] as AgentEvent, done: false }
+              : { value: undefined as never, done: true },
+        };
+      },
+    }),
+  });
+  return { starts, factory: adapter };
 };
 
 test("starting a lane without a connected bridge refuses and does no work", async () => {
@@ -1357,31 +1474,136 @@ test("starting a lane while signed out refuses before joining", async () => {
   controller.dispose();
 });
 
-test("starting a lane joins, provisions the worktree, attaches metadata, and says it is ready", async () => {
-  const api = createFakeApi({
-    gets: controlPlaneBodies(),
+test("starting a lane with no preview refuses before joining anything", async () => {
+  const fake = previewSetup({
     joinLane: { ok: true, value: JOINED_LANE },
-    attach: {
-      ok: true,
-      value: {
-        laneId: JOINED_LANE.laneId,
-        sessionId: JOINED_LANE.sessionId,
-        worktree: {
-          label: "lane",
-          branch: "codehaven/session/lane",
-          baseCommit: "0123456789abcdef0123456789abcdef01234567",
-          state: "ready",
+  });
+  await flush();
+  await fake.run(COMMAND_IDS.connectBridge);
+
+  await fake.run(COMMAND_IDS.startLane);
+
+  // Nothing was joined, nothing was created, and no process could have started:
+  // the agent would have been told instructions nobody read.
+  assert.match(fake.callsOf("showInformation").at(-1)?.message ?? "", /Preview this lane's context/);
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("join:")),
+    false,
+  );
+  assert.equal(fake.transport.createCalls(), 0);
+  assert.equal(fake.transport.launches().length, 0);
+  fake.controller.dispose();
+});
+
+test("starting a lane previewed for another lane refuses with the same sentence", async () => {
+  const fake = previewSetup({ joinLane: { ok: true, value: JOINED_LANE } });
+  await flush();
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+
+  // The session offers a different lane by the time the start command reads it.
+  fake.gets[LANES_PATH] = {
+    lanes: [
+      {
+        laneId: "77777777-7777-4777-8777-777777777777",
+        sessionId: CONTROL_PLANE_SESSION,
+        actorId: DEVICE_SESSION.userId,
+        providerId: "codehaven.local",
+        capabilities: ["read"],
+        agentStatus: "idle",
+        coordinationState: "active",
+        joinedAt: "2026-10-24T12:30:00.000Z",
+      },
+    ],
+  };
+
+  await fake.run(COMMAND_IDS.startLane);
+
+  // A preview for one lane is not a preview for another: the launch is refused
+  // rather than telling an agent something a person never reviewed.
+  assert.match(fake.callsOf("showInformation").at(-1)?.message ?? "", /Preview this lane's context/);
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("join:")),
+    false,
+  );
+  assert.equal(fake.transport.createCalls(), 0);
+  assert.equal(fake.transport.launches().length, 0);
+  fake.controller.dispose();
+});
+
+test("starting a previewed lane asks before launching, and a refusal starts nothing", async () => {
+  const agent = agentAdapterFactory();
+  const fake = previewSetup(
+    {
+      joinLane: { ok: true, value: JOINED_LANE },
+      attach: {
+        ok: true,
+        value: {
+          laneId: JOINED_LANE.laneId,
+          sessionId: JOINED_LANE.sessionId,
+          worktree: {
+            label: "lane",
+            branch: "codehaven/session/lane",
+            baseCommit: "0123456789abcdef0123456789abcdef01234567",
+            state: "ready",
+          },
         },
       },
     },
+    { adapterFactory: agent.factory },
+  );
+  await flush();
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+
+  await fake.run(COMMAND_IDS.startLane);
+
+  // The person was asked about the exact command the adapter chose, in the
+  // worktree the bridge created — and their "no" is not a failure to report.
+  const asked = fake.callsOf("confirmLaunch");
+  assert.equal(asked.length, 1);
+  assert.deepEqual(asked[0]?.presentation, {
+    executable: "/cli/opencode",
+    args: ["acp"],
+    cwd: WORKTREE_PATH,
   });
-  const fake = setup({
-    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
-    api,
-  });
+  assert.equal(fake.transport.launches().length, 0);
+  assert.equal(agent.starts.length, 1);
+
+  const messages = [...fake.callsOf("showInformation"), ...fake.callsOf("showWarning")].map(
+    (call) => call.message,
+  );
+  assert.match(messages.at(-1) ?? "", /not approved/i);
+  assert.equal(messages.some((message) => /could not|not available/i.test(message)), false);
+  fake.controller.dispose();
+});
+
+test("starting a previewed lane joins, provisions, attaches, launches, and says the agent is running", async () => {
+  const agent = agentAdapterFactory();
+  const fake = previewSetup(
+    {
+      joinLane: { ok: true, value: JOINED_LANE },
+      attach: {
+        ok: true,
+        value: {
+          laneId: JOINED_LANE.laneId,
+          sessionId: JOINED_LANE.sessionId,
+          worktree: {
+            label: "lane",
+            branch: "codehaven/session/lane",
+            baseCommit: "0123456789abcdef0123456789abcdef01234567",
+            state: "ready",
+          },
+        },
+      },
+    },
+    { approve: true, adapterFactory: agent.factory },
+  );
+  const api = fake.api;
   await flush();
 
   await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
   await fake.run(COMMAND_IDS.startLane);
 
   // The lane was joined once, the worktree created and verified through the
@@ -1393,10 +1615,11 @@ test("starting a lane joins, provisions the worktree, attaches metadata, and say
   assert.equal(fake.transport.createCalls(), 1);
   assert.equal(fake.transport.listCalls(), 1);
 
-  // The join body carries the lane identity and a capability set that claims
-  // nothing, because no adapter is wired into this build yet.
+  // The lane that was started is the one the preview was for, and the join body
+  // carries the lane identity and a capability set that claims nothing.
   const joinBody = api.sent.joinBodies[0];
   assert.ok(joinBody !== undefined);
+  assert.equal(joinBody.laneId, PREVIEW_LANE);
   assert.equal(joinBody.providerId, "generic");
   assert.equal(joinBody.capabilities.localOnly, true);
   assert.deepEqual(
@@ -1418,28 +1641,42 @@ test("starting a lane joins, provisions the worktree, attaches metadata, and say
   const messages = [...fake.callsOf("showInformation"), ...fake.callsOf("showWarning")].map(
     (call) => call.message,
   );
-  assert.match(messages.at(-1) ?? "", /ready/);
+  assert.match(messages.at(-1) ?? "", /running in the lane's worktree/);
   assert.equal(
     messages.some((message) => message.includes(WORKTREE_PATH)),
     false,
   );
   assert.equal(fake.callsOf("showWarning").length, 0);
+
+  // The agent started in the worktree the bridge verified, told the package's
+  // rendered instructions — and the manifest never travelled with it.
+  assert.deepEqual(fake.transport.launches(), [
+    { executable: "/cli/opencode", args: ["acp"], cwd: WORKTREE_PATH },
+  ]);
+  assert.equal(agent.starts.length, 1);
+  assert.equal(agent.starts[0]?.workspaceRoot, WORKTREE_PATH);
+  assert.equal(agent.starts[0]?.instructions, EMPTY_PACKAGE.renderedInstructions);
   fake.controller.dispose();
 });
 
 test("a refused join is surfaced as the join phase and creates no worktree", async () => {
-  const { run, callsOf, api, transport, controller } = signedIn({
-    joinLane: {
-      ok: false,
-      failure: { kind: "forbidden", message: "this account does not have access to that" },
+  const agent = agentAdapterFactory();
+  const fake = previewSetup(
+    {
+      joinLane: {
+        ok: false,
+        failure: { kind: "forbidden", message: "this account does not have access to that" },
+      },
     },
-  });
+    { approve: true, adapterFactory: agent.factory },
+  );
   await flush();
 
-  await run(COMMAND_IDS.connectBridge);
-  await run(COMMAND_IDS.startLane);
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  await fake.run(COMMAND_IDS.startLane);
 
-  const warning = callsOf("showWarning").at(-1)?.message ?? "";
+  const warning = fake.callsOf("showWarning").at(-1)?.message ?? "";
   // The phase is the message: "could not be joined" says nothing was created
   // here, which is the fact a person needs. The client's kind sentence is kept
   // in the result for a caller that shows more.
@@ -1450,7 +1687,9 @@ test("a refused join is surfaced as the join phase and creates no worktree", asy
     false,
     "a rejected lane id must not be echoed",
   );
-  assert.equal(transport.createCalls(), 0);
-  assert.equal(api.calls.includes("attach"), false);
-  controller.dispose();
+  assert.equal(fake.transport.createCalls(), 0);
+  assert.equal(fake.api.calls.includes("attach"), false);
+  assert.equal(fake.transport.launches().length, 0);
+  assert.equal(agent.starts.length, 0);
+  fake.controller.dispose();
 });
