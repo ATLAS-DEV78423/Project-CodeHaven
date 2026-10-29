@@ -114,6 +114,15 @@ export type RunLaneInput = {
   readonly adapterFactory: (process: AgentProcessPort) => AgentAdapter;
   /** Ask a person about the exact command before any child can start. */
   readonly confirm: (presentation: LaunchApprovalPresentation) => Promise<boolean>;
+  /**
+   * Called once, after the first event is accepted by the durable route.
+   *
+   * The surface showing this lane has nothing new until an event lands, and the
+   * person watching it is the one who started the run — so the run says when
+   * that happened instead of the surface guessing with a timer. Once, not per
+   * event: a read per envelope would be a poll with extra steps.
+   */
+  readonly onFirstPost?: () => void;
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
 };
 
@@ -186,6 +195,11 @@ export const runLane = async (input: RunLaneInput): Promise<LaneRunResult> => {
           throw new LaneEventsUnreported();
         }
         delivered += 1;
+        if (delivered === 1) {
+          // Only after the server accepted it: an announcement about an event
+          // that was refused would send a watching surface to read nothing new.
+          input.onFirstPost?.();
+        }
       }
     } catch {
       // A refused post and a stream that broke are one answer to the caller: the

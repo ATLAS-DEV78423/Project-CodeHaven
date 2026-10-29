@@ -905,6 +905,13 @@ export const activateShell = (
       package: preview.package,
       adapterFactory,
       confirm: (presentation) => host.confirmLaunch(presentation),
+      // The person asked for a run, and the surface is showing that lane. One
+      // read when the first event lands is what makes the row say the lane is
+      // running, instead of holding the previous run's event until someone
+      // reopens the surface. Once, and caused by their own start — not a poll.
+      onFirstPost: () => {
+        void loadMissionControl();
+      },
       hostEnv,
     });
     if (!result.ok) {
@@ -925,12 +932,24 @@ export const activateShell = (
     // be recorded says so, once, rather than leaving a lane that looks live. The
     // handler is attached even when the shell has gone away: a rejection nobody
     // holds is a rejection the process throws away by crashing.
-    void result.posted.catch(() => {
-      if (disposed) {
-        return;
-      }
-      host.showWarning(EVENTS_UNREPORTED_MESSAGE);
-    });
+    //
+    // Either way the surface reads once more when the stream settles, so the row
+    // shows the ending rather than the last event before it. The read rule is
+    // unchanged — opening the surface reads, and nothing reads on a timer; these
+    // two reads exist because the person started this run and is watching it.
+    void result.posted.then(
+      () => {
+        void loadMissionControl();
+      },
+      () => {
+        if (disposed) {
+          return;
+        }
+        host.showWarning(EVENTS_UNREPORTED_MESSAGE);
+        // Whatever did land is still the truth about this lane.
+        void loadMissionControl();
+      },
+    );
     if (disposed) {
       return;
     }

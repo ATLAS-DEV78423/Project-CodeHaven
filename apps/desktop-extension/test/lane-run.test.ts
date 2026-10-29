@@ -337,6 +337,43 @@ test("the agent is told the previewed instructions, never the package", async ()
   assert.equal("events" in result, false);
 });
 
+test("the first event to land is announced once, so a watching surface can read it", async () => {
+  const fake = setup();
+  const announced: number[] = [];
+
+  const result = await runLane({
+    ...fake.input,
+    adapterFactory: () => fakeAdapter({ events: [STARTED, PROGRESS, FINISHED_OK] }).adapter,
+    confirm: async () => true,
+    // How many events the route had accepted when the announcement arrived.
+    onFirstPost: () => announced.push(fake.posts.length),
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(await result.posted, 3);
+  // Once, and after the server accepted it: a read per envelope would be a poll
+  // with extra steps, and an announced event that was refused is nothing to read.
+  assert.deepEqual(announced, [1]);
+});
+
+test("an event the server refused announces nothing", async () => {
+  const fake = setup({ failAt: 0 });
+  const announced: number[] = [];
+
+  const result = await runLane({
+    ...fake.input,
+    adapterFactory: () => fakeAdapter({ events: [STARTED, PROGRESS] }).adapter,
+    confirm: async () => true,
+    onFirstPost: () => announced.push(fake.posts.length),
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  await assert.rejects(() => result.posted);
+  assert.deepEqual(announced, []);
+});
+
 test("a denied approval refuses in the launch phase and starts no process", async () => {
   const fake = setup();
   const presented: Array<{ executable: string; args: readonly string[]; cwd: string }> = [];

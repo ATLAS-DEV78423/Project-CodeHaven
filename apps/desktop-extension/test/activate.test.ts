@@ -1689,6 +1689,47 @@ test("starting a previewed lane joins, provisions, attaches, launches, and says 
   fake.controller.dispose();
 });
 
+test("the row follows the run it started: one read when the first event lands, one when it ends", async () => {
+  const agent = agentAdapterFactory();
+  const fake = previewSetup(
+    {
+      joinLane: { ok: true, value: JOINED_LANE },
+      attach: {
+        ok: true,
+        value: {
+          laneId: JOINED_LANE.laneId,
+          sessionId: JOINED_LANE.sessionId,
+          worktree: {
+            label: "lane",
+            branch: "codehaven/session/lane",
+            baseCommit: "0123456789abcdef0123456789abcdef01234567",
+            state: "ready",
+          },
+        },
+      },
+    },
+    { approve: true, adapterFactory: agent.factory },
+  );
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  await fake.run(COMMAND_IDS.startLane);
+  await flush();
+
+  const calls = fake.api.calls;
+  const postedAt = calls.indexOf("event:1");
+  assert.ok(postedAt >= 0, "the run must post its first event");
+  const readsAfterThePost = calls.filter(
+    (call, index) => index > postedAt && call === `get:${CONTROL_PLANE_BASE}/sessions`,
+  );
+  // Two, and only two: one when the first event landed (the row says the lane is
+  // running) and one when the stream settled (the row says how it ended). A
+  // surface that read per event, or on a timer, would show up here as a third.
+  assert.equal(readsAfterThePost.length, 2);
+  fake.controller.dispose();
+});
+
 test("a run whose events cannot be reported says so once, and never what the server answered", async () => {
   const agent = agentAdapterFactory();
   const fake = previewSetup(
