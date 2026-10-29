@@ -40,8 +40,8 @@ launch that consumes a ready lane-start handoff.
 | Migrations | **15** (RLS on every tenant table) |
 | Test files | **147** (136 in packages+apps, 11 in `tests/`) |
 | Unit suite — **Windows, no `DATABASE_URL`, measured 2026-10-28** | **1698 tests — 1575 pass, 50 fail, 0 cancelled, 73 skip** |
-| Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1784 — 1707 pass, 0 fail, 77 skip** (2026-10-29, node `v26.7.0`) |
-| Unit suite — **Linux, `DATABASE_URL` set (Docker PostgreSQL 16)** | **1784 — 1782 pass, 1 fail, 1 skip** (2026-10-29), the failure being the known isolation one in `packages/db/test/migrations.test.ts`, which is **25/25 alone on a fresh database** (§3.2) |
+| Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1787 — 1710 pass, 0 fail, 77 skip** (2026-10-29, node `v26.7.0`) |
+| Unit suite — **Linux, `DATABASE_URL` set (Docker PostgreSQL 16)** | **1787 — 1785 pass, 1 fail, 1 skip** (2026-10-29), the failure being the known isolation one in `packages/db/test/migrations.test.ts`, which is **25/25 alone on a fresh database** (§3.2) |
 | Integration — **Linux, `DATABASE_URL` set** | **60 — 60 pass** (2026-10-29) |
 | Live adapters — **Windows, `DATABASE_URL` set** | **121 — 121 pass, 0 fail** (2026-10-28) |
 | Integration — **Windows** | 60 — 46 pass, 14 fail (the Unix socket) |
@@ -413,7 +413,9 @@ into the four seams that actually block it.
    Choosing the provider is a product decision, not a wiring task.
 4. **A realtime lane stream.** The extension holds a ticket; no lane consumes it, so the row refreshes
    when a read happens and not when an event lands. This is what makes a watched run *live* rather than
-   polled.
+   polled. What it does now: the run announces its own first accepted event and its own settle, so the
+   row you are watching moves twice without anyone reopening the surface — and only for the run you
+   started. The stream, when it lands, replaces those two reads rather than adding to them.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
 every number with its platform), the approval gate at the process port (A.1, A.2, B.1), the API

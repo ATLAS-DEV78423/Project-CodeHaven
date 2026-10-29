@@ -120,7 +120,9 @@ export type RunLaneInput = {
    * The surface showing this lane has nothing new until an event lands, and the
    * person watching it is the one who started the run — so the run says when
    * that happened instead of the surface guessing with a timer. Once, not per
-   * event: a read per envelope would be a poll with extra steps.
+   * event: a read per envelope would be a poll with extra steps. It runs inside
+   * the posting loop, so it must not throw and must not wait: the event is
+   * durable by the time it is called, and the posts are not its to block.
    */
   readonly onFirstPost?: () => void;
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;

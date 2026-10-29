@@ -58,7 +58,7 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 | **E8.2 — the loop** | **in flight on `e8.2-first-watched-run`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. `nextsteps.md` §3.1 is the list |
 | MVP | **~47% by scope, 0% demonstrated end to end** |
 | The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI |
-| Tests | **branch `e8.2-first-watched-run`, Linux, 2026-10-29 (node `v26.7.0`)** — 1784 unit (1707 pass, 77 skip) without `DATABASE_URL`; 1782 pass, 1 skip and one known isolation failure with it (`packages/db/test/migrations.test.ts`, 25/25 alone on a fresh database); 60/60 integration. Full detail and the Windows record: `nextsteps.md` §1 |
+| Tests | **branch `e8.2-first-watched-run`, Linux, 2026-10-29 (node `v26.7.0`)** — 1787 unit (1710 pass, 77 skip) without `DATABASE_URL`; 1785 pass, 1 skip and one known isolation failure with it (`packages/db/test/migrations.test.ts`, 25/25 alone on a fresh database); 60/60 integration. Full detail and the Windows record: `nextsteps.md` §1 |
 | CI | **green** (`40262947619`, `40263288036`), and **not enforced** — a plan setting, not a commit |
 
 Full detail: `nextsteps.md` (state) and `progress.md` §1 and §6.39 (record). Do not copy these numbers
@@ -85,7 +85,9 @@ sixteen tasks have landed.
    deployment with a key is refused at startup rather than promising a code it cannot send. Choosing
    the provider is a person's decision.
 4. **A realtime lane stream** — the extension holds a ticket and no lane consumes it, so a row refreshes
-   on a read, not when an event lands.
+   on a read, not when an event lands. The run you start now says when its first event landed and when
+   it settled, and the surface reads at those two points; the stream replaces those reads, it does not
+   supplement them.
 
 **Done, so do not re-plan it:** CP5.5, CP5.6's adapters and matrices (its live probe is *not* done), CP5.7's approval gate, CP6.1–6.2, E8.2 checkpoint 0, the
 approval gate at the process port, the API composition root and the schema path, the CP5.5 honesty
