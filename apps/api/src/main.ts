@@ -235,6 +235,15 @@ export const startApi = async (
       repositoryLinks: ports.repositoryLinks,
     },
     sessionPorts: ports.collaboration,
+    // The lane-event route's four ports: the durable log plus the three reads
+    // that authorize it. Same instances as the rest of the surface, so a lane
+    // this route accepts is the lane the coordination surface sees.
+    laneEventPorts: {
+      laneEvents: ports.laneEvents,
+      sessions: ports.collaboration.sessions,
+      lanes: ports.collaboration.lanes,
+      memberships: ports.memberships,
+    },
     commentPorts: ports.commentPorts,
     presencePorts: ports.presencePorts,
     memoryPorts: { memory: ports.memory, memberships: ports.memberships },

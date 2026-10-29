@@ -10,6 +10,7 @@ import type {
   CommentPorts,
   CredentialPort,
   InvitationPort,
+  LaneEventPort,
   LanePort,
   MembershipPort,
   MembershipWritePort,
@@ -30,6 +31,7 @@ import { createPostgresCommentPort } from "./postgres-comments.ts";
 import { asUser, inWorkspace } from "./postgres-context.ts";
 import { createPostgresCredentialPorts } from "./postgres-credentials.ts";
 import { createPostgresInvitationPorts } from "./postgres-invitations.ts";
+import { createPostgresLaneEventPort } from "./postgres-lane-events.ts";
 import { createPostgresMemoryPort } from "./postgres-memory-fabric.ts";
 import { createPostgresPlanPort } from "./postgres-plan.ts";
 import { createPostgresPresencePort } from "./postgres-presence.ts";
@@ -132,6 +134,8 @@ export type PostgresPorts = {
   readonly comments: CommentPort;
   readonly presence: PresencePort;
   readonly memory: MemoryPort;
+  /** The durable lane-event log (ADR-0009, migration 0015). */
+  readonly laneEvents: LaneEventPort;
   /** The control plane's six ports, shaped for `createApiServer`'s `sessionPorts`. */
   readonly collaboration: SessionPorts;
   /** The comment surface's six ports, shaped for `createApiServer`'s `commentPorts`. */
@@ -167,6 +171,7 @@ export const createPostgresPorts = (options: {
   const comments = createPostgresCommentPort({ pool });
   const presence = createPostgresPresencePort({ pool, nextId });
   const memory = createPostgresMemoryPort({ pool, nextId });
+  const laneEvents = createPostgresLaneEventPort(pool);
 
   /**
    * The membership's removal time for one device, or `null`.
@@ -366,6 +371,7 @@ on conflict (id) do update set
     comments,
     presence,
     memory,
+    laneEvents,
     collaboration: {
       sessions: sessionPorts.sessions,
       lanes: sessionPorts.lanes,
