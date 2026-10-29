@@ -289,18 +289,22 @@ const serve = async (
     requests.push(recorded);
     const pathname = recorded.url.split("?")[0] ?? "";
     const route = routes[pathname];
-    if (route === undefined) {
+    // A route may be a function of the request's URL, for an answer that depends
+    // on the cursor it was asked with.
+    const answered =
+      typeof route === "function" ? (route as (url: string) => unknown)(recorded.url) : route;
+    if (answered === undefined) {
       response.writeHead(404, { "content-type": "application/json" });
       response.end(JSON.stringify({ code: "not_found" }));
       return;
     }
-    if (typeof route === "number") {
-      response.writeHead(route, { "content-type": "application/json" });
+    if (typeof answered === "number") {
+      response.writeHead(answered, { "content-type": "application/json" });
       response.end(JSON.stringify({ code: "refused" }));
       return;
     }
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify(route));
+    response.end(JSON.stringify(answered));
   });
 
   await new Promise<void>((resolve) => {
@@ -721,4 +725,49 @@ test("two lanes ask for exactly two replays, from the start of each lane", async
   // Each lane reads its own page, not the other lane's.
   assert.equal(laneRow(snapshot.value, LANE_A)?.lastEvent?.laneSequence, 2);
   assert.equal(laneRow(snapshot.value, LANE_B)?.lastEvent?.laneSequence, 1);
+});
+
+test("a lane longer than one page reads its tail, so a long run still shows its ending", async (t) => {
+  // The wire paints nothing for a page that is not caught up, so a run with more
+  // events than one page would show NO event at exactly the moment a person is
+  // watching for the ending. One bounded re-read at the lane's own cursor fixes
+  // that; it is not a loop, and the cursor is the server's, not a clamp of ours.
+  const routes = defaultRoutes();
+  routes[laneEventPath(LANE_A)] = (url: string) => {
+    const after = Number(new URL(url, "http://127.0.0.1").searchParams.get("after") ?? "0");
+    if (after === 0) {
+      // The first page of a long lane: two events, and 898 more behind them.
+      return {
+        events: [
+          storedEvent(1, "session_started", "running"),
+          storedEvent(2, "session_started", "running"),
+        ],
+        nextCursor: 2,
+        latest: 900,
+        caughtUp: false,
+      };
+    }
+    // The tail: the last event alone, which is caught up by construction.
+    return {
+      events: [storedEvent(900, "session_finished", "completed")],
+      nextCursor: 900,
+      latest: 900,
+      caughtUp: true,
+    };
+  };
+  const { snapshot, requests } = await read(t, routes);
+
+  assert.equal(snapshot.ok, true);
+  if (!snapshot.ok) {
+    return;
+  }
+  const replays = requests.filter((request) => request.url.includes("/events"));
+  assert.deepEqual(
+    replays.map((request) => request.url),
+    [`${laneEventPath(LANE_A)}?after=0`, `${laneEventPath(LANE_A)}?after=899`],
+  );
+  const row = laneRow(snapshot.value, LANE_A);
+  assert.equal(row?.lastEvent?.laneSequence, 900);
+  assert.equal(row?.lastEvent?.type, "session_finished");
+  assert.equal(row?.ending, "completed");
 });

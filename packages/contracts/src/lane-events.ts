@@ -33,8 +33,10 @@ import { isoTimestampSchema } from "./schemas.ts";
  * NOT a provider session id, and branded apart from the contract's other ids so
  * the two cannot be passed for each other. A provider's native session id is
  * free-form text that identifies a process the server cannot verify; this is a
- * uuid the server minted, fresh for each execution, so a resumed run starts a
- * new one (ADR-0009 §4).
+ * uuid the PRODUCER mints, fresh for each execution and sent with every envelope
+ * (ADR-0009 §3), so a resumed run starts a new one (ADR-0009 §4). The server
+ * stores it and never invents one: the run it names began somewhere the server
+ * cannot see.
  */
 export const runIdSchema = uuidSchema.brand<"RunId">();
 

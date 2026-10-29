@@ -1,3 +1,4 @@
+import type { LaneEventReplay } from "@codehaven/contracts";
 import type { ApiClient, ApiFailure, ApiResult } from "./api-client.ts";
 import {
   emptySnapshot,
@@ -232,17 +233,37 @@ export const createControlPlaneReader = (client: ApiClient): ControlPlaneReader 
     // own default, which is the server's clamp; asking for a number here would
     // be a second clamp that could drift from it.
     const laneIds = laneIdsOf(bodyOf(0));
-    const replays = await Promise.all(
-      laneIds.map((laneId) =>
-        client.readLaneEvents(
-          request.accessToken,
-          request.workspaceId,
-          chosen.sessionId,
-          laneId,
-          0,
-        ),
-      ),
-    );
+
+    /**
+     * One lane's latest page.
+     *
+     * A page that is not caught up is the FIRST page of a long lane, and the
+     * wire paints nothing for it — so a run with more events than one page would
+     * show no event at all, at exactly the moment a person is watching for one.
+     * One bounded second GET reads the tail instead: `after: latest - 1` asks for
+     * the last event alone, which is caught up by construction. The cursor comes
+     * from the page the server just answered, so there is still no clamp here.
+     */
+    const latestReplayOf = async (laneId: string): Promise<ApiResult<LaneEventReplay>> => {
+      const first = await client.readLaneEvents(
+        request.accessToken,
+        request.workspaceId,
+        chosen.sessionId,
+        laneId,
+        0,
+      );
+      if (!first.ok || first.value.caughtUp || first.value.latest <= 0) {
+        return first;
+      }
+      return client.readLaneEvents(
+        request.accessToken,
+        request.workspaceId,
+        chosen.sessionId,
+        laneId,
+        first.value.latest - 1,
+      );
+    };
+    const replays = await Promise.all(laneIds.map(latestReplayOf));
     for (const replay of replays) {
       // The sibling rule, not a new one: `not_found` is an absent replay, so the
       // row keeps the facts the lanes read gave it and shows no durable event. A
