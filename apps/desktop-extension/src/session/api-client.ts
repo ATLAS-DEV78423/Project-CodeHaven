@@ -4,9 +4,11 @@ import {
   contextManifestSchema,
   excludedContextEntrySchema,
   type LaneEventEnvelope,
+  type LaneEventReplay,
   type LaneId,
   type LaneWorktreeMetadata,
   laneEventRecordSchema,
+  laneEventReplaySchema,
   laneWorktreeMetadataSchema,
   memoryManifestEntrySchema,
   providerIdSchema,
@@ -225,6 +227,21 @@ export type ApiClient = {
     laneId: string,
     envelope: LaneEventEnvelope,
   ) => Promise<ApiResult<ApiLaneEventAck>>;
+  /**
+   * Reads one lane's durable events after a cursor.
+   *
+   * One request and one answer: no polling loop, no cache, no subscription. A
+   * refresh is the caller's business. `after` is exclusive, and the page is
+   * parsed by the contract's replay schema, so a body this build cannot read is
+   * `malformed` rather than a half-page the surface would paint.
+   */
+  readonly readLaneEvents: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    laneId: string,
+    after: number,
+  ) => Promise<ApiResult<LaneEventReplay>>;
 };
 
 /** The sentence a caller may show for each kind. Fixed, so nothing leaks through. */
@@ -695,6 +712,21 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
           body: envelope,
         },
         (value) => parseLaneEventAck(value, envelope.eventId),
+      ),
+
+    readLaneEvents: (accessToken, workspaceId, sessionId, laneId, after) =>
+      requestParsed(
+        {
+          method: "GET",
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/events?after=${after}`,
+          accessToken,
+        },
+        // The contract's replay schema is the whole page: the records, the
+        // cursor, the lane's highest sequence and the server's "am I done".
+        (value) => {
+          const page = laneEventReplaySchema.safeParse(value);
+          return page.success ? page.data : undefined;
+        },
       ),
   };
 };

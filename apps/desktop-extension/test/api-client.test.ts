@@ -169,6 +169,33 @@ const STORED_LANE_EVENT = {
   recordedAt: "2026-10-27T12:00:01.000Z",
 };
 
+/** One replay page as the events route serves it: two stored records and the page facts. */
+const LANE_EVENT_PAGE = {
+  events: [
+    {
+      ...STORED_LANE_EVENT,
+      eventId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      runSequence: 1,
+      laneSequence: 1,
+      type: "session_started",
+      agentState: "running",
+      occurredAt: "2026-10-27T12:00:00.000Z",
+    },
+    {
+      ...STORED_LANE_EVENT,
+      eventId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      runSequence: 2,
+      laneSequence: 2,
+      type: "session_finished",
+      agentState: "completed",
+      occurredAt: "2026-10-27T12:00:02.000Z",
+    },
+  ],
+  nextCursor: 2,
+  latest: 2,
+  caughtUp: true,
+};
+
 const serve = async (
   t: TestContext,
   handler: (request: Recorded) => Reply | Promise<Reply>,
@@ -657,6 +684,73 @@ test("a lane event answer this build cannot read is malformed, not cast", async 
       SESSION_ID,
       LANE_ID,
       LANE_EVENT,
+    );
+    assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+  }
+});
+
+test("a lane replay is read from the events route with only the cursor in the query", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({ status: 200, body: LANE_EVENT_PAGE }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.readLaneEvents(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    1,
+  );
+
+  assert.deepEqual(result, { ok: true, value: LANE_EVENT_PAGE });
+  assert.equal(requests[0]?.method, "GET");
+  assert.equal(
+    requests[0]?.url,
+    `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_ID}/lanes/${LANE_ID}/events?after=1`,
+  );
+  // The token travels in the header and nowhere else.
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.equal(requests[0]?.url.includes(SESSION.accessToken), false);
+  assert.equal(requests[0]?.body, "");
+});
+
+test("a replay after a reconnect returns the same last event", async (t) => {
+  const { baseUrl } = await serve(t, () => ({ status: 200, body: LANE_EVENT_PAGE }));
+  const client = createApiClient({ baseUrl });
+
+  const first = await client.readLaneEvents(SESSION.accessToken, WORKSPACE, SESSION_ID, LANE_ID, 0);
+  const replay = await client.readLaneEvents(SESSION.accessToken, WORKSPACE, SESSION_ID, LANE_ID, 0);
+
+  assert.deepEqual(replay, first);
+  if (!first.ok || !replay.ok) {
+    return;
+  }
+  assert.deepEqual(replay.value.events.at(-1), first.value.events.at(-1));
+  assert.equal(replay.value.latest, 2);
+  assert.equal(replay.value.caughtUp, true);
+});
+
+test("a replay page this build cannot read is malformed, never half a page", async (t) => {
+  const unreadable: readonly unknown[] = [
+    // No `caughtUp`: the route always answers it.
+    { ...LANE_EVENT_PAGE, caughtUp: undefined },
+    // `events` is a list.
+    { ...LANE_EVENT_PAGE, events: "none" },
+    // A cursor is a positive integer.
+    { ...LANE_EVENT_PAGE, events: [{ ...LANE_EVENT_PAGE.events[0], laneSequence: 0 }] },
+    // A raw provider frame has no field in the record, so it is refused.
+    { ...LANE_EVENT_PAGE, events: [{ ...LANE_EVENT_PAGE.events[0], payload: { frame: "raw" } }] },
+  ];
+
+  for (const body of unreadable) {
+    const { baseUrl } = await serve(t, () => ({ status: 200, body }));
+    const client = createApiClient({ baseUrl });
+
+    const result = await client.readLaneEvents(
+      SESSION.accessToken,
+      WORKSPACE,
+      SESSION_ID,
+      LANE_ID,
+      0,
     );
     assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
   }

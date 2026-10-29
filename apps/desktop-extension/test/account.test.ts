@@ -99,6 +99,7 @@ const createFakeClient = (script: Script = {}) => {
     attachLaneWorktree: async () => refused("invalid"),
     joinLane: async () => refused("invalid"),
     appendLaneEvent: async () => refused("invalid"),
+    readLaneEvents: async () => refused("invalid"),
   };
   return { client, calls };
 };

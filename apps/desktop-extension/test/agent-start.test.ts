@@ -162,6 +162,10 @@ const createFakeClient = (
       ok: false,
       failure: { kind: "invalid", message: "unused" },
     }),
+    readLaneEvents: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
   };
   return { client, sent };
 };

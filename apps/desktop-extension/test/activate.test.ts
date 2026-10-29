@@ -429,6 +429,12 @@ const createFakeApi = (
         }
       );
     },
+    // The surface does not read a replay in these flows; the stub exists so the
+    // fake satisfies the client the shell is handed.
+    readLaneEvents: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
   };
   return { client, calls, sent };
 };

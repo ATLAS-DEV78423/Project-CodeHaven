@@ -44,6 +44,57 @@ const CAPABILITIES: AgentCapabilities = {
   structuredMemoryProposals: false,
 };
 
+/** A stored lane event as the events route serves it: the envelope plus the server's two facts. */
+const storedEvent = (
+  laneSequence: number,
+  type: "session_started" | "session_finished",
+  agentState: "running" | "completed",
+) => ({
+  eventId: `aaaaaaaa-aaaa-4aaa-8aaa-${String(laneSequence).padStart(12, "0")}`,
+  runId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  runSequence: laneSequence,
+  laneSequence,
+  type,
+  agentState,
+  occurredAt: AT,
+  recordedAt: AT,
+});
+
+const FIRST_EVENT = storedEvent(1, "session_started", "running");
+const LAST_EVENT = storedEvent(2, "session_finished", "completed");
+
+/** The lane row the lanes route serves, before a replay is attached. */
+const WIRE_LANE = {
+  laneId: LANE,
+  sessionId: SESSION_ID,
+  actorId: EDITOR,
+  providerId: "claude-code",
+  agentState: "running",
+  agentStatus: "working",
+  coordinationState: "active",
+};
+
+/** One lane as the wire adapter builds it from one lane's replay page. */
+const laneFromReplay = (
+  page: unknown,
+  lane: Record<string, unknown> = WIRE_LANE,
+): MissionControlLane => {
+  const result = missionControlFromWire({
+    access: "editor",
+    connection: "live",
+    at: AT,
+    lanes: { lanes: [lane] },
+    laneEvents: { [LANE]: page },
+  });
+  assert.equal(result.ok, true, "the replay page was refused");
+  if (!result.ok) {
+    return assert.fail("the replay page was refused");
+  }
+  const built = result.snapshot.lanes[0];
+  assert.ok(built);
+  return built;
+};
+
 /** A snapshot with everything settled, so each test can change one thing. */
 const baseSnapshot = (): MissionControlSnapshot => ({
   access: "editor",
@@ -370,6 +421,7 @@ const presentLane = (lane: MissionControlLane) => {
   assert.ok(row);
   return {
     ending: row.ending,
+    lastEvent: row.lastEvent,
     nextAction: presentation.nextAction.text,
     actionId: presentation.nextAction.id,
   };
@@ -409,6 +461,116 @@ test("a lane that has not stopped has no ending and no ending action", () => {
     const row = presentLane({ ...lane, agentState });
     assert.equal(row.ending, undefined);
     assert.equal(row.actionId, "start-next-step");
+  }
+});
+
+test("a lane's row shows the last durable event, and a replay after reconnect agrees", () => {
+  const page = { events: [FIRST_EVENT, LAST_EVENT], nextCursor: 2, latest: 2, caughtUp: true };
+  const row = laneFromReplay(page);
+
+  // The row says what last happened, not what the registry last thought: the
+  // lane's own `agentState` on the wire is stale ("running").
+  assert.equal(row.lastEvent?.laneSequence, 2);
+  assert.equal(row.lastEvent?.type, "session_finished");
+  assert.equal(row.agentState, "completed");
+
+  // The presented row carries the same fact, and E.1's ending follows it.
+  const presented = presentLane(row);
+  assert.deepEqual(presented.lastEvent, {
+    type: "session_finished",
+    agentState: "completed",
+    occurredAt: AT,
+    laneSequence: 2,
+  });
+  assert.equal(presented.ending, "completed");
+
+  // A reconnect replays the page: one fact read twice, not two sources.
+  const replay = laneFromReplay({
+    events: [FIRST_EVENT, LAST_EVENT],
+    nextCursor: 2,
+    latest: 2,
+    caughtUp: true,
+  });
+  assert.deepEqual(replay.lastEvent, row.lastEvent);
+
+  // A page that arrives newest-first still reports the highest cursor.
+  const unordered = laneFromReplay({
+    events: [LAST_EVENT, FIRST_EVENT],
+    nextCursor: 2,
+    latest: 2,
+    caughtUp: true,
+  });
+  assert.deepEqual(unordered.lastEvent, row.lastEvent);
+});
+
+test("a lane's last event is four facts, and no provider text rides along", () => {
+  const SECRET = "PRIVATE_TOOL_OUTPUT_SENTINEL";
+  const row = laneFromReplay({
+    events: [{ ...LAST_EVENT, detail: SECRET, changedPaths: [`${SECRET}.log`] }],
+    nextCursor: 2,
+    latest: 2,
+    caughtUp: true,
+  });
+
+  assert.deepEqual(Object.keys(row.lastEvent ?? {}).sort(), [
+    "agentState",
+    "laneSequence",
+    "occurredAt",
+    "type",
+  ]);
+  const texts = renderedText(deriveMissionControl({ ...baseSnapshot(), lanes: [row] }));
+  assert.equal(
+    texts.some((text) => text.includes(SECRET)),
+    false,
+  );
+});
+
+test("an empty replay adds no event and does not overwrite the lane's own state", () => {
+  const row = laneFromReplay({ events: [], nextCursor: 0, latest: 0, caughtUp: true });
+  // An empty page says "nothing durable at this cursor", not "the last event was
+  // cleared": this adapter holds no previous answer to clear.
+  assert.equal(row.lastEvent, undefined);
+  assert.equal(row.agentState, "running");
+});
+
+test("a replay that is not caught up does not paint its last row as the last event", () => {
+  const row = laneFromReplay({
+    events: [LAST_EVENT],
+    nextCursor: 2,
+    latest: 7,
+    caughtUp: false,
+  });
+  // Two events differ only by cursor. Painting #2 as "the last event" when the
+  // lane's highest is #7 would be a wrong fact, not a partial one.
+  assert.equal(row.lastEvent, undefined);
+  assert.equal(row.agentState, "running");
+});
+
+test("a replay page this build cannot read refuses the surface rather than half-reading it", () => {
+  const cases: readonly unknown[] = [
+    // No `caughtUp`: the route always answers it.
+    { events: [], nextCursor: 0, latest: 0 },
+    // A cursor is a positive integer.
+    { events: [{ ...LAST_EVENT, laneSequence: 0 }], nextCursor: 0, latest: 0, caughtUp: true },
+    // A raw frame has no field in the record, so it cannot ride in.
+    {
+      events: [{ ...LAST_EVENT, payload: { frame: "raw" } }],
+      nextCursor: 0,
+      latest: 0,
+      caughtUp: true,
+    },
+    // `events` is a list, not a string.
+    { events: "none", nextCursor: 0, latest: 0, caughtUp: true },
+  ];
+  for (const page of cases) {
+    const result = missionControlFromWire({
+      access: "editor",
+      connection: "live",
+      at: AT,
+      lanes: { lanes: [WIRE_LANE] },
+      laneEvents: { [LANE]: page },
+    });
+    assert.equal(result.ok, false, `accepted ${JSON.stringify(page)}`);
   }
 });
 

@@ -1,5 +1,6 @@
 import type {
   AgentCapabilities,
+  AgentEvent,
   AgentState,
   LaneId,
   PlanStepId,
@@ -144,6 +145,23 @@ export interface MissionControlParticipant {
   readonly removedAt?: string;
 }
 
+/**
+ * The last durable event a lane reported, as the surface may show it.
+ *
+ * Four fields and no fifth. The contract's record also carries `eventId`,
+ * `runId`, `runSequence`, `recordedAt`, an optional status line (`detail`) and
+ * optional repository-relative paths. None of those belong on a row: the row
+ * answers "what last happened, and when", and the status line is the one field
+ * that could carry provider text. Type and state are contract enums, so a
+ * value this build cannot render never reaches here.
+ */
+export interface MissionControlLaneEvent {
+  readonly type: AgentEvent["type"];
+  readonly agentState: MissionControlAgentState;
+  readonly occurredAt: string;
+  readonly laneSequence: number;
+}
+
 /** One lane: a person's local agent, as the registry records it. */
 export interface MissionControlLane {
   readonly laneId: LaneId;
@@ -158,6 +176,8 @@ export interface MissionControlLane {
   readonly agentStatus: MissionControlAgentStatus;
   readonly coordinationState: MissionControlCoordinationState;
   readonly termination?: MissionControlTermination;
+  /** What this lane last reported durably, when a replay has been read. */
+  readonly lastEvent?: MissionControlLaneEvent;
   readonly worktree?: MissionControlWorktree;
   readonly snapshotStatus?: MissionControlSnapshotStatus;
   readonly capabilities?: AgentCapabilities;
@@ -260,6 +280,12 @@ export interface MissionControlRow {
    * from any particular ending.
    */
   readonly ending?: MissionControlEnding;
+  /**
+   * Set on a lane row when a replay has been read: the last durable event.
+   * Absent when no replay was read or the lane has no event, which is "nothing
+   * durable to show", not "the last event was cleared".
+   */
+  readonly lastEvent?: MissionControlLaneEvent;
 }
 
 /** One section of the surface. */
@@ -752,6 +778,7 @@ const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
       const task = lane.task ?? steps.get(lane.laneId);
       const worktree = lane.worktree;
       const ending = laneEnding(lane);
+      const lastEvent = lane.lastEvent;
       const worktreeText =
         worktree === undefined
           ? "unavailable"
@@ -764,6 +791,11 @@ const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
         ...(task === undefined ? [] : [`Task: ${task}`]),
         `Agent state: ${statusDescription(lane)}`,
         ...(ending === undefined ? [] : [`Ending: ${ending}`]),
+        ...(lastEvent === undefined
+          ? []
+          : [
+              `Last event: #${lastEvent.laneSequence} ${lastEvent.type} · ${lastEvent.agentState}`,
+            ]),
         `Coordination state: ${lane.coordinationState}`,
         `Worktree: ${worktreeText}`,
         `Snapshot: ${lane.snapshotStatus ?? "none"}`,
@@ -774,10 +806,11 @@ const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
         // Two states, reported separately: the agent's status is what the process
         // is doing, the coordination state is what the record permits.
         description: details.join("; "),
-        tooltip: `Lane ${lane.laneId} runs ${lane.providerId} for actor ${lane.actorId}: agent ${statusDescription(lane)}${ending === undefined ? "" : `, ending ${ending}`}, coordination ${lane.coordinationState}.`,
+        tooltip: `Lane ${lane.laneId} runs ${lane.providerId} for actor ${lane.actorId}: agent ${statusDescription(lane)}${ending === undefined ? "" : `, ending ${ending}`}, coordination ${lane.coordinationState}.${lastEvent === undefined ? "" : ` Last durable event #${lastEvent.laneSequence} ${lastEvent.type} at ${lastEvent.occurredAt}.`}`,
         severity: interrupted.has(lane.laneId) ? "attention" : "info",
         iconId: lane.agentStatus === "working" ? "pulse" : "hubot",
         ...(ending === undefined ? {} : { ending }),
+        ...(lastEvent === undefined ? {} : { lastEvent }),
       };
       return [row, ...capabilityRows(lane)];
     });

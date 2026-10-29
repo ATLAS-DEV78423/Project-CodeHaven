@@ -1,6 +1,8 @@
 import {
   agentCapabilitiesSchema,
+  type LaneEventReplay,
   type LaneId,
+  laneEventReplaySchema,
   type PlanStepId,
   repoRelativePathSchema,
   type SessionId,
@@ -17,6 +19,7 @@ import type {
   MissionControlConnection,
   MissionControlCoordinationState,
   MissionControlLane,
+  MissionControlLaneEvent,
   MissionControlParticipant,
   MissionControlPlanState,
   MissionControlPlanStep,
@@ -149,6 +152,12 @@ export interface MissionControlWirePayload {
   readonly at: string;
   readonly session?: unknown;
   readonly lanes?: unknown;
+  /**
+   * One lane's replay page, by lane id, as `GET …/lanes/:laneId/events` served
+   * it. A lane with no entry has no replay to show; a page that cannot be read
+   * refuses the surface.
+   */
+  readonly laneEvents?: unknown;
   readonly plan?: unknown;
   readonly activity?: unknown;
   readonly comments?: unknown;
@@ -225,8 +234,54 @@ const readSession = (
   };
 };
 
-/** The lanes body: `{ lanes: [...] }`. */
-const readLanes = (payload: unknown): MissionControlLane[] | undefined => {
+/**
+ * The replay pages the host fetched, by lane id.
+ *
+ * The bodies stay raw until a lane asks for one. A page for a lane this
+ * snapshot does not show is ignored rather than validated: it cannot reach a
+ * row, so refusing the whole surface over it would report a failure the reader
+ * has no lane to see.
+ */
+const readLaneReplays = (value: unknown): ReadonlyMap<string, unknown> | undefined => {
+  if (value === undefined) {
+    return new Map();
+  }
+  return isObject(value) ? new Map(Object.entries(value)) : undefined;
+};
+
+/**
+ * The last event in one lane's replay page, projected to the four facts a row
+ * may carry.
+ *
+ * The highest `laneSequence` wins rather than the last array entry: the route
+ * serves ascending pages today, and a surface that trusted the order would show
+ * an older event if that ever changed.
+ *
+ * A page that is not `caughtUp` ends before the lane's highest sequence, so its
+ * last row is NOT the last durable event. This adapter paints nothing rather
+ * than a stale event; the caller pages or asks again with a later cursor, and
+ * this adapter does not loop.
+ */
+const lastLaneEvent = (page: LaneEventReplay | undefined): MissionControlLaneEvent | undefined => {
+  if (page === undefined || !page.caughtUp || page.events.length === 0) {
+    return undefined;
+  }
+  const last = page.events.reduce((highest, candidate) =>
+    candidate.laneSequence > highest.laneSequence ? candidate : highest,
+  );
+  return {
+    type: last.type,
+    agentState: last.agentState,
+    occurredAt: last.occurredAt,
+    laneSequence: last.laneSequence,
+  };
+};
+
+/** The lanes body: `{ lanes: [...] }`, with each lane's replay attached by id. */
+const readLanes = (
+  payload: unknown,
+  laneEvents: ReadonlyMap<string, unknown>,
+): MissionControlLane[] | undefined => {
   if (!isObject(payload)) {
     return undefined;
   }
@@ -261,12 +316,12 @@ const readLanes = (payload: unknown): MissionControlLane[] | undefined => {
     }
     const agentStatus = oneOf(row.agentStatus, AGENT_STATUSES);
     const coordinationState = oneOf(row.coordinationState, COORDINATION_STATES);
-    const agentState =
+    const wireAgentState =
       row.agentState === undefined ? undefined : oneOf(row.agentState, AGENT_STATES);
     const termination =
       row.termination === undefined ? undefined : oneOf(row.termination, TERMINATIONS);
     if (
-      (row.agentState !== undefined && agentState === undefined) ||
+      (row.agentState !== undefined && wireAgentState === undefined) ||
       (row.termination !== undefined && termination === undefined)
     ) {
       return undefined;
@@ -302,6 +357,15 @@ const readLanes = (payload: unknown): MissionControlLane[] | undefined => {
     if (row.leftAt !== undefined && leftAt === undefined) {
       return undefined;
     }
+    const rawPage = laneEvents.get(laneId);
+    const parsedPage = rawPage === undefined ? undefined : laneEventReplaySchema.safeParse(rawPage);
+    if (parsedPage !== undefined && !parsedPage.success) {
+      return undefined;
+    }
+    const lastEvent = lastLaneEvent(parsedPage?.success ? parsedPage.data : undefined);
+    // The durable event is the later fact. A lane whose registry state disagrees
+    // with its last stored event is showing the stale one, so the event wins.
+    const agentState = lastEvent?.agentState ?? wireAgentState;
     lanes.push({
       laneId: laneId as LaneId,
       actorId,
@@ -312,6 +376,7 @@ const readLanes = (payload: unknown): MissionControlLane[] | undefined => {
       agentStatus,
       coordinationState,
       ...(termination === undefined ? {} : { termination }),
+      ...(lastEvent === undefined ? {} : { lastEvent }),
       ...(worktree === undefined ? {} : { worktree }),
       ...(snapshotStatus === undefined ? {} : { snapshotStatus }),
       ...(parsedCapabilities?.success ? { capabilities: parsedCapabilities.data } : {}),
@@ -552,7 +617,12 @@ export const missionControlFromWire = (
     return malformed;
   }
 
-  const lanes = payload.lanes === undefined ? [] : readLanes(payload.lanes);
+  const laneEvents = readLaneReplays(payload.laneEvents);
+  if (laneEvents === undefined) {
+    return malformed;
+  }
+
+  const lanes = payload.lanes === undefined ? [] : readLanes(payload.lanes, laneEvents);
   if (lanes === undefined) {
     return malformed;
   }
