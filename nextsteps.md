@@ -40,7 +40,9 @@ launch that consumes a ready lane-start handoff.
 | Migrations | **15** (RLS on every tenant table) |
 | Test files | **136** (125 in packages+apps, 11 in `tests/`) |
 | Unit suite — **Windows, no `DATABASE_URL`, measured 2026-10-28** | **1698 tests — 1575 pass, 50 fail, 0 cancelled, 73 skip** |
-| Unit suite — **Linux CI, no `DATABASE_URL`** | 1677 — 1612 pass, 65 skip (2026-10-27, E8.2 bundle; **not re-run since this wave**) |
+| Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1723 — 1650 pass, 0 fail, 73 skip** (2026-10-28) |
+| Unit suite — **Linux, `DATABASE_URL` set (Docker PostgreSQL 16.15)** | **1735 — 1734 pass, 0 fail, 1 skip**, with `packages/db/test/migrations.test.ts` run on its own — its "empty database" assertion is not isolation-safe (§3.2) |
+| Integration — **Linux, `DATABASE_URL` set** | **60 — 60 pass** (2026-10-28) |
 | Live adapters — **Windows, `DATABASE_URL` set** | **121 — 121 pass, 0 fail** (2026-10-28) |
 | Integration — **Windows** | 60 — 46 pass, 14 fail (the Unix socket) |
 | Integration — **Linux CI** | 60 — 60 pass |
@@ -234,8 +236,8 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
       installed — decision 15)
 - [ ] notifications
 
-**E8.2 — the loop** (ten of nineteen plan tasks done; **the launch and the producer are the two seams
-still open** — see `progress.md` §6.39)
+**E8.2 — the loop** (18 of the 19 plan tasks landed; **E.3 is the only one open, and it is manual** —
+see `progress.md` §6.40)
 - [P] an interactive provider transport over the bridge — `agent.launch` / `agent.write` /
       `agent.stop`, pushed stdout and one exit frame, a bridge-backed process port, and a
       launch-from-handoff composition — deterministic tests pass; a real provider's *completion* was
@@ -249,20 +251,39 @@ still open** — see `progress.md` §6.39)
 - [P] **a server a person can start** — `apps/api/src/main.ts` (`startApi`), `apps/api/src/migrate.ts`,
       and `scripts.start`; migrates before `listen`, refuses a missing/empty/behind schema, binds
       `127.0.0.1`, treats a blank realtime secret as absent (D.0, D.1)
-- [ ] **`launchLaneAgent` has a production caller** — still imported by two test files and nothing under
-      `src/`; `codehaven.startLane` provisions a worktree and discards the handoff
-      (`activate.ts:836-838`). **This is task B.2 and the next thing to build**, and it is also how the
-      agent-start package finally reaches an agent — as `renderedInstructions`, never the package
-      (ADR-0006)
-- [ ] **a producer** — nothing posts a normalized event to ADR-0009's route; `laneEventPorts` is
-      supplied by no composition, and `createPostgresLaneEventPort` is imported by nothing (C.1–C.3, D.2)
-- [ ] **a development seed** — `startApi` serves, and no account exists to sign in with (D.3)
-- [ ] replay lane events into the surface (E.1, E.2)
-- [ ] **a final whole-branch review** of `cc59006c..HEAD` — it has never run, and two of the ten commits
-      were reviewed by the controller after the subagents failed with HTTP 429
-- [ ] the checkpoint A evidence bundle (`docs/evidence/2026-10-28-e8.2a-approval.md`) — the clauses
-      hold, the bundle does not exist, so the gate is not closed
-- [ ] the first run a person can watch (E.3 — **manual; no agent can close it**)
+- [P] **`launchLaneAgent` has a production caller** — `codehaven.startLane` refuses without a preview
+      for that exact lane, then joins, provisions, attaches, launches behind the approval gate, and
+      shows the sentence that says the agent is running (`lane-run.ts`, B.2). The instructions are the
+      package the preview produced, so "the agent is told what you reviewed" holds by construction
+      rather than by two fetches agreeing. Tested with a fake adapter: **no real provider has been
+      started through it** — that is E.3
+- [P] **a producer** — the run owns its stream, mints the branded `runId` itself (ADR-0009 §4), and
+      posts each envelope in order, awaiting it, stopping at the first refusal (`lane-run.ts`, C.1–C.3)
+- [P] **a development seed** — `seedDevelopment` creates a verified account, a workspace, a membership,
+      a repository link and an open session through the services the routes already serve, reads the
+      verification code out of the recording email port in-process, and refuses in production before
+      writing anything (D.3). It takes the operator's `HEAD` as `baseCommit`, because the bridge
+      resolves that commit before a lane can provision
+- [P] **durable lane events have a Postgres caller** — `laneEvents` is in `PostgresPorts`, `main.ts`
+      wires the route's four ports from the same instances, and a live test reads an appended event
+      back through a second pool (D.2)
+- [P] **four endings stay four rows** — completed, failed, provider-cancelled and bridge-terminated
+      each name their own next action (E.1)
+- [P] **the read side exists** — `readLaneEvents` parses the replay page through the contract and the
+      wire projects one lane's latest event to `type`, `agentState`, `occurredAt`, `laneSequence` (E.2)
+- [ ] **nothing fetches a replay yet** — `createControlPlaneReader` passes no `laneEvents`, so a live
+      row shows no durable event. The reader and the mapping are proven; the call is not written. This
+      is E.2b and the next task: it adds a second round trip (lane ids are only known after the lanes
+      read), one GET per lane, and a rule for a lane whose replay read fails
+- [ ] **`/v1/auth/sign-in` answers `501` on a real server** — `main.ts` passes no `accountPorts`. The
+      seed's account exists and the service is proven, but nobody can sign in through the API. This is
+      the first thing that blocks a person from watching a run
+- [P] **a final whole-branch review** of `cc59006c..HEAD` — `review-whole-branch.md`: 0 blockers,
+      0 majors, 4 minors, 5 nits
+- [P] the checkpoint A evidence bundle (`docs/evidence/2026-10-28-e8.2a-approval.md`) — all three
+      clauses hold, and the bundle states that the dialog has been exercised only through the host seam
+- [ ] the first run a person can watch (E.3 — **manual; no agent can close it**, and it is now gated on
+      E.2b and the `accountPorts` gap above)
 
 **CP8 — hardening, packaging, beta** (0%)
 - [ ] packaging, signing, update
@@ -285,17 +306,23 @@ still open** — see `progress.md` §6.39)
       is a machine looking, not a person.
 - [ ] **Two desktop clients converging** (CP8.1). The client half is proven; the second client is not.
 - [P] **A real provider through the bridge.** OpenCode (v2.0.32, then v2.1.3 on the 2026-10-27 re-run)
-      has completed the explicit live ACP test through `process.launch`; product composition has not
-      started a lane yet.
+      has completed the explicit live ACP test through `process.launch`. Product composition can now
+      start a lane through the real adapter (B.2), and has not yet run one to completion: the sentence
+      that must exist is a provisioned worktree and a lane row fed by its events.
 - [ ] **A real agent run end to end** — person → lane → agent → events → review.
 - [P] **`cancellation`** — resolved from a live probe: `session/cancel` settled the pending prompt with
       `stopReason:"cancelled"` and the adapter reported `graceful: true`. Disconnect recovery over ACP
       is still untested beyond the deterministic fake.
 - [ ] **Approvals** — whether any configuration makes OpenCode ask for permission.
-- [ ] **The `psql`-gated `packages/db` tests** — they run in CI, never here (no binary).
+- [P] **The `psql`-gated `packages/db` tests** — 25/25 on 2026-10-28 on Linux, where `psql` exists. They
+      are **not isolation-safe**: `migrations.test.ts:438` asserts `applied.length >= 2` against the
+      shared `DATABASE_URL`, so it passes alone and fails whenever another live file has already
+      migrated that database. Run it separately, or give it its own schema; do not weaken the assertion.
 - [ ] **CP6's apply and conflict recovery** — the part the roadmap says must not be improvised.
-- [ ] **The unit suite with `DATABASE_URL`** — still not re-run after CP5.4 (last: 1548 — 1506/41/1).
-      The *adapter* suites were re-run with it on 2026-10-28 and are 121/121.
+- [P] **The unit suite with `DATABASE_URL`** — 1735 — 1734 pass, 0 fail, 1 skip on 2026-10-28
+      (Linux, Docker PostgreSQL 16.15), with `packages/db/test/migrations.test.ts` run on its own for the
+      reason above. The embedded `scripts/live-db.mjs` cannot run on this machine: its `initdb` needs
+      `libicuuc.so.60` and the box has ICU 78.
 - [ ] **A Windows story for the bridge**, or a recorded statement that Windows is not supported. The
       50 local failures are explained, not retired.
 
@@ -304,14 +331,16 @@ still open** — see `progress.md` §6.39)
 - [W] **Adapter ↔ bridge transport.** The provider-neutral process port, bridge-owned interactive
       implementation, and real OpenCode smoke exist; product composition still does not launch an adapter.
 - [W] **Adapter events ↔ API.** ADR-0009's dedicated durable lane-event route exists and is tested:
-      migration `0015_lane_events`, the service, the `lane-events` routes, and the memory and Postgres
-      adapters (24 focused tests). What remains is the producer — no run posts normalized events, and
-      no composition supplies `laneEventPorts`.
+      migration `0015_lane_events`, the service, the `lane-events` routes, the memory adapter, and now
+      the Postgres adapter against a live database. A run posts its envelopes to it, in order, once
+      (C.1–C.3). What remains is the read side's caller: nothing fetches a replay for the surface to
+      show (E.2b).
 - [ ] **Coordination engine ↔ lane UI.** The model exists; no surface reads it.
 - [ ] **Memory proposals ↔ review queue.** The fabric can hold a proposal; nothing reviews it.
-- [W] **Worktree ↔ lane.** CP6.2 metadata persistence, a no-fallback provisioning seam, and the
-      `codehaven.startLane` command that invokes it before any launch exist; nothing launches an agent
-      from the ready handoff yet.
+- [P] **Worktree ↔ lane.** CP6.2 metadata persistence, a no-fallback provisioning seam, and the
+      `codehaven.startLane` command that joins, provisions, attaches, then launches through the lane's
+      own bridge behind the approval gate. Tested with a fake adapter; no real provider has completed
+      a run through it (E.3).
 - [ ] **Index ↔ memory drift.** The freshness resolver has an input it does not yet receive.
 - [ ] **The realtime stream ↔ the lane surface** (the extension holds a ticket; no lane consumes it).
 
@@ -328,30 +357,39 @@ into the four seams that actually block it.
 | Wave | Slices | Why this order | Gate |
 |---|---|---|---|
 | **1** | **CP5.5** ∥ CP5.7 ∥ CP6.1–6.2 | a real provider, a surface, a worktree — they share no files | **landed, with four seams unplugged (§6.38)** |
-| **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **in flight, 10/19 tasks**: 0, A, X closed; D.0/D.1 and B.1 landed; **B.2, C.1–C.3, D.2–D.3, E.1–E.3 open** (§6.39) |
+| **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **18/19 tasks landed**; **E.3 open and manual**, gated on two small seams: E.2b (fetch the replay) and `accountPorts` in `main.ts` (§6.40) |
 | **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | a diff applies, a conflict recovers |
 | **4** | CP7 | the collaboration loop, on real lanes and real Git | an approved memory reaches a running agent |
 | **5** | CP8 | hardening, two clients, release | a stranger can install it |
 
 **The first four things to do next — as of 2026-10-28, in this order**
 
-1. **A final whole-branch review** of `cc59006c..HEAD`, then the checkpoint A evidence bundle. The review
-   has never run and the gate is satisfied but not closed.
-2. **The launch from the ready handoff (B.2)** — `codehaven.startLane` consumes what it provisions. This
-   is the loop's own wire and the next task in the plan.
-3. **The producer (C.1 → C.2 → C.3)**, with **D.2** and **D.3** in parallel — a run leaves a durable
-   trace, and a person has an account to start one with.
-4. **The surface (E.1 → E.2)**, then **E.3**, which is a person watching a run and cannot be closed by
-   an agent.
+1. **E.2b — fetch the replay.** `createControlPlaneReader` must pass a `laneEvents` payload: read the
+   lanes, then one `readLaneEvents` per lane id, and decide what a lane whose replay read fails shows.
+   Until this lands, a row has no durable event even though the reader and the mapping are proven.
+2. **`accountPorts` in `main.ts`.** `/v1/auth/sign-in` answers `501` today, so the seeded account cannot
+   be signed into through the API. Do not invent an OTP HMAC secret; find the one the identity group
+   expects and wire it deliberately.
+3. **E.3 — the first watched run.** A person, a display, an agent started by the product, an event
+   arriving on a lane row. **Manual; no agent can close it, and it must never be ticked on an agent's
+   report.**
+4. **CP5.6** — Codex and Claude, each with a disclosed matrix, from `docs/compatibility/opencode-acp.md`
+   rather than from a provider's marketing.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
 every number with its platform), the approval gate at the process port (A.1, A.2, B.1), the API
-composition root and the schema path (D.0, D.1), and CP5.5's honesty lane (X.1, X.2).
+composition root and the schema path (D.0, D.1), CP5.5's honesty lane (X.1, X.2), the whole-branch
+review and the checkpoint A bundle, and E8.2's launch, producer, seed, durable port and surface tasks
+(B.2, C.1–C.3, D.2–D.3, E.1–E.2, P.1).
 
 ---
 
 ## 5. Blocked on a person, not on work
 
+- [ ] **The first watched run (E.3).** Two work items come first — E.2b (the surface fetches a replay)
+      and `accountPorts` in `main.ts` (so a person can sign in) — and then a person with a display. It
+      has not happened. **It must never be ticked on an agent's report**, and no document may claim a
+      demonstrated run before someone has seen one.
 - [ ] **CI cannot be a required check.** `gh api …/branches/main/protection` →
       `403 Upgrade to GitHub Pro or make this repository public`. The repo is private on a Free plan.
       Three ways out: make it public, upgrade the plan, or gate inside the workflow. Until one

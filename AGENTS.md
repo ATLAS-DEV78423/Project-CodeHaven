@@ -55,10 +55,10 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 | | |
 |---|---|
 | Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.5, CP6.1–CP6.2 landed** · CP5.6, CP5.8, CP6.3+, CP7 surface, CP8 not started |
-| **E8.2 — the loop** | **in flight on `e8.2-first-watched-run`: 10 of 19 tasks** — approval gate, API composition root, schema path and the CP5.5 honesty lane are done; the launch (B.2) and the event producer (C) are open |
+| **E8.2 — the loop** | **in flight on `e8.2-first-watched-run`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2) and the surface (E.1–E.2) landed. **E.3 (a person watching a run) is open and manual**, gated on fetching the replay and on `accountPorts`. `nextsteps.md` §3.1 is the list |
 | MVP | **~47% by scope, 0% demonstrated end to end** |
-| The loop | **has never run.** No agent has been started by the product; no human has seen the UI |
-| Tests | **1698 unit — 1575 pass, 50 fail, 0 cancelled, 73 skip on Windows, no `DATABASE_URL`** · 121/121 live adapters and 46/60 integration with it · 4 editor-hosted. Every count is Windows + node 22; CI is Linux + node 26 and has not seen this branch |
+| The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI |
+| Tests | **branch `e8.2-first-watched-run`, Linux, 2026-10-28** — 1723 unit (1650 pass, 73 skip) without `DATABASE_URL`; 1735 with it (1734 pass, 1 skip, one file run separately); 60/60 integration. Full detail and the Windows record: `nextsteps.md` §1 |
 | CI | **green** (`40262947619`, `40263288036`), and **not enforced** — a plan setting, not a commit |
 
 Full detail: `nextsteps.md` (state) and `progress.md` §1 and §6.39 (record). Do not copy these numbers
@@ -70,23 +70,23 @@ into new documents; they will rot, and rot is this repository's most expensive r
 
 The order is argued in `nextsteps.md` §4 and, for the slice in flight, in
 `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`. **The pick-up point is
-`docs/handoffs/2026-10-28-e8.2-midpoint.md`** — paste its §6 prompt block into a fresh session.
+`nextsteps.md` §4** ("the first four things to do next"); the midpoint handoff is history now that its
+sixteen tasks have landed.
 
-1. **A final whole-branch review of `cc59006c..HEAD`**, then the checkpoint A evidence bundle. Both are
-   owed: the review has never run, and A's clauses hold with no bundle behind them.
-2. **E8.2 task B.2** — `codehaven.startLane` consumes the handoff it provisions. **This is the loop's
-   own wire**, and it is the next task in the plan.
-3. **E8.2 tasks C.1 → C.2 → C.3** (the producer), with **D.2** and **D.3** in parallel.
-4. **E8.2 tasks E.1 → E.2**, then **E.3**, which is a person watching a run and cannot be closed by an
-   agent.
-5. **CP5.6** — Codex and Claude, each with a disclosed matrix. `docs/compatibility/opencode-acp.md`
+1. **E.2b — the surface fetches a replay.** `createControlPlaneReader` passes no `laneEvents`, so a lane
+   row shows no durable event even though the reader and the mapping are proven.
+2. **`accountPorts` in `apps/api/src/main.ts`** — `/v1/auth/sign-in` answers `501` on a real server, so
+   the seeded account cannot be signed into.
+3. **E.3 — a person watching a run**, which is the only E8.2 task left, and **cannot be closed by an
+   agent**.
+4. **CP5.6** — Codex and Claude, each with a disclosed matrix. `docs/compatibility/opencode-acp.md`
    records what OpenCode's ACP interface actually offers, flag by flag, from a real probe. **Use that
    document instead of guessing from the provider's marketing.**
 
 **Done, so do not re-plan it:** CP5.5, CP5.7's approval gate, CP6.1–6.2, E8.2 checkpoint 0, the
-approval gate at the process port, the API composition root and the schema path, and the CP5.5 honesty
-lane (the nine `cancelled` tests, the Windows worktree path bug, the CRLF migration regex, and the
-`cancellation` flag).
+approval gate at the process port, the API composition root and the schema path, the CP5.5 honesty
+lane, the whole-branch review and the checkpoint A bundle, and E8.2's launch, producer, seed, durable
+lane-event port and surface tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2, P.1).
 
 ---
 
