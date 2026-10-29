@@ -375,6 +375,10 @@ const createFakeApi = (
       sent.joinBodies.push(body);
       return script.joinLane ?? { ok: false, failure: { kind: "invalid", message: "unused" } };
     },
+    appendLaneEvent: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
   };
   return { client, calls, sent };
 };

@@ -3,8 +3,10 @@ import {
   type AgentCapabilities,
   contextManifestSchema,
   excludedContextEntrySchema,
+  type LaneEventEnvelope,
   type LaneId,
   type LaneWorktreeMetadata,
+  laneEventRecordSchema,
   laneWorktreeMetadataSchema,
   memoryManifestEntrySchema,
   providerIdSchema,
@@ -154,6 +156,17 @@ export type JoinLaneRequest = {
   readonly capabilities: AgentCapabilities;
 };
 
+/**
+ * What the server stamped on a stored lane event.
+ *
+ * The envelope echo is dropped: the caller already holds it, and the only two
+ * facts it does not are the lane cursor and the server's clock.
+ */
+export type ApiLaneEventAck = {
+  readonly laneSequence: number;
+  readonly recordedAt: string;
+};
+
 export type ApiClient = {
   readonly signIn: (credentials: {
     readonly email: string;
@@ -198,6 +211,20 @@ export type ApiClient = {
     sessionId: string,
     lane: JoinLaneRequest,
   ) => Promise<ApiResult<ApiLane>>;
+  /**
+   * Appends one durable lane event, and reports where it landed.
+   *
+   * The envelope is the body and carries its own idempotency key: the route is
+   * idempotent by `eventId`, so a retry is the same stored event and answers
+   * `201` again with the same `laneSequence` rather than an error.
+   */
+  readonly appendLaneEvent: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    laneId: string,
+    envelope: LaneEventEnvelope,
+  ) => Promise<ApiResult<ApiLaneEventAck>>;
 };
 
 /** The sentence a caller may show for each kind. Fixed, so nothing leaks through. */
@@ -427,6 +454,27 @@ const parseJoinedLane = (
   };
 };
 
+/**
+ * Read the two facts the server added, and refuse an answer about another event.
+ *
+ * A first delivery and a retry are answered identically — `201` and the stored
+ * row — so nothing here distinguishes them, and nothing should: `laneSequence`
+ * is the server's cursor, and a retry reporting the one the first store
+ * allocated is what makes a duplicate harmless. The echoed envelope is checked
+ * by the contract's own schema rather than by hand, and its id is compared with
+ * the one sent: an answer about a different event is not this delivery's result.
+ */
+const parseLaneEventAck = (
+  value: unknown,
+  expectedEventId: string,
+): ApiLaneEventAck | undefined => {
+  const record = laneEventRecordSchema.safeParse(value);
+  if (!record.success || record.data.eventId !== expectedEventId) {
+    return undefined;
+  }
+  return { laneSequence: record.data.laneSequence, recordedAt: record.data.recordedAt };
+};
+
 /** The status code's meaning, as a kind. */
 const kindOfStatus = (status: number): ApiFailureKind | undefined => {
   if (status === 400) return "invalid";
@@ -634,6 +682,19 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
           },
         },
         (value) => parseJoinedLane(value, sessionId, lane.laneId),
+      ),
+
+    appendLaneEvent: (accessToken, workspaceId, sessionId, laneId, envelope) =>
+      requestParsed(
+        {
+          method: "POST",
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/events`,
+          accessToken,
+          // The envelope is the body, unchanged: it is already the closed wire
+          // shape, and its `eventId` is the idempotency key the route stores by.
+          body: envelope,
+        },
+        (value) => parseLaneEventAck(value, envelope.eventId),
       ),
   };
 };

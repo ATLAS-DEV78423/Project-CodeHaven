@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import test, { type TestContext } from "node:test";
 import { MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
+import type { LaneEventEnvelope } from "@codehaven/contracts";
 import {
   type ApiSession,
   createApiClient,
@@ -41,6 +42,8 @@ const SESSION = {
 const WORKSPACE = "44444444-4444-4444-8444-444444444444";
 const SESSION_ID = "33333333-3333-4333-8333-333333333333";
 const LANE_ID = "77777777-7777-4777-8777-777777777777";
+const EVENT_ID = "88888888-8888-4888-8888-888888888888";
+const RUN_ID = "99999999-9999-4999-8999-999999999999";
 
 const MEMORY_ID = "55555555-5555-4555-8555-555555555555";
 
@@ -140,6 +143,30 @@ const AGENT_START_PACKAGE = {
   },
   promptHash: HASH,
   excluded: [{ memoryId: WITHHELD_ID, reason: "stale" }],
+};
+
+/**
+ * The envelope the producer hands the client: one normalized event, one run.
+ *
+ * `eventId` is the idempotency key and `runSequence` the producer's own number;
+ * neither is a lane cursor, so both travel in the body.
+ */
+const LANE_EVENT: LaneEventEnvelope = {
+  eventId: EVENT_ID as LaneEventEnvelope["eventId"],
+  runId: RUN_ID as LaneEventEnvelope["runId"],
+  runSequence: 1,
+  type: "session_started",
+  agentState: "running",
+  occurredAt: "2026-10-27T12:00:00.000Z",
+  detail: "started",
+  changedPaths: ["apps/api/src/server.ts"],
+};
+
+/** What the route answers with after storing it: the envelope plus the server's two facts. */
+const STORED_LANE_EVENT = {
+  ...LANE_EVENT,
+  laneSequence: 4,
+  recordedAt: "2026-10-27T12:00:01.000Z",
 };
 
 const serve = async (
@@ -538,6 +565,99 @@ test("an unreadable agent-start package is malformed, never half a package", asy
     const client = createApiClient({ baseUrl });
 
     const result = await client.agentStart(SESSION.accessToken, WORKSPACE, AGENT_START_REQUEST);
+    assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+  }
+});
+
+test("a retried lane event is accepted twice and stored once", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({ status: 201, body: STORED_LANE_EVENT }));
+  const client = createApiClient({ baseUrl });
+
+  const first = await client.appendLaneEvent(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    LANE_EVENT,
+  );
+  const retry = await client.appendLaneEvent(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    LANE_EVENT,
+  );
+
+  // A duplicate is not an error: the route answers `201` with the row it already
+  // had, so the retry reports the same cursor as the first delivery.
+  const value = { laneSequence: 4, recordedAt: "2026-10-27T12:00:01.000Z" };
+  assert.deepEqual(first, { ok: true, value });
+  assert.deepEqual(retry, first);
+
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0]?.body, requests[1]?.body);
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(
+    requests[0]?.url,
+    `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_ID}/lanes/${LANE_ID}/events`,
+  );
+  // The idempotency key is in the body; the token is in the header and nowhere else.
+  assert.equal(JSON.parse(requests[0]?.body ?? "{}").eventId, EVENT_ID);
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.equal(requests[0]?.url.includes(SESSION.accessToken), false);
+  assert.equal(requests[0]?.body.includes(SESSION.accessToken), false);
+});
+
+test("a lane event refusal is typed by status and never echoes the body", async (t) => {
+  for (const { status, kind } of [
+    { status: 401, kind: "unauthorized" },
+    { status: 403, kind: "forbidden" },
+  ]) {
+    const { baseUrl } = await serve(t, () => ({
+      status,
+      body: { code: "refused", message: `submitted ${EVENT_ID}` },
+    }));
+    const client = createApiClient({ baseUrl });
+
+    const result = await client.appendLaneEvent(
+      SESSION.accessToken,
+      WORKSPACE,
+      SESSION_ID,
+      LANE_ID,
+      LANE_EVENT,
+    );
+
+    assert.equal(result.ok, false);
+    const failure = result.ok ? undefined : result.failure;
+    assert.equal(failure?.kind, kind);
+    assert.equal(JSON.stringify(failure).includes(EVENT_ID), false);
+    assert.equal(JSON.stringify(failure).includes(SESSION.accessToken), false);
+  }
+});
+
+test("a lane event answer this build cannot read is malformed, not cast", async (t) => {
+  const unreadable = [
+    // No cursor: the row was not stored, whatever the status said.
+    { ...STORED_LANE_EVENT, laneSequence: undefined },
+    // A cursor is a positive integer.
+    { ...STORED_LANE_EVENT, laneSequence: 0 },
+    // A recorded time that is not an instant.
+    { ...STORED_LANE_EVENT, recordedAt: "yesterday" },
+    // A row for a different event than the one this delivery sent.
+    { ...STORED_LANE_EVENT, eventId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+  ];
+
+  for (const body of unreadable) {
+    const { baseUrl } = await serve(t, () => ({ status: 201, body }));
+    const client = createApiClient({ baseUrl });
+
+    const result = await client.appendLaneEvent(
+      SESSION.accessToken,
+      WORKSPACE,
+      SESSION_ID,
+      LANE_ID,
+      LANE_EVENT,
+    );
     assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
   }
 });
