@@ -450,7 +450,14 @@ test("a duplicate lane and an unknown provider are refused", async (t) => {
 
   const body = { laneId: LANE, providerId: "opencode", capabilities: CAPABILITIES };
   assert.equal((await post(`${sessionUrl(api)}/lanes`, body, ownerToken)).status, 201);
-  const duplicate = await post(`${sessionUrl(api)}/lanes`, body, ownerToken);
+  // The same person re-joining is the same claim, not a second one: a start names
+  // the lane the session list showed it, and that lane exists by definition.
+  assert.equal((await post(`${sessionUrl(api)}/lanes`, body, ownerToken)).status, 201);
+
+  // A second person naming that id is the conflict the route reports.
+  const editorToken = await api.signInAs(EDITOR, "editor");
+  await post(`${sessionUrl(api)}/participants`, { userId: EDITOR }, ownerToken);
+  const duplicate = await post(`${sessionUrl(api)}/lanes`, body, editorToken);
   assert.equal(duplicate.status, 409);
   assert.deepEqual(duplicate.body, ALREADY_EXISTS);
 

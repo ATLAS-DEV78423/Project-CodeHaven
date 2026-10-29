@@ -2,7 +2,7 @@
 // not opt into them; reference them here so process resolves.
 /// <reference types="node" />
 import { randomUUID } from "node:crypto";
-import type { SessionId, WorkspaceId } from "@codehaven/contracts";
+import type { LaneId, SessionId, WorkspaceId } from "@codehaven/contracts";
 import { createAuditRecorder } from "./audit.ts";
 import { createCollaborationSessionService } from "./collaboration-sessions.ts";
 import { createAccountService } from "./credentials/accounts.ts";
@@ -23,7 +23,7 @@ import type {
 } from "./ports.ts";
 
 /**
- * The development seed: one account, one workspace, one open session.
+ * The development seed: one account, one workspace, one open session, one lane.
  *
  * WHY THIS EXISTS, AND WHAT IT IS NOT
  *
@@ -149,6 +149,8 @@ export type SeededDevelopment = {
   readonly password: string;
   readonly workspaceId: WorkspaceId;
   readonly sessionId: SessionId;
+  /** The lane the preview and the start will name. */
+  readonly laneId: LaneId;
 };
 
 /** The subject the account service sends, and the body it wraps the code in. */
@@ -299,5 +301,38 @@ export const seedDevelopment = async (
     throw new Error(`the development seed could not open a session: ${created.reason}`);
   }
 
-  return { email: address, password: input.password, workspaceId, sessionId };
+  // One lane, joined through the service the route calls, so the preview and the
+  // start have something to name. Nothing in the product creates a first lane
+  // today: `startLane` joins the lane the preview showed, and a session with none
+  // can neither be previewed nor started, so a seeded session without a lane is a
+  // session nobody can use.
+  //
+  // The claim is the one this build's client sends (`UNWIRED_LANE_PROVIDER`): the
+  // generic provider with every capability false. Declaring an agent's capabilities
+  // here would claim an observation nobody made.
+  const laneId = randomUUID() as LaneId;
+  const joined = await sessions.joinLane({
+    actorUserId: userId,
+    workspaceId,
+    sessionId,
+    laneId,
+    providerId: "generic",
+    capabilities: {
+      structuredEvents: false,
+      approvals: false,
+      cancellation: false,
+      resume: false,
+      hooks: false,
+      modelSelection: false,
+      transcriptExport: false,
+      localOnly: true,
+      memoryContext: false,
+      structuredMemoryProposals: false,
+    },
+  });
+  if (!joined.ok) {
+    throw new Error(`the development seed could not join a lane: ${joined.reason}`);
+  }
+
+  return { email: address, password: input.password, workspaceId, sessionId, laneId };
 };

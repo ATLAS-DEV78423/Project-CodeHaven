@@ -139,6 +139,16 @@ test("the seed produces an account that can sign in and a session that can be jo
   );
   assert.equal(participant?.removedAt, undefined);
 
+  // One lane, owned by that same person, idle and active. The preview and the
+  // start both name a lane, and a session with none can be neither previewed nor
+  // started — so a seeded session without a lane is a session nobody can use.
+  const lanes = await fixture.ports.lanes.listLanes(seeded.workspaceId, seeded.sessionId);
+  assert.equal(lanes.length, 1);
+  assert.equal(lanes[0]?.laneId, seeded.laneId);
+  assert.equal(lanes[0]?.actorId, signedIn.account.userId);
+  assert.equal(lanes[0]?.agentStatus, "idle");
+  assert.equal(lanes[0]?.coordinationState, "active");
+
   // One workspace, one owner membership, one repository link.
   assert.equal(fixture.stores.workspaces.size, 1);
   assert.equal(fixture.stores.memberships.size, 1);

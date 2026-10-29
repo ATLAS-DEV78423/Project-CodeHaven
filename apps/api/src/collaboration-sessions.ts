@@ -458,10 +458,28 @@ export const createCollaborationSessionService = (
       coordinationState: "active",
       joinedAt: nowIso(),
     };
-    // A lane id is claimed once, and the insert says so. Checking first would
-    // only move the same answer earlier and add a race.
+    // A lane id is claimed once, by one actor: a second actor naming it is a
+    // conflict, which is what stops a join from taking over someone's lane.
+    //
+    // The claim's OWN actor re-joining is not a second claim. The client joins
+    // the lane it is about to start, and that lane already exists — the one the
+    // session list handed it — so a conflict here would make a start impossible
+    // against every lane a person can see. The stored lane is returned unchanged:
+    // a re-join does not rewrite the provider or the capabilities the first join
+    // declared, and it does not reopen a lane that has left.
+    const claimed = async (): Promise<SessionOutcome<StoredLane>> => {
+      const existing = await lanes.findLane(input.workspaceId, input.laneId);
+      if (existing === undefined) {
+        return refuse("already_exists");
+      }
+      return existing.sessionId === input.sessionId && existing.actorId === input.actorUserId
+        ? ok(existing)
+        : refuse("already_exists");
+    };
     if (!(await lanes.saveLane(lane))) {
-      return refuse("already_exists");
+      // The insert is still the decision: a lost race lands here, and the read
+      // that follows answers with the rule rather than a second insert.
+      return claimed();
     }
     return ok(lane);
   };

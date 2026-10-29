@@ -176,7 +176,7 @@ const seedIfAsked = async (
     ...(baseCommit === undefined ? {} : { baseCommit }),
   });
   process.stdout.write(
-    `codehaven development seed: workspace ${seeded.workspaceId} session ${seeded.sessionId}\n`,
+    `codehaven development seed: workspace ${seeded.workspaceId} session ${seeded.sessionId} lane ${seeded.laneId}\n`,
   );
 };
 

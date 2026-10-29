@@ -415,14 +415,36 @@ test("a lane join is validated against the contracts schemas", async () => {
   assert.equal(id.ok === false && id.reason, "invalid");
 });
 
-test("a lane id is claimed once", async () => {
+test("a lane id is claimed once, and its own actor re-joining is the same claim", async () => {
   const fixture = await seeded();
   await addParticipant(fixture, OWNER, EDITOR);
   await addParticipant(fixture, OWNER, VIEWER);
 
-  assert.ok((await joinLane(fixture, EDITOR)).ok);
-  const second = await joinLane(fixture, OWNER);
+  const first = await joinLane(fixture, EDITOR);
+  assert.ok(first.ok);
 
+  // The same person joining the lane they already hold is what a start does: it
+  // names the lane the session list showed it. Returning the stored lane is the
+  // answer that makes that start possible; a conflict here would make every lane
+  // a person can see impossible to start.
+  const again = await joinLane(fixture, EDITOR, {
+    providerId: "generic",
+    capabilities: { ...CAPABILITIES, structuredEvents: false },
+  });
+  assert.equal(again.ok, true);
+  assert.equal(
+    again.ok === true ? again.value.providerId : undefined,
+    "opencode",
+    "a re-join does not rewrite the claim the first join stored",
+  );
+  assert.equal(
+    again.ok === true ? again.value.capabilities.structuredEvents : undefined,
+    true,
+  );
+
+  // A different person naming the same id is not a re-join: the claim is the
+  // first actor's, and the second is refused rather than given it.
+  const second = await joinLane(fixture, OWNER);
   assert.equal(second.ok === false && second.reason, "already_exists");
 });
 
