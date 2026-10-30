@@ -1,10 +1,10 @@
 # Project progress — CodeHaven / Co-Session IDE
 
-**Last updated:** 2026-10-29, after CP5.6's adapters and the row that follows its own run (§6.40)
+**Last updated:** 2026-10-30, re-measured on Windows after the branch merged (§6.41)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Baseline commit:** `66d63f44`, the last commit of this session · **Branch:**
-`e8.2-first-watched-run`, **not pushed**, **34+ commits ahead of `main`** (`main` is still at
-`cc59006c` and has **not** been merged).
+**Baseline commit:** `2d646580` — the tree every number below describes · **Merged:** the branch
+`e8.2-first-watched-run` was merged into `main` at `f51694cf`, and pushed · **Working branch:**
+`cp5.7-lane-manifest`, for the wave in flight.
 
 **What this file is.** The consolidated implementation record: what exists, how it is built, what has
 been verified, what is known to be broken, and where the work goes next. It replaces the scattered
@@ -70,7 +70,7 @@ Two slices were built **ahead of the roadmap** and sit outside the ladder (ADR-0
 | Slice | State | Real blocker |
 |---|---|---|
 | **Memory Fabric** — `memory-core`, `context-core` | **durable** since wave E1–E3 — a log, a rebuilt projection, and a proven equality between them — with no HTTP surface yet | CP4 (freshness input), E4 (routes), CP5 (delivery) |
-| **Safe Parallel Change** — `collaboration-domain` | slice 1 complete, 272 package tests | CP2 (real authorization), CP6 (real Git transport) |
+| **Safe Parallel Change** — `collaboration-domain` | slice 1 complete, 272 package tests *(counted when the slice landed; the platform was not recorded, so this number carries none)* | CP2 (real authorization), CP6 (real Git transport) |
 
 ### 1.1 Where this actually is, in plain terms
 
@@ -2585,15 +2585,107 @@ from 2026-10-27 and was not re-probed. And no person has watched a run.
 
 ---
 
+### 6.41 The 2026-10-30 re-measurement — four commands, and a header that rotted in a day
+
+**2026-10-30, Windows 11, node `v22.22.2`, no `DATABASE_URL`, at `2d646580`.** No feature work: this
+section exists because the numbers had to be taken again, and because the header at the top of this
+file was wrong. `2d646580` is the branch's last commit; the branch merged into `main` at `f51694cf`
+and was pushed.
+
+| Command | Result |
+|---|---|
+| `tsc --build --force` | exit 0 |
+| `tsc -p tsconfig.test.json` | exit 0 |
+| `biome check --formatter-enabled=false .` | exit 0 — **339 files** |
+| unit, no `DATABASE_URL` | **1787 tests — 1659 pass, 51 fail, 0 cancelled, 77 skipped** |
+
+The 51 failures are the documented Windows bridge/socket/POSIX class: the Unix domain socket
+answering `EACCES`, POSIX modes, symlinks. **They are not regressions.** At the same commit on Linux
+the suite was 1787 — 1710 pass, 0 fail, 77 skip, and 1659 + 51 = 1710, so the same tests pass there.
+
+**The finding.** The header this file carried until today still said the branch was "not pushed",
+"34+ commits ahead of `main`", and that `main` was at `cc59006c` and had "not been merged" — all
+three false within a day of being written, and `nextsteps.md` carried two of them too. This is the
+**third** occurrence of this exact failure mode: the first two were test counts, this one is the
+merge state. A status document is not evidence, and a number is true only at a commit and a moment.
+
+**What this section does not prove.** Nothing about a run: no agent started, no person watching, and
+the provider's completion still unexplained. It records two compiles, one lint and one test run.
+
+---
+
+### 6.42 CP5.7's first half — the lane declares what the adapter can actually do
+
+**2026-10-30.** One defect, one refactor, seven tests. The defect was the first row of §8.2 and it
+had survived three waves because it was invisible to a green suite: `UNWIRED_LANE_PROVIDER`
+(`lane-start.ts:66`) hardcoded `providerId: "generic"` and every capability `false`, with a comment
+that said "No agent adapter is wired into the extension yet" — while `activate.ts:287` launched
+OpenCode for every lane. So a real OpenCode run painted a surface offering nothing.
+
+**The refactor is an ordering fact, not a preference.** An adapter needs its process port at
+construction, and the port is the only place that can show a command to a person before it runs. The
+join needs the capability set. The join happens before the launch. Therefore whoever builds the
+adapter must build the port — which `launchLaneAgent` used to do internally. It is now split:
+`createLaneAgentPort` builds the gated port, `launchLaneAgent` starts an adapter it is handed.
+`runLane` then reads: port → adapter → `capabilities()` → join → launch.
+
+| File | Change |
+|---|---|
+| `session/providers.ts` | **new** — `createProviderRegistry`, `adapterFactoryFor`, `DEFAULT_PROVIDER_ID`; maps `opencode`, `codex`, `claude-code`, and deliberately not `generic` |
+| `session/agent-transport.ts` | `launchLaneAgent` split; `createLaneAgentPort` extracted |
+| `session/lane-run.ts` | `RunLaneInput.lane` is now `Omit<StartLaneInput, "providerId" \| "capabilities">` — a caller able to supply them is a caller able to lie |
+| `session/lane-start.ts` | `UNWIRED_LANE_PROVIDER` deleted |
+| `shell/activate.ts` | `providerId` option; factory resolved from the registry; the join no longer passes a constant |
+| `extension.ts`, `package.json` | `codehaven.provider` setting, enum `opencode`/`codex`/`claude-code`, default `opencode` |
+
+**The regression test is the point.** `lane-run.test.ts` builds a fake adapter whose `providerId` is
+`codex` and whose manifest sets `structuredEvents` and `cancellation` true, then asserts the captured
+join body deep-equals `{ laneId, providerId: "codex", capabilities: manifest }` **and** that
+`capabilities()` was asked before the join — a manifest read afterwards could only disagree with the
+lane. Against the old code this test fails.
+
+**Two existing assertions changed, and both had encoded the defect:** `activate.test.ts` expected
+`providerId: "generic"` with only `localOnly` true, and "a refused join builds no adapter" now expects
+one factory call — the adapter must exist before the join — while still asserting zero frames and
+zero posts. Neither was weakened; both were describing the bug.
+
+| Command (2026-10-30, Windows, node `v22.22.2`, no `DATABASE_URL`) | Result |
+|---|---|
+| `tsc --build --force` | exit 0 |
+| `tsc -p tsconfig.test.json` | exit 0 |
+| `biome check --formatter-enabled=false .` | exit 0 — **341 files** |
+| unit suite | **1793 — 1665 pass, 51 fail, 0 cancelled, 77 skip** |
+
+**+6 net tests, +6 passes, and the failing set is byte-identical to the pre-change run** (`diff` of
+the two `not ok` lists is empty). That is the only regression evidence worth having here: an equal
+count could hide a swap.
+
+**Two cuts a review pass made, and both removed a second implementation.** The first draft had
+`adapterFactoryFor` return `undefined` for an unknown id and `activate.ts` fall back to a hand-built
+`createOpenCodeAdapter` — two places that build the default adapter, which is exactly the drift
+`AGENTS.md` §5.1 warns about. `DEFAULT_PROVIDER_ID` is now `"opencode" satisfies ProviderId`, the
+registry's type *requires* an `opencode` factory, and `adapterFactoryFor` is total, so the fallback
+arm and the duplicate construction are gone. The second was an exported `Platform` alias used once.
+
+**What this does not prove.** No provider was run. `codex` and `claude-code` now have a production
+call site, but neither has made a model call from this tree, so their matrices stay "documented".
+Selecting a provider still does not *detect* it: a lane is joined for a provider that may not be
+installed, and the failure arrives at launch. Detecting before the join — so a worktree is not
+created for a provider this machine cannot run — is the next half of CP5.7.
+
+---
+
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**The most recent full measurement is §6.40's table, taken 2026-10-29 on the `e8.2-first-watched-run`
-tree at `66d63f44`: 1787 unit tests — 1710 pass, 0 fail, 77 skipped (Linux, no `DATABASE_URL`) and
-1785 pass, 1 fail, 1 skip with Docker PostgreSQL 16, the failure being the known
-`migrations.test.ts` isolation one; 60/60 integration (last run 2026-10-29, before an
-extension-only commit); `tsc` clean in both forms; `biome check --formatter-enabled=false` clean.**
+**Two measurements are current, and neither is the other.** §6.41 is the newest **Windows** run
+(2026-10-30, `2d646580`, no `DATABASE_URL`): 1787 unit tests — 1659 pass, 51 fail, 0 cancelled,
+77 skipped. §6.40 is the newest **Linux** run (2026-10-29, `66d63f44`): 1787 — 1710 pass, 0 fail,
+77 skipped with no `DATABASE_URL`, and 1785 pass, 1 fail, 1 skip with Docker PostgreSQL 16, the
+failure being the known `migrations.test.ts` isolation one; 60/60 integration (last run 2026-10-29,
+before an extension-only commit); `tsc` clean in both forms; `biome check --formatter-enabled=false`
+clean. The two agree on the total and disagree only on the 51, which is the platform.
 §6.39's 2026-10-28 Windows table is kept below because it is the wave's own record and the comparison
 is the point — the delta is in §6.40.
 
@@ -2755,7 +2847,7 @@ says less than the truth is how this table rotted the first time.
 
 | Defect | Impact | Owner |
 |---|---|---|
-| **Every lane is joined with all capabilities `false`** | `UNWIRED_LANE_PROVIDER` hardcodes the flags with the comment "No agent adapter is wired into the extension yet". The launch works (B.2), but the manifest still comes from a constant rather than `adapter.capabilities()`, so the surface shows every control unavailable while an OpenCode agent runs in the lane | **CP5.7** — provider selection, where the lane's declaration picks the adapter that runs |
+| ~~**Every lane is joined with all capabilities `false`**~~ | **Closed 2026-10-30** (§6.42): `UNWIRED_LANE_PROVIDER` is deleted. `runLane` builds the port, builds the adapter, asks `adapter.capabilities()`, and joins the lane under `adapter.providerId` with that manifest — so the declaration and the run are the same object. `codehaven.provider` selects the adapter from a registry, which gives the Codex and Claude adapters their first production call site | — |
 | **Every symbol anchor resolves `unresolvable` in production** | `collectLocalWorkspaceState` never produces `symbolHashes` (`workspace-state.ts:145-149`), so `freshness.ts:127-130` returns `unresolvable` for every symbol anchor, and every `test` anchor by design (`:158-161`). Memory that anchors to a symbol is silently never fresh | CP7 (anchor refresh) — a stated degradation, not yet a bug someone hit |
 | ~~**A server starts and nobody can sign in to it**~~ | **Closed 2026-10-29** (`16276b3d`, `a03491c8`): the development seed creates a verified account, a workspace at role `owner`, an open session and one lane, and `main.ts` composes `accountPorts` from the three credential stores keyed by `CODEHAVEN_AUTH_HMAC_KEY`. Proven over HTTP: sign-in `200`, the workspace, the session, the lane, a `200` caught-up replay page | — |
 | ~~**The launch composition has no production caller**~~ | **Closed 2026-10-29** (`d3cfef68`): `codehaven.startLane` joins, creates and verifies the worktree, attaches the metadata, then launches through that same bridge behind the approval gate, and posts the run's events (`36cfb5fc`). Every run so far is a fake adapter's | E.3 — a real provider through it |

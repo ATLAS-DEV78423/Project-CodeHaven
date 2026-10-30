@@ -1,8 +1,10 @@
 # Next steps — the roadmap, and what is actually done
 
 **Written:** 2026-10-26 · **Re-audited:** 2026-10-27 (§6.38 of `progress.md`) · **Updated:**
-2026-10-28, after E8.2's first wave (§6.39) · **Baseline commit:** `c6f5764c`, the last **code** commit
-of that wave · **Branch:** `e8.2-first-watched-run`, pushed; `main` is still at `cc59006c`
+2026-10-30, after the branch merged, the numbers were taken again (§6.41) and CP5.7's first half
+landed (§6.42) · **Baseline:** `2d646580`, the tree these numbers describe · **Branch:**
+`e8.2-first-watched-run`, merged into `main` at `f51694cf` and pushed; the wave in flight is on
+`cp5.7-lane-manifest`
 **Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
 by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md` (**the plan for what
 comes next**) · `docs/evidence/` (one bundle per closed gate) ·
@@ -38,8 +40,8 @@ launch that consumes a ready lane-start handoff.
 | Packages / apps | 7 / 3 |
 | API routes | **55** |
 | Migrations | **15** (RLS on every tenant table) |
-| Test files | **147** (136 in packages+apps, 11 in `tests/`) |
-| Unit suite — **Windows, no `DATABASE_URL`, measured 2026-10-28** | **1698 tests — 1575 pass, 50 fail, 0 cancelled, 73 skip** |
+| Test files | **151** (140 in packages+apps, 11 in `tests/`) |
+| Unit suite — **Windows, no `DATABASE_URL`, measured 2026-10-30** | **1787 — 1659 pass, 51 fail, 0 cancelled, 77 skip** (node `v22.22.2`) |
 | Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1787 — 1710 pass, 0 fail, 77 skip** (2026-10-29, node `v26.7.0`) |
 | Unit suite — **Linux, `DATABASE_URL` set (Docker PostgreSQL 16)** | **1787 — 1785 pass, 1 fail, 1 skip** (2026-10-29), the failure being the known isolation one in `packages/db/test/migrations.test.ts`, which is **25/25 alone on a fresh database** (§3.2) |
 | Integration — **Linux, `DATABASE_URL` set** | **60 — 60 pass** (2026-10-29) |
@@ -47,16 +49,17 @@ launch that consumes a ready lane-start handoff.
 | Integration — **Windows** | 60 — 46 pass, 14 fail (the Unix socket) |
 | Integration — **Linux CI** | 60 — 60 pass |
 | Editor-hosted smoke tests | **4 — pass under Xvfb in CI** |
-| CI | **green** — `40262947619`, `40263288036`; **not a required check**, and it has not seen this branch |
-| ADRs / evidence bundles | 9 / **11** |
+| CI | **green** — `40262947619`, `40263288036`; **not a required check**. The branch merged into `main` at `f51694cf`, so CI has run on a tree containing it; whether that run was green is not recorded here |
+| ADRs / evidence bundles | 9 / 13 |
 | MVP by scope | **~47%** — and **0% demonstrated end to end** |
 
 **The unit-suite rows are the same command on different platforms, and that is the point.** Earlier
 versions of this table printed one number without saying where it came from, which is how four
-documents ended up disagreeing (§7.1 of `progress.md`). The 50 Windows failures are the documented
-Unix-socket `EACCES` class (34), POSIX modes, symlinks, and the 4 `psql`-gated `packages/db` tests.
-**0 cancelled** is this wave's change: the nine `cancelled` were a `timer.unref()`ed deadline in
-`packages/agent-core/test/opencode.test.ts`, and they were a pending promise, not a pass (§6.39).
+documents ended up disagreeing (§7.1 of `progress.md`). The 51 Windows failures are the documented
+bridge/socket/POSIX class — the Unix domain socket answering `EACCES`, POSIX modes, symlinks — and
+the same tests pass on Linux: 1659 + 51 = 1710. **0 cancelled** is this wave's change: the nine
+`cancelled` were a `timer.unref()`ed deadline in `packages/agent-core/test/opencode.test.ts`, and
+they were a pending promise, not a pass (§6.39).
 
 ---
 
@@ -104,9 +107,11 @@ Unix-socket `EACCES` class (34), POSIX modes, symlinks, and the 4 `psql`-gated `
 **Decisions and evidence**
 
 - [P] 9 ADRs (`docs/adr/`), each an irreversible choice with its rejected alternatives.
-- [P] 10 evidence bundles (`docs/evidence/`): CP2 exit, CP3 D6, CP3 exit, wave E memory persistence,
+- [P] 13 evidence bundles (`docs/evidence/`): CP2 exit, CP3 D6, CP3 exit, wave E memory persistence,
       wave F index, CP4 preview, CP5.5 adapter, CP5.7 lane surface, CP6.1–6.2 worktrees, E8.2 agent
-      transport.
+      transport, E8.2 checkpoint 0 (the baseline a stranger can reproduce), E8.2 checkpoint A (the
+      approval a person gave), and E8.2 checkpoint E (the surface — a bundle that records its gate
+      as **NOT RUN**, and exists so the checkpoint cannot be mistaken for closed).
 - [P] `docs/compatibility/opencode-acp.md` — what OpenCode 2.0.32 actually offers over ACP, flag by
       flag, with the frames that establish it.
 
@@ -116,8 +121,8 @@ Unix-socket `EACCES` class (34), POSIX modes, symlinks, and the 4 `psql`-gated `
 |---|---|---|
 | Types (sources) | `tsc --build` | [P] clean |
 | Types (tests) | `tsc -p tsconfig.test.json` | [P] clean |
-| Lint | `biome check --formatter-enabled=false .` | [P] clean, 315 files |
-| Unit, no database | `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` | [P] 1677 — 1612 / 0 / 65 on Linux (2026-10-27); Windows still reports the Unix-socket failures (§6.2) |
+| Lint | `biome check --formatter-enabled=false .` | [P] clean, 339 files (2026-10-30) |
+| Unit, no database | `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` | [P] **1787 — 1659 pass / 51 fail / 0 cancelled / 77 skip** on Windows (2026-10-30, `2d646580`); 1787 — 1710 / 0 / 77 on Linux (2026-10-29). The 51 are the socket class (§6.2 of `AGENTS.md`) |
 | Unit, with database | the same, `DATABASE_URL=…` | [P] 1548 — 1506 / 41 / 1 *(2026-10-25; not re-run after CP5.4)* |
 | Integration | `node --test "tests/integration/**/*.test.ts"` | [P] 60 — 60 / 0 |
 | Editor-hosted | CI, xvfb | [P] 4 pass |
@@ -229,12 +234,22 @@ observed**, and neither is selected by the product yet)
       produced this". `packages/agent-core/test/codex-live.ts` and `claude-live.ts` are the probes a
       person runs deliberately (off the default glob, and they spend tokens)
 - [ ] **not selected** — the extension still starts OpenCode for every lane; choosing a provider from
-      the lane's declaration is CP5.7's surface, and `UNWIRED_LANE_PROVIDER` still says `generic`
+      the lane's declaration is CP5.7's surface, and **the declaration now follows the adapter** (§6.42)
 - [ ] `localOnly` still cannot express "the process runs here" vs "no repository content leaves this
       machine" (`AGENTS.md` §9)
 
 **CP5.7 — the lane surface**
 - [P] a lane list with state, the agent's status and its next action
+- [P] **the lane's declaration comes from the adapter that runs it** — `UNWIRED_LANE_PROVIDER` is
+      deleted; `runLane` builds the port, builds the adapter, asks `adapter.capabilities()`, and joins
+      under `adapter.providerId` with that manifest (§6.42 of `progress.md`). A regression test pins the
+      join body to a fake `codex` adapter's own manifest and asserts it was asked before the join
+- [P] **a provider can be selected** — `codehaven.provider` (enum `opencode` / `codex` / `claude-code`,
+      default `opencode`) picks the factory from `session/providers.ts`. This is the Codex and Claude
+      adapters' first production call site
+- [ ] **the provider is not detected before the join** — a lane is joined, and a worktree provisioned,
+      for a provider this machine may not have; the failure arrives at launch. Detecting first is the
+      next half of CP5.7
 - [W] **the approval display** — `ShellHost.confirmLaunch` exists and is implemented as a modal that
       names the exact command (`vscode-host.ts:432-444`), and the gate at the process port cannot be
       skipped (A.1, A.2). **Nothing in production reaches it yet** — that is B.2 — and the bridge client
@@ -465,13 +480,15 @@ node node_modules/@biomejs/biome/bin/biome check --formatter-enabled=false .
 nothing was compiled. `live-db.mjs up` is a foreground supervisor — it belongs in its own terminal,
 and killing it stops the database.
 
-**Expected on this machine today (Windows 11, node `v22.22.2`, measured 2026-10-28):** unit suite
-**1698 tests — 1575 pass, 50 fail, 0 cancelled, 73 skip** (no `DATABASE_URL`); live adapters
-**121/121** and integration **46/60** with it; `biome check` clean over 322 files; `tsc` clean in both
-forms. The 50 failures are the Unix-socket `EACCES` class (34), POSIX modes, symlinks, and the 4
-`psql`-gated `packages/db` tests — explained, never weakened. **0 cancelled** is the 2026-10-28 change.
-`biome format` stays red on a CRLF checkout (`core.autocrlf=true`). **On CI (`ubuntu-latest`): all of
-it green** — twice, most recently with the pre-E8.2 wave; **CI has not yet seen this branch.**
+**Expected on this machine today (Windows 11, node `v22.22.2`, measured 2026-10-30 at `2d646580`,
+no `DATABASE_URL`):** unit suite **1787 tests — 1659 pass, 51 fail, 0 cancelled, 77 skip**;
+`biome check --formatter-enabled=false .` clean over **339 files**; `tsc --build --force` and `tsc
+-p tsconfig.test.json` both exit 0. The 51 failures are the documented Windows bridge/socket/POSIX
+class — the Unix domain socket answering `EACCES`, POSIX modes, symlinks — and they pass on Linux,
+where the same commit gives 1787 — 1710 pass, 0 fail, 77 skip: 1659 + 51 = 1710. Explained, never
+weakened. **0 cancelled** is the 2026-10-28 change. `biome format` stays red on a CRLF checkout
+(`core.autocrlf=true`). **On CI (`ubuntu-latest`): all of it green** — most recently with the
+pre-E8.2 wave.
 
 **Do not report a task complete because a document says so, or because the tests that exist pass.
 Report it complete when a gate says what "done" means and that gate was checked.**

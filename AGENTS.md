@@ -54,14 +54,14 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 
 | | |
 |---|---|
-| Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.6, CP6.1–CP6.2 landed** · CP5.7–5.8, CP6.3+, CP8 not started. CP5.6's adapters are written and unit-proven; **no Codex or Claude model call has been observed** — `docs/compatibility/{codex-cli,claude-code}.md` say which rows are documented and the live probes are the path to "observed" |
-| **E8.2 — the loop** | **in flight on `e8.2-first-watched-run`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. `nextsteps.md` §3.1 is the list |
+| Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.6, CP6.1–CP6.2 landed** · **CP5.7 in progress** (the lane's declaration now comes from the adapter that runs it, and `codehaven.provider` selects one — provider *detection* before the join is open) · CP5.8, CP6.3+, CP8 not started. CP5.6's adapters are written and unit-proven and now have a production call site; **no Codex or Claude model call has been observed** — `docs/compatibility/{codex-cli,claude-code}.md` say which rows are documented and the live probes are the path to "observed" |
+| **E8.2 — the loop** | **merged into `main` at `f51694cf`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. The wave in flight is on `cp5.7-lane-manifest`; `nextsteps.md` §3.1 is the list |
 | MVP | **~47% by scope, 0% demonstrated end to end** |
 | The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI |
-| Tests | **branch `e8.2-first-watched-run`, Linux, 2026-10-29 (node `v26.7.0`)** — 1787 unit (1710 pass, 77 skip) without `DATABASE_URL`; 1785 pass, 1 skip and one known isolation failure with it (`packages/db/test/migrations.test.ts`, 25/25 alone on a fresh database); 60/60 integration. Full detail and the Windows record: `nextsteps.md` §1 |
+| Tests | **Windows 11, 2026-10-30 (node `v22.22.2`, no `DATABASE_URL`), at `2d646580`** — 1787 unit: **1659 pass, 51 fail, 0 cancelled, 77 skip**; `tsc --build --force` and `tsc -p tsconfig.test.json` exit 0; `biome check --formatter-enabled=false .` exit 0 over **339 files**. The 51 are the documented bridge/socket/POSIX class and pass on Linux, where the same commit gives 1787 — 1710 pass, 0 fail, 77 skip (1659 + 51 = 1710). Full detail and the Linux/`DATABASE_URL` record: `nextsteps.md` §1 |
 | CI | **green** (`40262947619`, `40263288036`), and **not enforced** — a plan setting, not a commit |
 
-Full detail: `nextsteps.md` (state) and `progress.md` §1 and §6.39 (record). Do not copy these numbers
+Full detail: `nextsteps.md` (state) and `progress.md` §1 and §6.42 (record). Do not copy these numbers
 into new documents; they will rot, and rot is this repository's most expensive recurring defect.
 
 ---
@@ -100,11 +100,12 @@ lane-event port, surface and identity tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.
 
 ### 5.1 Things that look like fixes and are regressions
 
-- **Do not weaken, skip, or delete a failing test to make a run green.** 39 unit and 14 integration
-  tests fail on Windows because they need a Unix domain socket or POSIX file modes — 25 in the bridge
-  server, 11 in the extension's bridge client, 3 in the bridge's session-file suite. They pass on
-  Linux, and CI proves it. A green local run bought by disabling them is a lie that costs someone a
-  day later.
+- **Do not weaken, skip, or delete a failing test to make a run green.** On Windows, 51 unit and 14
+  integration tests fail because they need a Unix domain socket or POSIX file modes — 25 in the bridge
+  server, 11 in the extension's bridge client, 3 in the bridge's session-file suite, and the rest in
+  the same class. They pass on Linux, and CI proves it. **The count grows with every new socket
+  test, so re-measure it; the number in this sentence was measured 2026-10-30 and will rot.** A green
+  local run bought by disabling them is a lie that costs someone a day later.
 - **Do not conclude the repository is broken when a build fails on Windows with
   `Cannot find module …typescript/bin/tsc`.** That is the environment (see §6.1), not the tree.
 - **Do not "restore" Git LFS** for the 98 fixtures under
@@ -171,11 +172,13 @@ Windows refuses, **silently**: the install reports success, `node_modules` ends 
 `pnpm run <script>` also re-verifies `node_modules` and can prune links made by hand. When diagnosing,
 invoke the binary directly. **CI on `ubuntu-latest` is the authority on whether the tree is sound.**
 
-### 6.2 The 39 + 14 socket failures are the platform, not the code
+### 6.2 The socket failures are the platform, not the code
 
 The bridge binds a Unix domain socket and asserts POSIX `0600`/`0700`. Windows refuses with `EACCES`,
 so every suite that needs a live bridge fails there: 25 bridge-server tests, 11 extension bridge-client
-tests, 3 session-file tests, and the 14 integration tests. Linux passes. See §5.1.
+tests, 3 session-file tests, and the 14 integration tests. **Measured 2026-10-30: 51 unit failures and
+14 integration failures on Windows**, against 0 unit and 0 integration on Linux. The count moves
+whenever a socket test is added — re-measure it, do not quote a number from this file. See §5.1.
 
 ### 6.3 `biome format` is unusable on a CRLF working tree
 
@@ -191,7 +194,7 @@ Rebuilding dirties the tree. Do not commit the rebuild as part of an unrelated c
 
 ## 7. Layout
 
-- `apps/api/` — the backend: 52 routes, PostgreSQL, RLS on every tenant table
+- `apps/api/` — the backend: 55 routes, PostgreSQL, RLS on every tenant table
 - `apps/local-agent-bridge/` — authenticated local IPC, process launch, `git.status`, `git.identity`
 - `apps/desktop-extension/` — the extension: shell, Mission Control, context preview
 - `packages/contracts/` — **the wire-shape authority** (zod); every cross-process payload lives here
@@ -215,8 +218,9 @@ Rebuilding dirties the tree. Do not commit the rebuild as part of an unrelated c
 pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm test:integration && pnpm build
 ```
 
-Expected on Windows: the 39 + 14 socket failures, 4 `psql`-dependent tests when `DATABASE_URL` is set,
-and `format:check` (CRLF). Everything else green. **On CI, all of it green** — and CI is the arbiter.
+Expected on Windows: the 51 unit and 14 integration socket failures, 4 `psql`-dependent tests when
+`DATABASE_URL` is set, and `format:check` (CRLF). Everything else green. **On CI, all of it green** —
+and CI is the arbiter.
 
 ---
 
