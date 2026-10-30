@@ -18,12 +18,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import {
+  applyResultSchema,
   type BridgeResponse,
   createLogger,
   gitStatusResultSchema,
   handshakeResultSchema,
   processLaunchResultSchema,
   processStopResultSchema,
+  snapshotCreateResultSchema,
   worktreeCreateResultSchema,
   worktreeListResultSchema,
 } from "@codehaven/contracts";
@@ -1347,4 +1349,156 @@ test("agent.endInput closes the child's stdin, and an unknown agent is refused",
   const exit = await until((frame) => frame.event === "agent.exit");
   assert.equal(exit.agentId, agentId);
   assert.equal(exit.exitCode, 0);
+});
+
+test("a snapshot and a clean apply cross the wire and commit nothing", async (t) => {
+  const { root, base } = gitRepository(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+  const workspaceId = bridge.workspaceId(0);
+  const sessionId = "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const sourceLane = "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const targetLane = "6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const snapshotId = "7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const authorId = "8f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const deviceId = "9f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+
+  const lanePath = async (laneId: string, label: string): Promise<string> => {
+    client.send({
+      id: `create-${laneId}`,
+      command: "git.worktree.create",
+      payload: { workspaceId, sessionId, laneId, label, baseCommit: base },
+    });
+    const response = await client.next();
+    assert.equal(response.status, "ok");
+    return worktreeCreateResultSchema.parse(response.payload).path;
+  };
+
+  const sourcePath = await lanePath(sourceLane, "lane-source");
+  const targetPath = await lanePath(targetLane, "lane-target");
+  writeFileSync(path.join(sourcePath, "README.md"), "base\nsource\n");
+
+  client.send({
+    id: "snapshot",
+    command: "git.snapshot.create",
+    payload: {
+      workspaceId,
+      sessionId,
+      laneId: sourceLane,
+      snapshotId,
+      baseCommit: base,
+      authorId,
+      deviceId,
+      idempotencyKey: "wire-snapshot-1",
+    },
+  });
+  const snapshotResponse = await client.next();
+  assert.equal(snapshotResponse.status, "ok");
+  const snapshot = snapshotCreateResultSchema.parse(snapshotResponse.payload);
+  assert.notEqual(snapshot.metadata.commit, base);
+  assert.equal(snapshot.metadata.ref.startsWith("refs/cosession/"), true);
+  assert.equal("path" in snapshot, false);
+
+  const commitsBefore = execFileSync("git", ["rev-list", "--count", "HEAD"], {
+    cwd: targetPath,
+    encoding: "utf8",
+  }).trim();
+
+  client.send({
+    id: "apply",
+    command: "git.apply",
+    payload: {
+      workspaceId,
+      sessionId,
+      sourceLaneId: sourceLane,
+      targetLaneId: targetLane,
+      baseCommit: base,
+      snapshotCommit: snapshot.metadata.commit,
+    },
+  });
+  const applyResponse = await client.next();
+  assert.equal(applyResponse.status, "ok");
+  const applied = applyResultSchema.parse(applyResponse.payload);
+  assert.equal(applied.resultCode, "ok");
+  assert.deepEqual(applied.conflictedPaths, []);
+  assert.equal(readFileSync(path.join(targetPath, "README.md"), "utf8").includes("source"), true);
+  // The apply stages the change and leaves the branch exactly where it was.
+  assert.equal(
+    execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: targetPath, encoding: "utf8" }).trim(),
+    commitsBefore,
+  );
+});
+
+test("a conflicting apply over the wire is a result with the paths, not an error", async (t) => {
+  const { root, base } = gitRepository(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+  const workspaceId = bridge.workspaceId(0);
+  const sessionId = "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const sourceLane = "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const targetLane = "6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const snapshotId = "7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const authorId = "8f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const deviceId = "9f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+
+  const lanePath = async (laneId: string, label: string): Promise<string> => {
+    client.send({
+      id: `create-${laneId}`,
+      command: "git.worktree.create",
+      payload: { workspaceId, sessionId, laneId, label, baseCommit: base },
+    });
+    const response = await client.next();
+    assert.equal(response.status, "ok");
+    return worktreeCreateResultSchema.parse(response.payload).path;
+  };
+
+  const sourcePath = await lanePath(sourceLane, "lane-source");
+  const targetPath = await lanePath(targetLane, "lane-target");
+  writeFileSync(path.join(sourcePath, "README.md"), "base\nsource\n");
+  client.send({
+    id: "snapshot",
+    command: "git.snapshot.create",
+    payload: {
+      workspaceId,
+      sessionId,
+      laneId: sourceLane,
+      snapshotId,
+      baseCommit: base,
+      authorId,
+      deviceId,
+      idempotencyKey: "wire-snapshot-2",
+    },
+  });
+  const snapshot = snapshotCreateResultSchema.parse((await client.next()).payload);
+
+  writeFileSync(path.join(targetPath, "README.md"), "base\ntarget\n");
+  execFileSync("git", ["add", "README.md"], { cwd: targetPath });
+  execFileSync(
+    "git",
+    ["-c", "user.email=bridge@example.com", "-c", "user.name=Bridge", "commit", "--quiet", "-m", "target"],
+    { cwd: targetPath },
+  );
+
+  client.send({
+    id: "apply",
+    command: "git.apply",
+    payload: {
+      workspaceId,
+      sessionId,
+      sourceLaneId: sourceLane,
+      targetLaneId: targetLane,
+      baseCommit: base,
+      snapshotCommit: snapshot.metadata.commit,
+    },
+  });
+  const applyResponse = await client.next();
+  assert.equal(applyResponse.status, "ok");
+  const applied = applyResultSchema.parse(applyResponse.payload);
+  assert.equal(applied.resultCode, "conflicted");
+  assert.deepEqual(applied.conflictedPaths, ["README.md"]);
+  const conflicted = readFileSync(path.join(targetPath, "README.md"), "utf8");
+  assert.equal(conflicted.includes("<<<<<<<"), true);
+  assert.equal(conflicted.includes(">>>>>>>"), true);
 });

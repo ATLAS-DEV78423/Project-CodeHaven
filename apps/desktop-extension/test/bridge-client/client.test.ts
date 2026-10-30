@@ -10,9 +10,12 @@ import {
   type BridgeAgentEvent,
   type BridgeWorkspace,
   createLogger,
+  deviceIdSchema,
   gitCommitSchema,
   laneIdSchema,
   sessionIdSchema,
+  snapshotIdSchema,
+  userIdSchema,
   workspaceIdSchema,
 } from "@codehaven/contracts";
 import { createBridgeServer } from "../../../../apps/local-agent-bridge/src/server.ts";
@@ -334,6 +337,105 @@ test("Git/worktree client methods round-trip metadata and preserve the connectio
     },
   );
   assert.equal((await client.listWorktrees(workspaceId)).worktrees.length, 1);
+});
+
+test("createSnapshot and applySnapshot send contract payloads that carry no path", async (t) => {
+  const frames: { command: string; payload: Record<string, unknown> }[] = [];
+  const workspaceId = workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const sessionId = sessionIdSchema.parse("4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const sourceLaneId = laneIdSchema.parse("5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const targetLaneId = laneIdSchema.parse("6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const snapshotId = snapshotIdSchema.parse("7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const authorId = userIdSchema.parse("8f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const deviceId = deviceIdSchema.parse("9f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const baseCommit = gitCommitSchema.parse("a".repeat(40));
+  const snapshotCommit = gitCommitSchema.parse("b".repeat(40));
+  const tree = "c".repeat(40);
+
+  const bridge = await fakeBridge(t, (frame, socket) => {
+    const raw = frame as unknown as { payload?: Record<string, unknown> };
+    frames.push({ command: frame.command, payload: raw.payload ?? {} });
+    if (frame.command === "git.snapshot.create") {
+      socket.write(
+        `${JSON.stringify({
+          id: frame.id,
+          status: "ok",
+          payload: {
+            workspaceId,
+            sessionId,
+            laneId: sourceLaneId,
+            metadata: {
+              snapshotId,
+              workspaceId,
+              sessionId,
+              laneId: sourceLaneId,
+              baseCommit,
+              commit: snapshotCommit,
+              tree,
+              ref: `refs/cosession/${sessionId}/${sourceLaneId}/${snapshotId}`,
+              authorId,
+              deviceId,
+              idempotencyKey: "client-snapshot-1",
+              createdAt: new Date().toISOString(),
+              state: "local",
+            },
+            resultCode: "ok",
+          },
+        })}\n`,
+      );
+      return;
+    }
+    socket.write(
+      `${JSON.stringify({
+        id: frame.id,
+        status: "ok",
+        payload: {
+          workspaceId,
+          sessionId,
+          sourceLaneId,
+          targetLaneId,
+          baseCommit,
+          snapshotCommit,
+          conflictedPaths: ["README.md"],
+          resultCode: "conflicted",
+        },
+      })}\n`,
+    );
+  });
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+
+  const snapshot = await client.createSnapshot({
+    workspaceId,
+    sessionId,
+    laneId: sourceLaneId,
+    snapshotId,
+    baseCommit,
+    authorId,
+    deviceId,
+    idempotencyKey: "client-snapshot-1",
+  });
+  assert.equal(snapshot.metadata.commit, snapshotCommit);
+
+  const applied = await client.applySnapshot({
+    workspaceId,
+    sessionId,
+    sourceLaneId,
+    targetLaneId,
+    baseCommit,
+    snapshotCommit,
+  });
+  assert.equal(applied.resultCode, "conflicted");
+  assert.deepEqual(applied.conflictedPaths, ["README.md"]);
+
+  assert.deepEqual(
+    frames.map((frame) => frame.command),
+    ["git.snapshot.create", "git.apply"],
+  );
+  // The bridge is told ids and commits; a path would be a second source of truth.
+  for (const frame of frames) {
+    assert.equal("path" in frame.payload, false);
+  }
 });
 
 test("Git/worktree client validates malformed payloads without sending them", async (t) => {

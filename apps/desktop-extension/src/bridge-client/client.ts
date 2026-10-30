@@ -4,8 +4,12 @@ import { connect, type Socket } from "node:net";
 import {
   type AgentLaunchResult,
   type AgentStopResult,
+  type ApplyPayload,
+  type ApplyResult,
   agentLaunchResultSchema,
   agentStopResultSchema,
+  applyPayloadSchema,
+  applyResultSchema,
   BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_PROTOCOL_VERSION,
   type BridgeAgentEvent,
@@ -31,6 +35,10 @@ import {
   parseContract,
   processLaunchResultSchema,
   processStopResultSchema,
+  type SnapshotCreatePayload,
+  type SnapshotCreateResult,
+  snapshotCreatePayloadSchema,
+  snapshotCreateResultSchema,
   type WorktreeCreatePayload,
   type WorktreeCreateResult,
   type WorktreeListResult,
@@ -70,6 +78,10 @@ export interface BridgeClient {
   gitStatus(workspaceId: string): Promise<GitStatusResult>;
   gitIdentity(workspaceId: string): Promise<GitIdentityResult>;
   gitDiff(input: GitDiffPayload): Promise<GitDiffResult>;
+  /** Commit a lane worktree into an immutable local snapshot ref. */
+  createSnapshot(input: SnapshotCreatePayload): Promise<SnapshotCreateResult>;
+  /** Three-way merge a snapshot into another lane's worktree; nothing is committed. */
+  applySnapshot(input: ApplyPayload): Promise<ApplyResult>;
   createWorktree(input: WorktreeCreatePayload): Promise<WorktreeCreateResult>;
   listWorktrees(workspaceId: string): Promise<WorktreeListResult>;
   removeWorktree(input: WorktreeRemovePayload): Promise<WorktreeRemoveResult>;
@@ -444,6 +456,18 @@ export const connectBridge = async (options: {
     return parseResult(() => parseContract(gitDiffResultSchema, payload));
   };
 
+  const createSnapshot = async (input: SnapshotCreatePayload): Promise<SnapshotCreateResult> => {
+    const requestPayload = parseRequest(() => parseContract(snapshotCreatePayloadSchema, input));
+    const payload = await request("git.snapshot.create", requestPayload);
+    return parseResult(() => parseContract(snapshotCreateResultSchema, payload));
+  };
+
+  const applySnapshot = async (input: ApplyPayload): Promise<ApplyResult> => {
+    const requestPayload = parseRequest(() => parseContract(applyPayloadSchema, input));
+    const payload = await request("git.apply", requestPayload);
+    return parseResult(() => parseContract(applyResultSchema, payload));
+  };
+
   const createWorktree = async (input: WorktreeCreatePayload): Promise<WorktreeCreateResult> => {
     const requestPayload = parseRequest(() => parseContract(worktreeCreatePayloadSchema, input));
     const payload = await request("git.worktree.create", requestPayload);
@@ -522,6 +546,8 @@ export const connectBridge = async (options: {
     gitStatus,
     gitIdentity,
     gitDiff,
+    createSnapshot,
+    applySnapshot,
     createWorktree,
     listWorktrees,
     removeWorktree,
