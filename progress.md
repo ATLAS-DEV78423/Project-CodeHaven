@@ -2828,6 +2828,59 @@ reconnect has, and it silently reverted the first draft of the composition.
 reachable only from tests, because the bridge allowlist `case` is B.5. Nothing has been applied between
 two machines. The Postgres `changedAfter` query is still unexecuted. CP7's gate (task 6) is not written.
 
+### 6.46 B.4 and B.5 across the wire, two gates, and the count that is not the count
+
+**Written:** 2026-10-30, after §6.45. **Commits:** `a65f6271` (B.4), `b565f47f` (B.5). **Measured on
+cp5.7-lane-manifest, Windows 11, node `v24.19.0`, no `DATABASE_URL`:** per-directory unit run **1860
+tests — 1728 pass, 54 fail, 0 cancelled, 78 skip**; `tsc --build --force` and
+`tsc -p tsconfig.test.json` exit 0; `biome check --formatter-enabled=false .` exit 0 over **350
+files**. The 54 is the documented 51 plus **3 new socket-dependent wire tests**, one of which is mine.
+
+**B.4 — a recovery record can be found by what it was.** `findApply` reads `list()` and keeps the
+newest record whose stage is `apply_merge` and whose target lane and snapshot commit match. It answers
+"is there an unfinished apply of *this* snapshot into *this* lane", which is the question a restart
+asks. The conflict record keeps `resultCode: "recovery_required"`, not `conflicted`, because
+`gitResultCodeSchema` has no such member — §6.45 said B.4 owns that, and B.4 did not mint a schema
+member to make a string read better. A record is a recovery hint, not a status.
+
+**B.5 — the two commands are reachable, and a failure is mapped, not leaked.** `git.snapshot.create`
+and `git.apply` join the bridge allowlist with the same shape as `git.diff`: validate the payload,
+pick the per-workspace manager, run, `parseContract` the result. Each manager error becomes a typed
+envelope rather than a message: snapshot `missing_object → git_missing`, `stale_base → git_stale`,
+`empty_snapshot`/`unsafe_ref → conflict`, `recovery_required → internal`; apply `dirty_target →
+conflict git_dirty`, `unsafe_path → invalid_request git_unsafe`. The extension client gained
+`createSnapshot`/`applySnapshot` mirroring `gitDiff`, and its test asserts the **request payload has no
+`path` key** — the workspace is named by id, never by a filesystem path, so a path cannot reach a log.
+
+**Two gates, both reviewer-runnable, both exited 0.**
+
+| Gate | Result | What it drives |
+|---|---|---|
+| `node scripts/cp6-gate.mjs` | **14/14 PASS**, exit 0 | real `createGitSnapshotManager`/`createGitApplyManager`/journal against throwaway repositories: clean apply, conflict markers + `UU`, precondition refusals, recovery lookup |
+| `node --test apps/desktop-extension/test/lane-stream-gate.test.ts` | **7/7 PASS** | a real `node:http` server on `127.0.0.1:0`, the real `createApiClient`, the real `startLaneStream` + `applyLaneChange` + `deriveMissionControl`; every GET asserts `authorization: Bearer …` and `url.includes("ticket=") === false` |
+
+CP6's gate needed two deviations from its plan, both recorded in the script and the bundle. The plan's
+clean fixture leaves the target dirty, so the apply correctly refuses it as `dirty_target`; the
+fixture now commits the target lane's own edit first and asserts the apply creates **no new commit**.
+And the journal value is `recovery_required` for the reason above, not the plan's `conflicted`.
+CP7's first gate was written over a fake `fetch` and could not assert the URL rule at all; the gate
+above is the real one, and the evidence bundle carries a dated correction saying so.
+
+**Three findings about measurement, not about code.** A single-glob unit run printed
+1677/1548/55/9/65 and then hung — the documented parallel-load hang — so the recorded number is the
+per-directory run above, not a number averaged from two. The shell here is node **v24.19.0** while
+`AGENTS.md` §3 records the baseline on v22.22.2; no suite failed for the difference, and that is the
+whole claim. And `nextsteps.md` §1 now carries two rows — the new measurement and the prior baseline —
+because replacing the old one would erase the comparison the next reader needs.
+
+**What this does not prove.** The two bridge wire tests in `server.test.ts` **have not been observed
+passing here** — they bind a Unix socket and fail `EACCES` on Windows, like the 51 before them; CI on
+Linux is their arbiter, and until it runs they are a test that compiles and fails for a platform
+reason. `cp6-gate.mjs` drives the managers directly, not through the socket, so it proves the Git
+behaviour and not the allowlist. The lane-stream gate proves the credential rule and the row
+transition; it does not prove a real Postgres `changedAfter`, a real proxy, a real ticket lifetime, or
+a real display. Nothing publishes a snapshot to the API — CP6.7.
+
 ---
 
 ## 7. Verification
@@ -3211,7 +3264,10 @@ node node_modules/@biomejs/biome/bin/biome format .
 green typecheck can mean nothing was compiled (§8.2). `live-db.mjs up` is a **foreground supervisor** —
 it cannot exit and leave the server running, so it belongs in its own terminal (§6.39).
 
-**Expected on this machine today (2026-10-28, Windows 11, node `v22.22.2`):**
+**Superseded: the newest Windows measurement is §6.46 (2026-10-30, node `v24.19.0`).** The table below
+is kept as the 2026-10-28 record it is, not as today's expectation.
+
+**Expected on this machine on 2026-10-28 (Windows 11, node `v22.22.2`):**
 
 | Command | Result |
 |---|---|

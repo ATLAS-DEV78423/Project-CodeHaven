@@ -1,10 +1,10 @@
 # Next steps — the roadmap, and what is actually done
 
 **Written:** 2026-10-26 · **Re-audited:** 2026-10-27 (§6.38 of `progress.md`) · **Updated:**
-2026-10-30, after the branch merged, the numbers were taken again (§6.41) and CP5.7's first half
-landed (§6.42) · **Baseline:** `2d646580`, the tree these numbers describe · **Branch:**
-`e8.2-first-watched-run`, merged into `main` at `f51694cf` and pushed; the wave in flight is on
-`cp5.7-lane-manifest`
+2026-10-30, after CP5.7's detection half (§6.42), CP6.3–6.6 (§6.43–6.45) and the CP7 stream client
+landed · **Baseline for the newest numbers:** the `cp5.7-lane-manifest` head after `b565f47f`, measured
+per directory on Windows/Node 24 · **Branch:** `cp5.7-lane-manifest`; `e8.2-first-watched-run` is
+merged into `main` at `f51694cf` and pushed
 **Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
 by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md` (**the plan for what
 comes next**) · `docs/evidence/` (one bundle per closed gate) ·
@@ -40,18 +40,20 @@ launch that consumes a ready lane-start handoff.
 | Packages / apps | 7 / 3 |
 | API routes | **55** |
 | Migrations | **15** (RLS on every tenant table) |
-| Test files | **151** (140 in packages+apps, 11 in `tests/`) |
-| Unit suite — **Windows, no `DATABASE_URL`, measured 2026-10-30** | **1787 — 1659 pass, 51 fail, 0 cancelled, 77 skip** (node `v22.22.2`) |
-| Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1787 — 1710 pass, 0 fail, 77 skip** (2026-10-29, node `v26.7.0`) |
+| Test files | **153** (142 in packages+apps, 11 in `tests/`) |
+| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, per directory, measured 2026-10-30 on `cp5.7-lane-manifest`** | **1860 — 1728 pass, 54 fail, 0 cancelled, 78 skip** |
+| Unit suite — **prior baseline, Windows, Node `v22.22.2`, single glob, `2d646580`** | **1787 — 1659 pass, 51 fail, 0 cancelled, 77 skip** |
+| The 54 failures | the 51 documented socket/POSIX failures **plus three new socket-dependent wire tests** for B.5 (`server.test.ts` ×2, `client.test.ts` ×1), which pass only on Linux |
+| Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1787 — 1710 pass, 0 fail, 77 skip** (2026-10-29, node `v26.7.0`); not re-run at this head |
 | Unit suite — **Linux, `DATABASE_URL` set (Docker PostgreSQL 16)** | **1787 — 1785 pass, 1 fail, 1 skip** (2026-10-29), the failure being the known isolation one in `packages/db/test/migrations.test.ts`, which is **25/25 alone on a fresh database** (§3.2) |
 | Integration — **Linux, `DATABASE_URL` set** | **60 — 60 pass** (2026-10-29) |
 | Live adapters — **Windows, `DATABASE_URL` set** | **121 — 121 pass, 0 fail** (2026-10-28) |
 | Integration — **Windows** | 60 — 46 pass, 14 fail (the Unix socket) |
 | Integration — **Linux CI** | 60 — 60 pass |
 | Editor-hosted smoke tests | **4 — pass under Xvfb in CI** |
-| CI | **green** — `40262947619`, `40263288036`; **not a required check**. The branch merged into `main` at `f51694cf`, so CI has run on a tree containing it; whether that run was green is not recorded here |
-| ADRs / evidence bundles | 9 / 13 |
-| MVP by scope | **~47%** — and **0% demonstrated end to end** |
+| CI | **green** — `40262947619`, `40263288036`; **not a required check**. The branch merged into `main` at `f51694cf`; the wave after that is on `cp5.7-lane-manifest` and has not been pushed |
+| ADRs / evidence bundles | 9 / **15** |
+| MVP by scope | **~55%** — and **0% demonstrated end to end** |
 
 **The unit-suite rows are the same command on different platforms, and that is the point.** Earlier
 versions of this table printed one number without saying where it came from, which is how four
@@ -277,12 +279,27 @@ observed**, and neither is selected by the product yet)
       `merge-base --is-ancestor` rather than trusting it — a caller who read `list()` passes the
       worktree's current head. `--no-verify` and a fixed identity are deliberate: a commit hook is
       workspace code. **Five tests; nothing published, nothing applied** (§6.43)
-- [ ] CP6.4–6.6 diff, three-way apply, conflict recovery — the diff currently compares the base
-      against the *working tree*, so it cannot diff a published snapshot and dies when the worktree is
-      removed; it must become commit-to-commit. The journal now has an `apply`/`apply_merge`
-      vocabulary waiting for it, and `gitResultCodeSchema` has no `conflicted` member, which B.4 must
-      settle
-- [ ] CP6.7–6.9 the routes, the evidence, the recovery tests
+- [P] **CP6.4 diff is commit-to-commit when asked** — `diffLane` in `commands/git.ts` takes an optional
+      `headCommit`; the cwd is the repository root and the diff is `base..head`, so a snapshot can be
+      diffed after its worktree is removed. The two `git diff` invocations stay one implementation.
+      Added to `git.diff` without a new command.
+- [P] **CP6.5 apply is a three-way merge that commits nothing** — `commands/apply.ts`: the source
+      worktree may be absent, the target must exist; both ancestry checks run before a merge; a
+      conflicted merge leaves markers and `MERGE_HEAD` and returns `{resultCode:"conflicted",
+      conflictedPaths}`. **Five tests; the reviewer scenario passes 14/14**
+      (`docs/evidence/2026-10-30-cp6.3-6.6-git-loop.md`)
+- [P] **CP6.6 recovery is a journal record, not an undo** — `findApply` filters the existing record
+      directory; an apply writes its record **before** `merge --no-commit` and removes it only on a
+      clean result. A record that survives means "this target is mid-merge for this snapshot". The
+      `conflicted` result code does not exist in `gitResultCodeSchema`, so the record says
+      `recovery_required`; that deviation is documented at the call site and in the bundle. **Four
+      tests, one POSIX-only skip on Windows**
+- [P] **CP6.5/6.6 have bridge commands** — `git.snapshot.create` and `git.apply` in the server switch,
+      `createSnapshot` / `applySnapshot` on the client, with a conflict returned as a result rather
+      than an error envelope. **Written and typechecked; the three wire tests fail on Windows at
+      `listen EACCES` and are unproven on this platform — CI/Linux is the arbiter**
+- [ ] CP6.7–6.9 the API routes, the publish/review/applied state transitions, and the live recovery
+      tests — an apply is local-only today; nothing tells the server a snapshot exists
 
 **CP7 — collaboration surface**
 - [ ] the memory review-queue UI
@@ -403,14 +420,20 @@ see `progress.md` §6.40)
       own bridge behind the approval gate. Tested with a fake adapter; no real provider has completed
       a run through it (E.3).
 - [ ] **Index ↔ memory drift.** The freshness resolver has an input it does not yet receive.
-- [W] **The realtime stream ↔ the lane surface.** The plan's own claim that this was "a client" was
+- [P] **The realtime stream ↔ the lane surface.** The plan's own claim that this was "a client" was
       false: the stream emitted activity events only, and a lane append does not write one
       (ADR-0009 §1), so no client could ever have moved a lane row. The **server** half now exists —
       `changedAfter` as a notification read inside the same `inWorkspace` scope as `replay`, a
       five-second overlapping watermark, `event: lane` and `ready.lanes`, and a ticket route that
-      prefers `Authorization: Bearer` over `?ticket=`. The **client** half is a method that mints a
-      ticket and tells `501` (`unsupported`, keep polling) from a malformed body. **Nothing consumes
-      the stream yet**, and the Postgres query has never executed (§6.43)
+      prefers `Authorization: Bearer` over `?ticket=`. The **client** half exists too:
+      `session/lane-stream.ts` (fetch + `ReadableStream`, no `EventSource`) mints a ticket before every
+      connect, treats `501` as `unsupported`, buffers partial frames, aborts an idle connection and
+      reconnects with the activity cursor; the shell starts it and `applyLaneChange` moves one row
+      without a second read. **The gate as Task 6 specified it now exists** —
+      `apps/desktop-extension/test/lane-stream-gate.test.ts`, 7/7 on Windows over a real
+      `node:http` server and the real `createApiClient`, including the credential-never-in-URL proof
+      (`docs/evidence/2026-10-30-cp7-realtime-stream.md` §9). **The Postgres `changedAfter` query has
+      still never executed** — that needs `DATABASE_URL`
 
 ---
 
@@ -426,11 +449,11 @@ into the four seams that actually block it.
 |---|---|---|---|
 | **1** | **CP5.5** ∥ CP5.7 ∥ CP6.1–6.2 | a real provider, a surface, a worktree — they share no files | **landed, with four seams unplugged (§6.38)** |
 | **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **18/19 tasks landed**; **E.3 open and manual**, and nothing else blocks it: the replay, `accountPorts` and the seed's lane are landed and proven over HTTP (§6.40) |
-| **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | a diff applies, a conflict recovers — **CP5.6's adapters are written; its gate is a live probe, not a test** |
-| **4** | CP7 | the collaboration loop, on real lanes and real Git | an approved memory reaches a running agent |
+| **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | **CP6.3–6.6 landed; the reviewer scenario passes 14/14**; CP6.7–6.9 open; CP5.6's gate is still a live probe, not a test |
+| **4** | CP7 | the collaboration loop, on real lanes and real Git | **the lane stream is client-complete and its gate is 7/7**; the memory review queue and notifications are open |
 | **5** | CP8 | hardening, two clients, release | a stranger can install it |
 
-**The first four things to do next — as of 2026-10-29, in this order**
+**The first four things to do next — as of 2026-10-30, in this order**
 
 1. **E.3 — the first watched run.** A person, a display, an agent started by the product, an event
    arriving on a lane row. **Manual; no agent can close it, and it must never be ticked on an agent's
@@ -445,17 +468,18 @@ into the four seams that actually block it.
 3. **A real email provider.** The identity group's delivery port is a recorder, so a deployment with
    `NODE_ENV=production` and a key is refused at startup rather than promising a code it cannot send.
    Choosing the provider is a product decision, not a wiring task.
-4. **A realtime lane stream.** The extension holds a ticket; no lane consumes it, so the row refreshes
-   when a read happens and not when an event lands. This is what makes a watched run *live* rather than
-   polled. What it does now: the run announces its own first accepted event and its own settle, so the
-   row you are watching moves twice without anyone reopening the surface — and only for the run you
-   started. The stream, when it lands, replaces those two reads rather than adding to them.
+4. **CP6.7–6.9 — the server learns a snapshot exists.** The local loop is complete: a snapshot, a
+   commit-to-commit diff, a three-way apply that commits nothing, and a journal a later process can
+   read. What is missing is the other end: nothing publishes a local snapshot to the API, so no
+   second machine can obtain one and the `published → reviewed → applied` transitions have no
+   producer. This is the largest remaining product gap before two people can move code.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
 every number with its platform), the approval gate at the process port (A.1, A.2, B.1), the API
 composition root and the schema path (D.0, D.1), CP5.5's honesty lane (X.1, X.2), the whole-branch
-review and the checkpoint A bundle, and E8.2's launch, producer, seed, durable port, surface and
-identity tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2, E.2b, P.1).
+review and the checkpoint A bundle, E8.2's launch, producer, seed, durable port, surface and identity
+tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2, E.2b, P.1), **CP6.3–6.6 and their bridge commands**, and
+**CP7's realtime lane stream end to end, including its gate**.
 
 ---
 
