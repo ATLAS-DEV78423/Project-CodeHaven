@@ -2312,6 +2312,9 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           activity: sessionPorts.activity,
           memberships: sessionPorts.memberships,
           serialize: activityEventDto,
+          // Absent when the deployment has no lane-event port; the stream then
+          // announces `lanes: false` and the client keeps its own reads.
+          ...(laneEventPorts === undefined ? {} : { laneTail: laneEventPorts.laneEvents }),
           ...(options.realtimeStreamConfig === undefined
             ? {}
             : { config: options.realtimeStreamConfig }),
@@ -4310,9 +4313,11 @@ export const createApiServer = (options: ApiServerOptions): Server => {
 
       case "GET /v1/workspaces/:id/events": {
         // The one route that authenticates with a ticket instead of a bearer
-        // token. `EventSource` cannot set a header, so the credential travels in
-        // the query string — which is why it is a short-lived signed ticket
-        // rather than the access token itself, and why it is never logged.
+        // token. The ticket travels in the `Authorization` header for a client
+        // that can set one, because a credential in a URL is a credential in a
+        // log; the query string stays for `EventSource`, which cannot set a
+        // header. Either way it is a short-lived signed ticket rather than the
+        // access token itself.
         if (realtimeSecret === undefined || realtimeStream === undefined) {
           sendError(response, apiError("unsupported", REALTIME_UNSUPPORTED_MESSAGE));
           return;
@@ -4323,7 +4328,15 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           return;
         }
         const query = queryOf(request);
-        const ticket = query.get("ticket");
+        const authorization = request.headers.authorization;
+        const headerTicket =
+          typeof authorization === "string" && authorization.startsWith("Bearer ")
+            ? authorization.slice("Bearer ".length)
+            : undefined;
+        // The header wins, and a bad header is a 401 rather than a fall back to
+        // the query: a client that sent one credential must not be served under
+        // another it happened to leave in the URL.
+        const ticket = headerTicket ?? query.get("ticket");
         if (ticket === null || ticket.length === 0) {
           sendError(response, unauthorized());
           return;

@@ -4,12 +4,15 @@ import type {
   AgentState,
   LaneEventEnvelope,
   LaneEventRecord,
+  LaneId,
 } from "@codehaven/contracts";
 import type { Pool, PoolClient } from "pg";
 import { sameLaneEventEnvelope } from "../lane-events.ts";
 import type {
+  LaneAgentStatus,
   LaneEventAppendInput,
   LaneEventAppendResult,
+  LaneEventChange,
   LaneEventPage,
   LaneEventPort,
 } from "../ports.ts";
@@ -62,6 +65,11 @@ type EventRow = {
 };
 
 const EVENT_COLUMNS = `event_id, run_id, run_sequence, lane_sequence, type, agent_state, detail, changed_paths, occurred_at, recorded_at`;
+
+type ChangeRow = EventRow & {
+  readonly lane_id: LaneId;
+  readonly agent_status: LaneAgentStatus;
+};
 
 const toEnvelope = (row: EventRow): LaneEventEnvelope => ({
   eventId: row.event_id as never,
@@ -190,5 +198,27 @@ export const createPostgresLaneEventPort = (pool: Pool): LaneEventPort => ({
         events: rows.rows.map(toRecord),
         latest: Number(latest.rows[0]?.latest ?? 0),
       };
+    }),
+
+  // Same scope as every other read here. A query outside the transaction-local
+  // workspace context returns nothing at all rather than failing, which is the
+  // shape of the bug this repository has already had once.
+  changedAfter: (input) =>
+    inWorkspace(pool, input.workspaceId, async (client): Promise<readonly LaneEventChange[]> => {
+      const rows = await client.query<ChangeRow>(
+        `select e.lane_id, l.agent_status, e.event_id, e.run_id, e.run_sequence, e.lane_sequence,
+                e.type, e.agent_state, e.detail, e.changed_paths, e.occurred_at, e.recorded_at
+           from lane_events e
+           join lanes l on l.id = e.lane_id and l.workspace_id = e.workspace_id
+          where e.workspace_id = $1 and e.recorded_at > $2
+          order by e.recorded_at asc, e.lane_id asc, e.lane_sequence asc
+          limit $3`,
+        [input.workspaceId, input.after, input.limit],
+      );
+      return rows.rows.map((row) => ({
+        laneId: row.lane_id,
+        agentStatus: row.agent_status,
+        event: toRecord(row),
+      }));
     }),
 });

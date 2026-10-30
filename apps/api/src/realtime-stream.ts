@@ -3,7 +3,12 @@
 /// <reference types="node" />
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { UserId, WorkspaceId } from "@codehaven/contracts";
-import type { ActivityPort, MembershipPort, StoredActivityEvent } from "./ports.ts";
+import type {
+  ActivityPort,
+  LaneEventPort,
+  MembershipPort,
+  StoredActivityEvent,
+} from "./ports.ts";
 
 /**
  * The server-sent-events transport: one workspace-scoped stream per connection.
@@ -37,6 +42,17 @@ import type { ActivityPort, MembershipPort, StoredActivityEvent } from "./ports.
  * Only removal closes the stream. A demotion does not: a viewer may read the
  * activity log, so a demoted member is still entitled to what the stream sends.
  * The demotion takes effect on the next write, which goes through the services.
+ *
+ * WHY THERE IS A SECOND EVENT NAME
+ *
+ * A lane append writes `lane_events` and the `lanes` projection, never
+ * `activity_events` (ADR-0009 §1), so a subscriber to the activity log alone can
+ * never learn that a lane row moved. `event: lane` is the notification ADR-0009
+ * §5 permits: it carries the stored record and the projected `agentStatus`, and
+ * it deliberately has NO `id:`. `Last-Event-ID` is the activity cursor, and a
+ * lane sequence there would make a reconnect skip activity events. The lane's
+ * durable cursor travels inside the payload, and durable catch-up stays
+ * `replay` — this frame is a hint, not a cursor authority.
  */
 
 /** How often the stream asks the log for new events. */
@@ -56,6 +72,17 @@ const DEFAULT_HEARTBEAT_MS = 15000;
 
 /** Events per poll. A backlog is drained across polls rather than in one frame burst. */
 const BATCH = 100;
+
+/**
+ * How far the lane watermark starts behind the clock.
+ *
+ * A row can be committed between the read and the watermark advance, and the
+ * lane read is by `recorded_at`, which the server does not control. Starting
+ * behind the attach time covers the open→connect race; the overlap costs a
+ * duplicate frame, which the client drops by `laneSequence`, and a missed frame
+ * would be a row that never moves.
+ */
+const LANE_OVERLAP_MS = 5000;
 
 export type RealtimeStreamConfig = {
   readonly pollMs: number;
@@ -79,6 +106,15 @@ export type RealtimeStreamOptions = {
    * the same event shape, or a client has two decoders for one record.
    */
   readonly serialize: (event: StoredActivityEvent) => unknown;
+  /**
+   * The lane-event notification read, when the deployment has one.
+   *
+   * Absent is a supported state, not a fault: a server without migration 0015
+   * has no lane events to announce, so the stream says `lanes: false` and the
+   * client keeps its own reads. It is `Pick<…, "changedAfter">` rather than the
+   * whole port because announcing a change must not be able to append one.
+   */
+  readonly laneTail?: Pick<LaneEventPort, "changedAfter">;
   readonly config?: Partial<RealtimeStreamConfig>;
 };
 
@@ -103,14 +139,18 @@ export type RealtimeStream = {
 };
 
 export const createRealtimeStream = (options: RealtimeStreamOptions): RealtimeStream => {
-  const { activity, memberships, serialize } = options;
+  const { activity, memberships, serialize, laneTail } = options;
   const config: RealtimeStreamConfig = { ...DEFAULT_REALTIME_STREAM, ...options.config };
 
   const attach = (input: RealtimeStreamInput): void => {
     const { request, response, workspaceId, userId } = input;
     let cursor = input.after;
+    // The lane watermark is the stream's own, never sent: it is `recorded_at`,
+    // not the lane cursor the client persists.
+    let laneWatermark = new Date(Date.now() - LANE_OVERLAP_MS).toISOString();
     let closed = false;
     let polling = false;
+    let lanePolling = false;
     let pollTimer: ReturnType<typeof setInterval> | undefined;
     let recheckTimer: ReturnType<typeof setInterval> | undefined;
     let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -181,6 +221,45 @@ export const createRealtimeStream = (options: RealtimeStreamOptions): RealtimeSt
       }
     };
 
+    /**
+     * The lane notification poll: what moved since the last watermark.
+     *
+     * `after` is exclusive, so advancing it to the last row's `recorded_at` is
+     * what makes this a tail rather than a replay. A full batch may have ended
+     * inside a tie on `recorded_at`, so the watermark steps back a millisecond
+     * and the next poll re-reads the tie; the client drops the duplicate by
+     * `laneSequence`, and re-reading is the only alternative to dropping rows
+     * the limit cut in half.
+     */
+    const pollLanes = async (): Promise<void> => {
+      if (closed || lanePolling || laneTail === undefined) {
+        return;
+      }
+      lanePolling = true;
+      try {
+        const changes = await laneTail.changedAfter({
+          workspaceId,
+          after: laneWatermark,
+          limit: BATCH,
+        });
+        for (const change of changes) {
+          if (closed) {
+            return;
+          }
+          // No `id:`: the lane cursor is `event.laneSequence`, inside the
+          // payload. An `id:` here would be replayed as the activity cursor on
+          // reconnect and skip activity events.
+          write(`event: lane\ndata: ${JSON.stringify(change)}\n\n`);
+          laneWatermark = change.event.recordedAt;
+        }
+        if (changes.length === BATCH) {
+          laneWatermark = new Date(Date.parse(laneWatermark) - 1).toISOString();
+        }
+      } finally {
+        lanePolling = false;
+      }
+    };
+
     const recheck = async (): Promise<void> => {
       if (closed) {
         return;
@@ -198,7 +277,16 @@ export const createRealtimeStream = (options: RealtimeStreamOptions): RealtimeSt
     // event still learns how long to wait if the connection drops.
     write(`retry: ${config.pollMs}\n\n`);
 
-    pollTimer = setInterval(() => void poll(), config.pollMs);
+    // The capability frame, before any event: a client must be able to tell "no
+    // lane frames because nothing moved" from "no lane frames because this
+    // deployment has no lane log", which is the difference between waiting and
+    // keeping its own reads.
+    write(`event: ready\ndata: ${JSON.stringify({ lanes: laneTail !== undefined })}\n\n`);
+
+    pollTimer = setInterval(() => {
+      void poll();
+      void pollLanes();
+    }, config.pollMs);
     recheckTimer = setInterval(() => void recheck(), config.recheckMs);
     heartbeatTimer = setInterval(() => write(": keep-alive\n\n"), config.heartbeatMs);
 
@@ -210,6 +298,7 @@ export const createRealtimeStream = (options: RealtimeStreamOptions): RealtimeSt
     // The backlog goes out immediately rather than after one poll interval: a
     // client that reconnects with a cursor should not wait to be caught up.
     void poll();
+    void pollLanes();
   };
 
   return { attach };

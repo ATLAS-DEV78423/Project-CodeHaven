@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 process.env.CODEHAVEN_ALLOW_IDENTITY_HEADERS = "1";
 
 import test, { type TestContext } from "node:test";
-import type { UserId, WorkspaceId, WorkspaceRole } from "@codehaven/contracts";
+import type { LaneId, SessionId, UserId, WorkspaceId, WorkspaceRole } from "@codehaven/contracts";
 import {
   createMemoryMembershipPort,
   createMemoryTokenPort,
@@ -11,15 +11,18 @@ import {
 } from "../src/adapters/memory.ts";
 import { createMemoryActivityPort } from "../src/adapters/memory-activity.ts";
 import { createMemoryAuditPort } from "../src/adapters/memory-invitations.ts";
+import { createMemoryLaneEventsPort } from "../src/adapters/memory-lane-events.ts";
 import { createMemoryPlanPort } from "../src/adapters/memory-plan.ts";
 import { createMemoryLanePort, createMemorySessionPort } from "../src/adapters/memory-sessions.ts";
+import type { LaneAgentStatus } from "../src/ports.ts";
 import { createApiServer } from "../src/server.ts";
 
 const OWNER = "11111111-1111-4111-8111-111111111111" as UserId;
 const VIEWER = "22222222-2222-4222-8222-222222222222" as UserId;
 const WORKSPACE = "55555555-5555-4555-8555-555555555555" as WorkspaceId;
 const OTHER_WORKSPACE = "66666666-6666-4666-8666-666666666666" as WorkspaceId;
-const SESSION = "77777777-7777-4777-8777-777777777777";
+const SESSION = "77777777-7777-4777-8777-777777777777" as SessionId;
+const LANE = "88888888-8888-4888-8888-888888888888" as LaneId;
 const START = "2026-01-01T00:00:00.000Z";
 const SECRET = "a-test-secret-that-is-long-enough-to-sign-with";
 
@@ -52,6 +55,33 @@ const asObject = (value: unknown): Record<string, unknown> => {
   return value as Record<string, unknown>;
 };
 
+type MemoryLanes = ReturnType<typeof createMemoryLanePort>;
+
+/** One idle lane in WORKSPACE, which the lane-event port requires to exist. */
+const saveLane = (lanes: MemoryLanes): Promise<boolean> =>
+  lanes.saveLane({
+    laneId: LANE,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    actorId: OWNER,
+    providerId: "opencode",
+    capabilities: {
+      structuredEvents: true,
+      approvals: true,
+      cancellation: true,
+      resume: false,
+      hooks: false,
+      modelSelection: true,
+      transcriptExport: true,
+      localOnly: true,
+      memoryContext: true,
+      structuredMemoryProposals: false,
+    },
+    agentStatus: "idle",
+    coordinationState: "active",
+    joinedAt: START,
+  });
+
 type Api = {
   readonly baseUrl: string;
   readonly activity: ReturnType<typeof createMemoryActivityPort>;
@@ -59,11 +89,17 @@ type Api = {
   readonly signInAs: (userId: UserId, role: WorkspaceRole) => Promise<string>;
   readonly ticketFor: (token: string) => Promise<string>;
   readonly seedEvent: (sequence: number) => Promise<void>;
+  /** Append one valid envelope through the lane port, as a producer would. */
+  readonly seedLaneEvent: (sequence: number, agentStatus: LaneAgentStatus) => Promise<void>;
 };
 
 const startApi = async (
   t: TestContext,
-  options?: { readonly withSecret?: boolean; readonly withSessions?: boolean },
+  options?: {
+    readonly withSecret?: boolean;
+    readonly withSessions?: boolean;
+    readonly withLaneEvents?: boolean;
+  },
 ): Promise<Api> => {
   const memberships = createMemoryMembershipPort();
   const devices = createMemoryTokenPort({ memberships: memberships.memberships });
@@ -72,13 +108,24 @@ const startApi = async (
   const plan = createMemoryPlanPort();
   const activity = createMemoryActivityPort();
   const audit = createMemoryAuditPort();
+  // The lane port stamps `recordedAt` from its own clock, and the stream's
+  // watermark is wall-clock time, so this one must be real rather than the
+  // fixed `now` the ticket route uses.
+  const laneEvents = createMemoryLaneEventsPort({ lanes, now: () => new Date() });
   let counter = 0;
+
+  if (options?.withLaneEvents === true) {
+    await saveLane(lanes);
+  }
 
   const server = createApiServer({
     ports: { devices, memberships },
     ...(options?.withSessions === false
       ? {}
       : { sessionPorts: { sessions, lanes, plan, activity, memberships, audit } }),
+    ...(options?.withLaneEvents === true
+      ? { laneEventPorts: { laneEvents, sessions, lanes, memberships } }
+      : {}),
     ...(options?.withSecret === false ? {} : { realtimeSecret: SECRET }),
     realtimeStreamConfig: CONFIG,
     now: () => new Date(START),
@@ -133,7 +180,7 @@ const startApi = async (
       outboxId: `00000000-0000-4000-9000-${String(sequence).padStart(12, "0")}`,
       eventId: `eeeeeeee-eeee-4eee-8eee-${String(sequence).padStart(12, "0")}`,
       workspaceId: WORKSPACE,
-      sessionId: SESSION as never,
+      sessionId: SESSION,
       actorId: OWNER,
       type: "intent.published",
       schemaVersion: 1,
@@ -144,7 +191,25 @@ const startApi = async (
     assert.equal(result.status, "appended");
   };
 
-  return { baseUrl, activity, memberships, signInAs, ticketFor, seedEvent };
+  const seedLaneEvent = async (sequence: number, agentStatus: LaneAgentStatus): Promise<void> => {
+    const result = await laneEvents.append({
+      workspaceId: WORKSPACE,
+      sessionId: SESSION,
+      laneId: LANE,
+      envelope: {
+        eventId: `aaaaaaaa-aaaa-4aaa-8aaa-${String(sequence).padStart(12, "0")}` as never,
+        runId: `bbbbbbbb-bbbb-4bbb-8bbb-bbbb${String(sequence).padStart(12, "0")}` as never,
+        runSequence: sequence,
+        type: "session_started",
+        agentState: "running",
+        occurredAt: START,
+      },
+      agentStatus,
+    });
+    assert.equal(result?.status, "appended");
+  };
+
+  return { baseUrl, activity, memberships, signInAs, ticketFor, seedEvent, seedLaneEvent };
 };
 
 type Stream = {
@@ -293,6 +358,177 @@ test("Last-Event-ID outranks the cursor in the query string", async (t) => {
   // Nothing is new past cursor 2, so no activity frame arrives; the stream is
   // open and idle, which is the correct outcome.
   assert.deepEqual(eventFrames(stream.frames), []);
+});
+
+test("the lane tail is a notification read: exclusive, oldest first, bounded", async () => {
+  const lanes = createMemoryLanePort();
+  await saveLane(lanes);
+  // A stepping clock, so `recorded_at` is distinct and the order assertion is
+  // about the read rather than about two appends sharing a millisecond.
+  let clock = Date.parse(START);
+  const port = createMemoryLaneEventsPort({
+    lanes,
+    now: () => {
+      clock += 1000;
+      return new Date(clock);
+    },
+  });
+  for (const sequence of [1, 2, 3]) {
+    const result = await port.append({
+      workspaceId: WORKSPACE,
+      sessionId: SESSION,
+      laneId: LANE,
+      envelope: {
+        eventId: `aaaaaaaa-aaaa-4aaa-8aaa-${String(sequence).padStart(12, "0")}` as never,
+        runId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" as never,
+        runSequence: sequence,
+        type: "session_started",
+        agentState: "running",
+        occurredAt: START,
+      },
+      agentStatus: sequence === 3 ? "waiting" : "working",
+    });
+    assert.equal(result?.status, "appended");
+  }
+
+  const all = await port.changedAfter({
+    workspaceId: WORKSPACE,
+    after: new Date(Date.parse(START) - 1).toISOString(),
+    limit: 10,
+  });
+  assert.deepEqual(
+    all.map((change) => change.event.laneSequence),
+    [1, 2, 3],
+  );
+  // `agentStatus` is the lane's CURRENT projection, as the Postgres join reads
+  // `lanes.agent_status`: the third append moved it, so every change reports it.
+  assert.deepEqual(
+    all.map((change) => change.agentStatus),
+    ["waiting", "waiting", "waiting"],
+  );
+
+  // Exclusive: the watermark is the last row already delivered.
+  const afterFirst = await port.changedAfter({
+    workspaceId: WORKSPACE,
+    after: all[0]?.event.recordedAt ?? START,
+    limit: 10,
+  });
+  assert.deepEqual(
+    afterFirst.map((change) => change.event.laneSequence),
+    [2, 3],
+  );
+
+  const bounded = await port.changedAfter({
+    workspaceId: WORKSPACE,
+    after: new Date(Date.parse(START) - 1).toISOString(),
+    limit: 2,
+  });
+  assert.deepEqual(
+    bounded.map((change) => change.event.laneSequence),
+    [1, 2],
+  );
+});
+
+test("a lane event appended while connected becomes a lane frame", async (t) => {
+  const api = await startApi(t, { withLaneEvents: true });
+  const token = await api.signInAs(VIEWER, "viewer");
+  const ticket = await api.ticketFor(token);
+
+  // The header is the credential, so the URL carries none.
+  const stream = await openStream(`${api.baseUrl}/v1/workspaces/${WORKSPACE}/events`, {
+    authorization: `Bearer ${ticket}`,
+  });
+  t.after(() => stream.close());
+  await waitFor(
+    stream,
+    (frames) => frames.some((frame) => frame.includes("event: ready")),
+    "the ready frame",
+  );
+
+  await api.seedLaneEvent(1, "working");
+  await waitFor(
+    stream,
+    (frames) => frames.some((frame) => frame.includes("event: lane")),
+    "the lane frame",
+  );
+
+  const frame = stream.frames.find((candidate) => candidate.includes("event: lane"));
+  assert.ok(frame);
+  // No `id:`: `Last-Event-ID` is the activity cursor, and a lane sequence there
+  // would make a reconnect skip activity events.
+  assert.equal(frame.includes("id:"), false);
+
+  const data = frame.split("data: ")[1];
+  assert.ok(data);
+  const change = asObject(JSON.parse(data));
+  assert.equal(change.laneId, LANE);
+  assert.equal(change.agentStatus, "working");
+  const event = asObject(change.event);
+  assert.equal(event.laneSequence, 1);
+  assert.equal(event.type, "session_started");
+});
+
+test("the header ticket opens the stream, and a bad header does not fall back", async (t) => {
+  const api = await startApi(t);
+  const token = await api.signInAs(VIEWER, "viewer");
+  const ticket = await api.ticketFor(token);
+  const url = `${api.baseUrl}/v1/workspaces/${WORKSPACE}/events`;
+
+  const viaHeader = await openStream(url, { authorization: `Bearer ${ticket}` });
+  t.after(() => viaHeader.close());
+  assert.equal(viaHeader.status, 200);
+  await waitFor(viaHeader, (frames) => frames.includes("retry: 15"), "the header-opened stream");
+
+  // The query path stays for `EventSource`, which cannot set a header.
+  const viaQuery = await openStream(`${url}?ticket=${ticket}`);
+  t.after(() => viaQuery.close());
+  assert.equal(viaQuery.status, 200);
+
+  // The header wins: a bad one is refused rather than rescued by a valid ticket
+  // left in the URL, which would serve one credential under another.
+  const refused = await fetch(`${url}?ticket=${ticket}`, {
+    headers: { authorization: "Bearer not-a-ticket" },
+  });
+  assert.equal(refused.status, 401);
+  await refused.body?.cancel();
+});
+
+test("ready reports whether this deployment has a lane log", async (t) => {
+  const withLanes = await startApi(t, { withLaneEvents: true });
+  const token = await withLanes.signInAs(VIEWER, "viewer");
+  const ticket = await withLanes.ticketFor(token);
+  const supported = await openStream(
+    `${withLanes.baseUrl}/v1/workspaces/${WORKSPACE}/events?ticket=${ticket}`,
+  );
+  t.after(() => supported.close());
+  await waitFor(
+    supported,
+    (frames) => frames.some((frame) => frame.includes("event: ready")),
+    "the capability frame",
+  );
+  assert.match(
+    supported.frames.find((frame) => frame.includes("event: ready")) ?? "",
+    /"lanes":true/,
+  );
+
+  // No `laneEventPorts` is a deployment without migration 0015: the stream still
+  // opens, and says so, so the client keeps its own reads instead of waiting.
+  const withoutLanes = await startApi(t);
+  const otherToken = await withoutLanes.signInAs(VIEWER, "viewer");
+  const otherTicket = await withoutLanes.ticketFor(otherToken);
+  const absent = await openStream(
+    `${withoutLanes.baseUrl}/v1/workspaces/${WORKSPACE}/events?ticket=${otherTicket}`,
+  );
+  t.after(() => absent.close());
+  await waitFor(
+    absent,
+    (frames) => frames.some((frame) => frame.includes("event: ready")),
+    "the capability frame",
+  );
+  assert.match(
+    absent.frames.find((frame) => frame.includes("event: ready")) ?? "",
+    /"lanes":false/,
+  );
 });
 
 test("a member removed while connected is CLOSED, not left to expire", async (t) => {

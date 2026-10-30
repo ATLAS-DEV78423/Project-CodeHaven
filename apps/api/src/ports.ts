@@ -1284,6 +1284,21 @@ export type LaneEventPage = {
 };
 
 /**
+ * One stored event, addressed to its lane, with the projection it moved.
+ *
+ * `agentStatus` is the lane's current `lanes.agent_status`, read alongside the
+ * event rather than carried by it: the record has `agentState`, which is the
+ * provider-neutral state on that one event, while the surface's label is the
+ * projection. Sending only the record would move a row's description but leave
+ * its label behind until the next read.
+ */
+export type LaneEventChange = {
+  readonly laneId: LaneId;
+  readonly agentStatus: LaneAgentStatus;
+  readonly event: LaneEventRecord;
+};
+
+/**
  * The durable lane log (ADR-0009).
  *
  * `append` owns the two decisions that cannot be made outside a transaction:
@@ -1303,6 +1318,14 @@ export type LaneEventPage = {
  * `replay` reads `laneSequence > after` ascending, at most `limit`, and reports
  * the lane's latest cursor in the same call so "am I caught up" is one answer —
  * a second round trip could see a newer row and report a page that is not.
+ *
+ * `changedAfter` is a NOTIFICATION read, not a replay, and the two are different
+ * claims. It answers "what was stored since this watermark" in `recorded_at`
+ * order across every lane in the workspace, so a subscriber can be told that a
+ * lane moved; it is not a cursor authority, because `recorded_at` is server time
+ * and a lane's durable position is `laneSequence`. A client that misses a frame
+ * still recovers with `replay` on its own lane cursor, which is why a duplicate
+ * frame from the watermark overlap is harmless and a skipped one is not.
  */
 export type LaneEventPort = {
   readonly append: (input: LaneEventAppendInput) => Promise<LaneEventAppendResult>;
@@ -1312,6 +1335,12 @@ export type LaneEventPort = {
     readonly after: number;
     readonly limit: number;
   }) => Promise<LaneEventPage>;
+  readonly changedAfter: (input: {
+    readonly workspaceId: WorkspaceId;
+    /** ISO `recorded_at`, exclusive: only rows stored strictly after it. */
+    readonly after: string;
+    readonly limit: number;
+  }) => Promise<readonly LaneEventChange[]>;
 };
 
 /**

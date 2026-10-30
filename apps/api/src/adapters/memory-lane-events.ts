@@ -3,6 +3,7 @@ import { sameLaneEventEnvelope } from "../lane-events.ts";
 import type {
   LaneEventAppendInput,
   LaneEventAppendResult,
+  LaneEventChange,
   LaneEventPage,
   LaneEventPort,
 } from "../ports.ts";
@@ -132,11 +133,59 @@ export const createMemoryLaneEventsPort = (options: {
     return { events, latest };
   };
 
+  /**
+   * The notification read, mirroring the SQL exactly: the same `recorded_at >
+   * after` filter, the same inner join on the lane (so a row whose lane is gone
+   * is not announced), and the same `recorded_at, lane_id, lane_sequence` order
+   * before the limit. A memory adapter that sorted or filtered differently would
+   * make the route tests prove a query Postgres does not run.
+   */
+  const changedAfter = async (input: {
+    readonly workspaceId: WorkspaceId;
+    readonly after: string;
+    readonly limit: number;
+  }): Promise<readonly LaneEventChange[]> => {
+    const after = Date.parse(input.after);
+    const changed: {
+      readonly entry: Entry;
+      readonly agentStatus: LaneEventChange["agentStatus"];
+    }[] = [];
+    for (const entry of entries) {
+      const lane = options.lanes.lanes.get(entry.laneId);
+      if (
+        entry.workspaceId !== input.workspaceId ||
+        lane === undefined ||
+        lane.workspaceId !== entry.workspaceId ||
+        Date.parse(entry.record.recordedAt) <= after
+      ) {
+        continue;
+      }
+      changed.push({ entry, agentStatus: lane.agentStatus });
+    }
+    changed.sort((left, right) => {
+      const byRecorded =
+        Date.parse(left.entry.record.recordedAt) - Date.parse(right.entry.record.recordedAt);
+      if (byRecorded !== 0) {
+        return byRecorded;
+      }
+      if (left.entry.laneId !== right.entry.laneId) {
+        return left.entry.laneId.localeCompare(right.entry.laneId);
+      }
+      return left.entry.record.laneSequence - right.entry.record.laneSequence;
+    });
+    return changed.slice(0, input.limit).map(({ entry, agentStatus }) => ({
+      laneId: entry.laneId,
+      agentStatus,
+      event: entry.record,
+    }));
+  };
+
   return {
     get events() {
       return entries.map((entry) => entry.record);
     },
     append,
     replay,
+    changedAfter,
   };
 };
