@@ -106,6 +106,7 @@ const createFakeClient = (script: Script = {}) => {
     // The account flow never mints a ticket; the stub exists so the fake
     // satisfies the client the shell is handed.
     mintRealtimeTicket: async () => refused("invalid"),
+    openEventStream: async () => refused("invalid"),
   };
   return { client, calls };
 };

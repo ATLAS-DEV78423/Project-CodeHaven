@@ -266,6 +266,21 @@ export type ApiClient = {
    * forgeable ticket, not an error to report.
    */
   readonly mintRealtimeTicket: (accessToken: string) => Promise<ApiResult<ApiRealtimeTicket>>;
+  /**
+   * Opens the workspace event stream and hands back the live response.
+   *
+   * The response is deliberately not read here: it is meant to stay open, and
+   * every helper that parses a body would wait for the end of a stream that
+   * ends only when the connection does. The ticket travels in the
+   * `Authorization` header — never in the URL, which lands in a proxy log.
+   */
+  readonly openEventStream: (input: {
+    readonly ticket: string;
+    readonly workspaceId: string;
+    /** The activity cursor a reconnect resumes from. */
+    readonly lastEventId?: string;
+    readonly signal: AbortSignal;
+  }) => Promise<ApiResult<Response>>;
 };
 
 /** The sentence a caller may show for each kind. Fixed, so nothing leaks through. */
@@ -788,5 +803,50 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
         { method: "POST", path: "/v1/realtime/ticket", accessToken },
         parseMintedTicket,
       ),
+
+    openEventStream: async (input) => {
+      let url: URL;
+      try {
+        url = new URL(`/v1/workspaces/${encodeURIComponent(input.workspaceId)}/events`, base);
+      } catch {
+        return failure("invalid");
+      }
+      if (url.origin !== base.origin) {
+        // Same rule as every other path: the credential is attached only after
+        // the destination is known to be the configured server.
+        return failure("invalid");
+      }
+
+      const headers: Record<string, string> = {
+        accept: "text/event-stream",
+        authorization: `Bearer ${input.ticket}`,
+      };
+      if (input.lastEventId !== undefined) {
+        headers["last-event-id"] = input.lastEventId;
+      }
+
+      let response: Response;
+      try {
+        // No `AbortSignal.timeout`: a stream is meant to stay open, and the
+        // caller's signal is what ends it. `request()` cannot be reused here for
+        // exactly that reason, and because it asks for JSON.
+        response = await doFetch(url, { headers, signal: input.signal });
+      } catch {
+        return failure("unavailable");
+      }
+
+      const kind = kindOfStatus(response.status);
+      if (kind !== undefined) {
+        // The body is not read: an error body can echo the request, and the
+        // status is the whole answer a caller needs.
+        void response.body?.cancel();
+        return failure(kind);
+      }
+      if (!response.ok || response.body === null) {
+        void response.body?.cancel();
+        return failure("unavailable");
+      }
+      return { ok: true, value: response };
+    },
   };
 };

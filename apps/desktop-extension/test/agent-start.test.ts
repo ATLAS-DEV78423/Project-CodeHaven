@@ -172,6 +172,10 @@ const createFakeClient = (
       ok: false,
       failure: { kind: "unsupported", message: "unused" },
     }),
+    openEventStream: async () => ({
+      ok: false,
+      failure: { kind: "unsupported", message: "unused" },
+    }),
   };
   return { client, sent };
 };
