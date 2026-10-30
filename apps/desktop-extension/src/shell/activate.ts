@@ -1,7 +1,5 @@
-import type { AgentAdapter, AgentProcessPort } from "@codehaven/agent-core";
-import { createOpenCodeAdapter } from "@codehaven/agent-core";
 import type { AgentStartMemoryPackage, ContextPreview } from "@codehaven/context-core";
-import type { IndexHit, WorkspaceId } from "@codehaven/contracts";
+import type { IndexHit, ProviderId, WorkspaceId } from "@codehaven/contracts";
 import {
   collectLocalWorkspaceState,
   type WorkspaceStateFailureReason,
@@ -16,7 +14,7 @@ import {
   emptyContextPreview,
 } from "../session/context-preview.ts";
 import { runLane } from "../session/lane-run.ts";
-import { type LaneStartFailurePhase, UNWIRED_LANE_PROVIDER } from "../session/lane-start.ts";
+import type { LaneStartFailurePhase } from "../session/lane-start.ts";
 import { openLocalIndex } from "../session/local-index.ts";
 import {
   deriveMissionControl,
@@ -24,6 +22,12 @@ import {
   type MissionControlSnapshot,
   signedOutSnapshot,
 } from "../session/mission-control.ts";
+import {
+  type AdapterFactory,
+  adapterFactoryFor,
+  createProviderRegistry,
+  DEFAULT_PROVIDER_ID,
+} from "../session/providers.ts";
 import type { WorktreeProvisionBridge } from "../session/worktree-provisioning.ts";
 import { type Account, type AccountState, createAccount } from "./account.ts";
 import { type BridgeState, createBridgeManager } from "./bridge-manager.ts";
@@ -108,12 +112,20 @@ export interface ActivateShellOptions {
   /**
    * How a lane start reaches a provider, when it launches.
    *
-   * The default is the real provider adapter over the bridge port: it resolves
-   * the executable from this machine's `PATH` at start time, reading the same
-   * environment the launch declares. A test injects one, so an approved launch
-   * is asserted without an installed provider.
+   * The default is the adapter the provider registry holds for `providerId`:
+   * it resolves the executable from this machine's `PATH` at start time,
+   * reading the same environment the launch declares. A test injects one, so an
+   * approved launch is asserted without an installed provider.
    */
-  adapterFactory?: (process: AgentProcessPort) => AgentAdapter;
+  adapterFactory?: AdapterFactory;
+  /**
+   * The provider a lane is started for.
+   *
+   * The lane declares what this provider's adapter can do, so a person who
+   * selected Codex is not offered the controls of an OpenCode run. Absent means
+   * the default; an id this build cannot run falls back to it as well.
+   */
+  providerId?: ProviderId;
 }
 
 /** What the shell says when the workspace is not trusted. */
@@ -279,12 +291,20 @@ export const activateShell = (
    * from it, and the launch filters it to the closed allowlist before a child
    * sees any of it, so nothing is inherited wholesale. No executable path is
    * hard-coded: a machine without the provider says so at start time.
+   *
+   * The factory is the one the registry holds for the selected provider. An id
+   * this build cannot run — a value the settings store accepted and no adapter
+   * answers to — falls back to the default rather than failing where the
+   * surface has no sentence for it.
    */
   const hostEnv = globalThis.process.env;
-  const adapterFactory =
+  const providerRegistry = createProviderRegistry({
+    platform: globalThis.process.platform,
+    env: hostEnv,
+  });
+  const adapterFactory: AdapterFactory =
     options.adapterFactory ??
-    ((port: AgentProcessPort) =>
-      createOpenCodeAdapter({ process: port, platform: globalThis.process.platform, env: hostEnv }));
+    adapterFactoryFor(providerRegistry, options.providerId ?? DEFAULT_PROVIDER_ID);
 
   /**
    * The account, when this build has a server.
@@ -899,8 +919,6 @@ export const activateShell = (
         // invent is a second identity for the same lane.
         label: `lane-${laneId.slice(0, 8)}`,
         baseCommit: target.baseCommit,
-        providerId: UNWIRED_LANE_PROVIDER.providerId,
-        capabilities: UNWIRED_LANE_PROVIDER.capabilities,
       },
       package: preview.package,
       adapterFactory,

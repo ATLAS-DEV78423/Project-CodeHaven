@@ -108,6 +108,16 @@
           "type": "string",
           "default": "",
           "description": "Base URL of the CodeHaven API, for example http://127.0.0.1:8787. Empty means this build is not connected to a server, and sign-in is unavailable."
+        },
+        "codehaven.provider": {
+          "type": "string",
+          "default": "opencode",
+          "enum": [
+            "opencode",
+            "codex",
+            "claude-code"
+          ],
+          "description": "The agent provider a lane is started for. A lane declares what the selected provider's adapter can do, so its surface offers only the controls that provider performs. A provider that is not installed on this machine fails at launch, not at activation."
         }
       }
     },

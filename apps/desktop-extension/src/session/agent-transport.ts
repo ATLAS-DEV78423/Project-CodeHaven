@@ -196,6 +196,45 @@ export type LaneAgentLaunch =
   | LaunchGateRefusal;
 
 /**
+ * The port a lane's adapter launches through.
+ *
+ * An adapter needs its port at construction, so whoever builds the adapter
+ * builds this first — and the port is the only place that can show the command
+ * before it runs. `confirm` is therefore required, not optional: a caller that
+ * has not decided how a person approves cannot compile, and a refusal reaches
+ * the adapter as `ApprovalDeniedError` rather than as a started run.
+ *
+ * The declared environment is filtered here, to the closed allowlist, and an
+ * adapter's own values win within that set; the bridge still refuses a name
+ * that is not on the list.
+ */
+export const createLaneAgentPort = (input: {
+  readonly bridge: AgentTransportBridge;
+  readonly workspaceId: string;
+  /** Ask a person about the exact command before any child can start. */
+  readonly confirm: (presentation: LaunchApprovalPresentation) => Promise<boolean>;
+  /**
+   * The host environment the declared set is read from.
+   *
+   * An adapter cannot know the person's `PATH` or home directory, and it must
+   * not inherit this process's environment wholesale.
+   */
+  readonly hostEnv?: Readonly<Record<string, string | undefined>>;
+}): AgentProcessPort => {
+  const transport = createBridgeAgentProcessPort({
+    bridge: input.bridge,
+    workspaceId: input.workspaceId,
+  });
+  const declared = declareLaunchEnv(input.hostEnv ?? globalThis.process.env);
+  return createConfirmedProcessPort({
+    port: {
+      launch: (launch) => transport.launch({ ...launch, env: { ...declared, ...launch.env } }),
+    },
+    confirm: input.confirm,
+  }).port;
+};
+
+/**
  * Start an agent in the worktree the lane start verified.
  *
  * The cwd is the handoff's, which is the only directory the bridge both created
@@ -203,46 +242,18 @@ export type LaneAgentLaunch =
  * are supplied by the caller because ADR-0006 says an adapter is told rendered
  * instructions, never the agent-start package.
  *
- * The adapter chooses the executable and argv at `start()` time, so the only
- * place that can show the command before it runs — and refuse — is the port the
- * adapter launches through. `confirm` is therefore required, not optional: a
- * caller that has not decided how a person approves cannot compile, and a
- * refusal comes back as `approval_denied` rather than as a started run.
+ * The adapter arrives built, over the port its caller made: the run has already
+ * asked it what it can do, because that declaration travels in the join. A
+ * refusal is a decision, not a failure of the run — nothing started.
  */
 export const launchLaneAgent = async (input: {
-  readonly adapterFactory: (process: AgentProcessPort) => AgentAdapter;
-  readonly bridge: AgentTransportBridge;
-  readonly workspaceId: string;
+  readonly adapter: AgentAdapter;
   readonly handoff: LaneStartHandoff;
   readonly instructions: string;
-  /** Ask a person about the exact command before any child can start. */
-  readonly confirm: (presentation: LaunchApprovalPresentation) => Promise<boolean>;
-  /**
-   * The host environment the declared set is read from.
-   *
-   * An adapter cannot know the person's `PATH` or home directory, and it must
-   * not inherit this process's environment wholesale. The composition supplies
-   * the allowlisted names, and an adapter's own values win within that set; the
-   * bridge still refuses a name that is not on the list.
-   */
-  readonly hostEnv?: Readonly<Record<string, string | undefined>>;
 }): Promise<LaneAgentLaunch> => {
-  const transport = createBridgeAgentProcessPort({
-    bridge: input.bridge,
-    workspaceId: input.workspaceId,
-  });
-  const declared = declareLaunchEnv(input.hostEnv ?? globalThis.process.env);
-  const gated = createConfirmedProcessPort({
-    port: {
-      launch: (launch) => transport.launch({ ...launch, env: { ...declared, ...launch.env } }),
-    },
-    confirm: input.confirm,
-  });
-
-  const adapter = input.adapterFactory(gated.port);
   let started: Awaited<ReturnType<AgentAdapter["start"]>>;
   try {
-    started = await adapter.start({
+    started = await input.adapter.start({
       laneId: input.handoff.laneId,
       workspaceRoot: input.handoff.cwd,
       instructions: input.instructions,
@@ -257,5 +268,5 @@ export const launchLaneAgent = async (input: {
   if (!started.ok) {
     return started;
   }
-  return { ok: true, run: started.value, events: adapter.events(started.value) };
+  return { ok: true, run: started.value, events: input.adapter.events(started.value) };
 };

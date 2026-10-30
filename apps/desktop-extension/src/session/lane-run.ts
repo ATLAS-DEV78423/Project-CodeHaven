@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { AgentAdapter, AgentProcessPort, AgentRefusalReason } from "@codehaven/agent-core";
 import type { AgentStartMemoryPackage } from "@codehaven/context-core";
 import type { EventId, RunId } from "@codehaven/contracts";
-import { type AgentTransportBridge, launchLaneAgent } from "./agent-transport.ts";
+import {
+  type AgentTransportBridge,
+  createLaneAgentPort,
+  launchLaneAgent,
+} from "./agent-transport.ts";
 import type { ApiClient } from "./api-client.ts";
 import { toLaneEventEnvelopes } from "./lane-events-producer.ts";
 import { type LaneStartFailurePhase, type StartLaneInput, startLane } from "./lane-start.ts";
@@ -84,7 +88,13 @@ export const LAUNCH_REFUSED: Readonly<Record<"approval_denied" | AgentRefusalRea
   invalid_input: "The agent refused the launch as invalid.",
 };
 
-/** Everything one lane run needs, all of it supplied by the composition root. */
+/**
+ * Everything one lane run needs, all of it supplied by the composition root.
+ *
+ * The lane does not carry a `providerId` or a capability set: both are read
+ * from the adapter that will run it, and a caller able to supply them would be
+ * a caller able to lie about what the lane can do.
+ */
 export type RunLaneInput = {
   /**
    * The lane to start, and the route its events are posted to.
@@ -93,7 +103,7 @@ export type RunLaneInput = {
    * connection creates and verifies the worktree and starts the process in it,
    * so a launch cannot happen on a transport that did not provision.
    */
-  readonly lane: StartLaneInput & {
+  readonly lane: Omit<StartLaneInput, "providerId" | "capabilities"> & {
     readonly bridge: WorktreeProvisionBridge & AgentTransportBridge;
     /**
      * The client the run feeds the lane through.
@@ -129,26 +139,43 @@ export type RunLaneInput = {
 };
 
 /**
- * Run one lane: join, provision, then launch the agent the lane was made for.
+ * Run one lane: join it, provision its worktree, then launch the agent.
+ *
+ * THE DECLARATION COMES FROM THE ADAPTER
+ *
+ * The port is built first, because an adapter needs it at construction; the
+ * adapter is built second; and it is asked what it can do before the join, so
+ * the lane is joined under the provider that will actually run in it. A lane
+ * joined as a capability-less `generic` while OpenCode runs in it is a surface
+ * that offers nothing during a real run.
  *
  * The launch goes through the lane's own bridge, so a process starts on the
  * connection that just verified the directory it runs in.
  */
 export const runLane = async (input: RunLaneInput): Promise<LaneRunResult> => {
-  const lane = await startLane(input.lane);
+  const port = createLaneAgentPort({
+    bridge: input.lane.bridge,
+    workspaceId: input.lane.workspaceId,
+    confirm: input.confirm,
+    ...(input.hostEnv === undefined ? {} : { hostEnv: input.hostEnv }),
+  });
+  const adapter = input.adapterFactory(port);
+  const manifest = await adapter.capabilities();
+
+  const lane = await startLane({
+    ...input.lane,
+    providerId: adapter.providerId,
+    capabilities: manifest.capabilities,
+  });
   if (!lane.ok) {
     // The provisioning seam's own phase and fixed sentence, passed through.
     return { ok: false, phase: lane.phase, message: lane.message };
   }
 
   const launch = await launchLaneAgent({
-    adapterFactory: input.adapterFactory,
-    bridge: input.lane.bridge,
-    workspaceId: lane.handoff.workspaceId,
+    adapter,
     handoff: lane.handoff,
     instructions: input.package.renderedInstructions,
-    confirm: input.confirm,
-    ...(input.hostEnv === undefined ? {} : { hostEnv: input.hostEnv }),
   });
   if (!launch.ok) {
     return { ok: false, phase: "launch", message: LAUNCH_REFUSED[launch.reason] };

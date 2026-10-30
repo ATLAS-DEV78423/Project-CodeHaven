@@ -10,6 +10,7 @@ import type {
   IndexHit,
   LaneEventEnvelope,
   LaneWorktreeMetadata,
+  ProviderId,
   WorktreeCreatePayload,
   WorktreeCreateResult,
   WorktreeListResult,
@@ -462,6 +463,14 @@ const setup = (
     indexFailure?: boolean;
     /** How a lane start reaches a provider. Default: the fake below, never a real one. */
     adapterFactory?: (process: AgentProcessPort) => AgentAdapter;
+    /**
+     * The provider a person selected in the settings.
+     *
+     * Absent means the shell's own default. With no `adapterFactory`, the shell
+     * resolves the id through its provider registry, so a test can prove which
+     * adapter the configuration actually builds.
+     */
+    providerId?: ProviderId;
   } = {},
 ) => {
   const fake = createFakeHost(options);
@@ -509,6 +518,7 @@ const setup = (
       };
     },
     ...(options.adapterFactory === undefined ? {} : { adapterFactory: options.adapterFactory }),
+    ...(options.providerId === undefined ? {} : { providerId: options.providerId }),
   });
   return {
     ...fake,
@@ -1637,17 +1647,17 @@ test("starting a previewed lane joins, provisions, attaches, launches, and says 
   assert.equal(fake.transport.listCalls(), 1);
 
   // The lane that was started is the one the preview was for, and the join body
-  // carries the lane identity and a capability set that claims nothing.
+  // carries the lane identity and the declaration of the adapter that runs it —
+  // the fixture adapter's own manifest, not a constant this shell also knows.
   const joinBody = api.sent.joinBodies[0];
   assert.ok(joinBody !== undefined);
   assert.equal(joinBody.laneId, PREVIEW_LANE);
   assert.equal(joinBody.providerId, "generic");
-  assert.equal(joinBody.capabilities.localOnly, true);
   assert.deepEqual(
     Object.entries(joinBody.capabilities)
       .filter(([, value]) => value === true)
       .map(([name]) => name),
-    ["localOnly"],
+    ["structuredEvents", "cancellation", "resume", "modelSelection", "localOnly"],
   );
   assert.equal(JSON.stringify(joinBody).includes(WORKTREE_PATH), false);
 
@@ -1686,6 +1696,39 @@ test("starting a previewed lane joins, provisions, attaches, launches, and says 
     [1],
   );
   assert.equal(fake.callsOf("showWarning").length, 0);
+  fake.controller.dispose();
+});
+
+test("the configured provider decides what the lane declares", async () => {
+  // No adapter factory is injected: the shell resolves the id through its own
+  // registry, so the join body is the codex adapter's own declaration. A shell
+  // that still launched OpenCode for every lane would declare `opencode` here.
+  const fake = previewSetup(
+    {
+      joinLane: {
+        ok: false,
+        failure: { kind: "forbidden", message: "this account does not have access to that" },
+      },
+    },
+    { providerId: "codex" },
+  );
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  await fake.run(COMMAND_IDS.startLane);
+
+  const joinBody = fake.api.sent.joinBodies[0];
+  assert.ok(joinBody !== undefined);
+  assert.equal(joinBody.providerId, "codex");
+  // Codex's documented flags, not the fixture's: `structuredEvents` because
+  // `exec --json` emits JSONL, `approvals` because it has no prompt to answer.
+  assert.equal(joinBody.capabilities.structuredEvents, true);
+  assert.equal(joinBody.capabilities.cancellation, true);
+  assert.equal(joinBody.capabilities.approvals, false);
+  // The join was refused, so nothing was created locally and nothing launched.
+  assert.equal(fake.transport.createCalls(), 0);
+  assert.equal(fake.transport.launches().length, 0);
   fake.controller.dispose();
 });
 

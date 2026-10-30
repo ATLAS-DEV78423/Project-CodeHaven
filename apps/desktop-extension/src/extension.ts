@@ -1,9 +1,14 @@
 import * as os from "node:os";
 import * as path from "node:path";
-import { BRIDGE_SESSION_FILE_NAME, bridgeSessionDirectoryName } from "@codehaven/contracts";
+import {
+  BRIDGE_SESSION_FILE_NAME,
+  bridgeSessionDirectoryName,
+  type ProviderId,
+} from "@codehaven/contracts";
 import * as vscode from "vscode";
 import { connectBridge } from "./bridge-client/client.ts";
 import { createApiClient } from "./session/api-client.ts";
+import { DEFAULT_PROVIDER_ID } from "./session/providers.ts";
 import { activateShell } from "./shell/activate.ts";
 import { createVsCodeHost } from "./shell/vscode-host.ts";
 
@@ -33,6 +38,14 @@ export function activate(context: vscode.ExtensionContext): void {
   const configuration = vscode.workspace.getConfiguration("codehaven");
   const configured = configuration.get<string>("bridge.sessionFilePath", "");
   const sessionFilePath = configured || defaultSessionFilePath();
+  /**
+   * The provider a lane is started for.
+   *
+   * The setting is an enum in the manifest, and the shell falls back to the
+   * default for anything else — a value the settings store accepted is not a
+   * reason to refuse activation.
+   */
+  const providerId = configuration.get<ProviderId>("provider", DEFAULT_PROVIDER_ID);
 
   /**
    * The account, when this build is pointed at a server.
@@ -57,6 +70,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const host = createVsCodeHost(context);
   const controller = activateShell(host, {
     sessionFilePath,
+    providerId,
     ...(account === undefined ? {} : { account }),
     connect: (filePath) => connectBridge({ sessionFilePath: filePath }),
   });

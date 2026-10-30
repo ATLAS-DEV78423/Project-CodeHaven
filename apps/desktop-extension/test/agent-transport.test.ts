@@ -20,10 +20,12 @@ import type {
 import {
   type AgentTransportBridge,
   createBridgeAgentProcessPort,
+  createLaneAgentPort,
   declareLaunchEnv,
   launchLaneAgent,
 } from "../src/session/agent-transport.ts";
 import type { LaunchApprovalPresentation } from "../src/session/launch-approval.ts";
+import { ApprovalDeniedError } from "../src/session/launch-gate.ts";
 import type { LaneStartHandoff } from "../src/session/worktree-provisioning.ts";
 
 /**
@@ -293,26 +295,21 @@ test("the port closes stdin for its own agent, and a bridge refusal rejects", as
 
 test("the launch composition starts the adapter in the handoff's worktree", async () => {
   const fake = fakeBridge();
-  let starts: AgentStartInput[] = [];
-  const created: AgentProcessPort[] = [];
-
-  const launched = await launchLaneAgent({
-    adapterFactory: (port) => {
-      created.push(port);
-      const built = fakeAdapter({ launchWith: port });
-      starts = built.starts;
-      return built.adapter;
-    },
+  const port = createLaneAgentPort({
     bridge: fake.bridge,
     workspaceId: WORKSPACE,
-    handoff: HANDOFF,
-    instructions: "memory only",
     confirm: async () => true,
     hostEnv: { PATH: "/usr/bin", HOME: "/home/ada", AWS_SECRET_ACCESS_KEY: "nope" },
   });
+  const { adapter, starts } = fakeAdapter({ launchWith: port });
+
+  const launched = await launchLaneAgent({
+    adapter,
+    handoff: HANDOFF,
+    instructions: "memory only",
+  });
 
   assert.equal(launched.ok, true);
-  assert.equal(created.length, 1);
   assert.equal(starts.length, 1);
   assert.equal(starts[0]?.workspaceRoot, HANDOFF.cwd);
   assert.equal(starts[0]?.laneId, LANE);
@@ -329,17 +326,42 @@ test("the launch composition starts the adapter in the handoff's worktree", asyn
   assert.equal(events[0]?.type, "session_started");
 });
 
+test("the port the composition builds asks a person before any child can start", async () => {
+  const fake = fakeBridge();
+  const presented: LaunchApprovalPresentation[] = [];
+  const port = createLaneAgentPort({
+    bridge: fake.bridge,
+    workspaceId: WORKSPACE,
+    confirm: async (presentation) => {
+      presented.push(presentation);
+      return false;
+    },
+  });
+
+  await assert.rejects(
+    port.launch(LAUNCH),
+    (error: unknown) => {
+      assert.ok(error instanceof ApprovalDeniedError);
+      return true;
+    },
+  );
+
+  // The refusal is the port's own, before the only call that could start a
+  // child: nothing reached the bridge.
+  assert.deepEqual(presented, [
+    { executable: LAUNCH.executable, args: LAUNCH.args, cwd: LAUNCH.cwd },
+  ]);
+  assert.equal(fake.launched.length, 0);
+});
+
 test("a refused start returns the adapter's code and launches no process", async () => {
   const fake = fakeBridge();
   const { adapter } = fakeAdapter({ refuse: true });
 
   const launched = await launchLaneAgent({
-    adapterFactory: () => adapter,
-    bridge: fake.bridge,
-    workspaceId: WORKSPACE,
+    adapter,
     handoff: HANDOFF,
     instructions: "memory only",
-    confirm: async () => true,
   });
 
   assert.equal(launched.ok, false);
@@ -350,17 +372,20 @@ test("a refused start returns the adapter's code and launches no process", async
 test("a denied approval returns approval_denied and starts no process", async () => {
   const fake = fakeBridge();
   const presented: LaunchApprovalPresentation[] = [];
-
-  const launched = await launchLaneAgent({
-    adapterFactory: (port) => fakeAdapter({ launchWith: port }).adapter,
+  const port = createLaneAgentPort({
     bridge: fake.bridge,
     workspaceId: WORKSPACE,
-    handoff: HANDOFF,
-    instructions: "remember: the retry is bounded",
     confirm: async (presentation) => {
       presented.push(presentation);
       return false;
     },
+  });
+  const { adapter } = fakeAdapter({ launchWith: port });
+
+  const launched = await launchLaneAgent({
+    adapter,
+    handoff: HANDOFF,
+    instructions: "remember: the retry is bounded",
   });
 
   assert.deepEqual(launched, { ok: false, reason: "approval_denied" });
@@ -379,19 +404,17 @@ test("a denied approval returns approval_denied and starts no process", async ()
 
 test("an approved launch works in the handoff cwd and is told exactly the instructions", async () => {
   const fake = fakeBridge();
-  let starts: AgentStartInput[] = [];
-
-  const launched = await launchLaneAgent({
-    adapterFactory: (port) => {
-      const built = fakeAdapter({ launchWith: port });
-      starts = built.starts;
-      return built.adapter;
-    },
+  const port = createLaneAgentPort({
     bridge: fake.bridge,
     workspaceId: WORKSPACE,
+    confirm: async () => true,
+  });
+  const { adapter, starts } = fakeAdapter({ launchWith: port });
+
+  const launched = await launchLaneAgent({
+    adapter,
     handoff: HANDOFF,
     instructions: "remember: the retry is bounded",
-    confirm: async () => true,
   });
 
   assert.equal(launched.ok, true);

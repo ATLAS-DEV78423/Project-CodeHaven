@@ -134,19 +134,30 @@ const joined = (): ApiLane => ({
   coordinationState: "active",
 });
 
-/** A minimal adapter: it launches through its port, as a real one does. */
+/**
+ * A minimal adapter: it launches through its port, as a real one does.
+ *
+ * `providerId` and `manifest` are settable so a test can prove the lane's
+ * declaration is the adapter's rather than a constant this file also knows.
+ */
 const fakeAdapter = (
-  options: { readonly launchWith?: AgentProcessPort; readonly events?: readonly AgentEvent[] } = {},
+  options: {
+    readonly launchWith?: AgentProcessPort;
+    readonly events?: readonly AgentEvent[];
+    readonly providerId?: ProviderId;
+    readonly manifest?: AgentCapabilities;
+  } = {},
 ) => {
   const starts: AgentStartInput[] = [];
   const events: readonly AgentEvent[] = options.events ?? [STARTED];
+  const providerId = options.providerId ?? ("generic" as ProviderId);
   const adapter: AgentAdapter = {
-    providerId: "generic" as ProviderId,
+    providerId,
     detect: async () => ({ available: true }),
     capabilities: async () => ({
-      providerId: "generic" as ProviderId,
+      providerId,
       providerVersion: "0.0.0-test",
-      capabilities: CAPABILITIES,
+      capabilities: options.manifest ?? CAPABILITIES,
       detectedAt: AGENT_STARTED,
     }),
     start: async (input) => {
@@ -286,8 +297,6 @@ const setup = (
         laneId: LANE,
         label: WORKTREE_METADATA.label,
         baseCommit: BASE,
-        providerId: "generic" as ProviderId,
-        capabilities: CAPABILITIES,
       },
       accessToken: ACCESS_TOKEN,
       package: PACKAGE,
@@ -335,6 +344,45 @@ test("the agent is told the previewed instructions, never the package", async ()
     ["session_started"],
   );
   assert.equal("events" in result, false);
+});
+
+test("the lane declares what the adapter running it can do, not a constant", async () => {
+  const fake = setup();
+  // The provider the lane is joined under, and the flags the surface offers,
+  // are the adapter's own: this is the defect the split exists to fix, so the
+  // fixture's id and manifest are deliberately not the defaults.
+  const manifest: AgentCapabilities = {
+    ...CAPABILITIES,
+    structuredEvents: true,
+    cancellation: true,
+  };
+  let askedBeforeJoin: boolean | undefined;
+
+  const result = await runLane({
+    ...fake.input,
+    adapterFactory: () => {
+      const built = fakeAdapter({ providerId: "codex" as ProviderId, manifest });
+      return {
+        ...built.adapter,
+        capabilities: async () => {
+          // Asked before the join: the declaration is sent with it, so an
+          // adapter asked afterwards could only disagree with the lane.
+          askedBeforeJoin = fake.order.length === 0;
+          return built.adapter.capabilities();
+        },
+      };
+    },
+    confirm: async () => true,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(askedBeforeJoin, true);
+  assert.equal(fake.joinBodies.length, 1);
+  assert.deepEqual(fake.joinBodies[0], {
+    laneId: LANE,
+    providerId: "codex",
+    capabilities: manifest,
+  });
 });
 
 test("the first event to land is announced once, so a watching surface can read it", async () => {
@@ -483,7 +531,7 @@ test("a post that fails stops the loop, and the run's tail rejects with one fixe
   );
 });
 
-test("a refused join reports the join phase and builds no adapter", async () => {
+test("a refused join reports the join phase and launches nothing", async () => {
   const fake = setup({
     join: {
       ok: false,
@@ -505,9 +553,13 @@ test("a refused join reports the join phase and builds no adapter", async () => 
   if (result.ok) return;
   assert.equal(result.phase, "join");
   assert.equal("handoff" in result, false);
-  // Nothing local happened, and no adapter was built for a lane that was not joined.
+  // Nothing local happened. The adapter is built before the join — the lane is
+  // told what it can do *in* the join body — but it never started: no process
+  // reached the bridge and no event was offered to the route.
   assert.deepEqual(fake.order, ["join"]);
-  assert.equal(factories, 0);
+  assert.equal(factories, 1);
+  assert.equal(fake.frames.length, 0);
+  assert.equal(fake.posts.length, 0);
 });
 
 test("a worktree that cannot be verified reports the verification phase, not the launch", async () => {

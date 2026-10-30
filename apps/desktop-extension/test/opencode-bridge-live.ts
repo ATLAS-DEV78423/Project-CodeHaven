@@ -3,11 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import {
-  type AgentProcessPort,
-  createOpenCodeAdapter,
-  resolveOpenCodeExecutable,
-} from "@codehaven/agent-core";
+import { createOpenCodeAdapter, resolveOpenCodeExecutable } from "@codehaven/agent-core";
 import {
   type AgentEvent,
   agentEventSchema,
@@ -20,7 +16,7 @@ import { createBridgeServer } from "../../local-agent-bridge/src/server.ts";
 import { writeSessionFile } from "../../local-agent-bridge/src/session-file.ts";
 import { createWorkspaceRegistry } from "../../local-agent-bridge/src/workspace.ts";
 import { connectBridge } from "../src/bridge-client/client.ts";
-import { launchLaneAgent } from "../src/session/agent-transport.ts";
+import { createLaneAgentPort, launchLaneAgent } from "../src/session/agent-transport.ts";
 import type { LaneStartHandoff } from "../src/session/worktree-provisioning.ts";
 
 /**
@@ -125,21 +121,24 @@ test("OpenCode runs through the bridge protocol from a lane-start handoff", {
     cwd: worktree,
   };
 
-  const launched = await launchLaneAgent({
-    adapterFactory: (port: AgentProcessPort) =>
-      createOpenCodeAdapter({
-        process: port,
-        platform: process.platform,
-        executablePath: executable,
-        fileExists: () => true,
-      }),
+  const port = createLaneAgentPort({
     bridge: client,
     workspaceId,
-    handoff,
-    instructions: "Respond with the single word READY. Do not use tools.",
     // A live test is run by a person who has just chosen to start this provider.
     confirm: async () => true,
     hostEnv: process.env,
+  });
+  const adapter = createOpenCodeAdapter({
+    process: port,
+    platform: process.platform,
+    executablePath: executable,
+    fileExists: () => true,
+  });
+
+  const launched = await launchLaneAgent({
+    adapter,
+    handoff,
+    instructions: "Respond with the single word READY. Do not use tools.",
   });
 
   assert.equal(launched.ok, true);

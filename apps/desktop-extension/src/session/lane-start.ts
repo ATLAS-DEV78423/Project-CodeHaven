@@ -56,37 +56,11 @@ export type StartLaneInput = {
 };
 
 /**
- * What this build declares for a lane it joins.
- *
- * No agent adapter is wired into the extension yet — that is CP5.5 and E8.2 — so
- * every capability is `false`. A flag may only be `true` when a real provider was
- * observed doing it, and declaring one here would make the lane surface offer a
- * control nothing can perform. `localOnly` is the contract's required literal.
- */
-export const UNWIRED_LANE_PROVIDER = {
-  providerId: "generic",
-  capabilities: {
-    structuredEvents: false,
-    approvals: false,
-    cancellation: false,
-    resume: false,
-    hooks: false,
-    modelSelection: false,
-    transcriptExport: false,
-    localOnly: true,
-    memoryContext: false,
-    structuredMemoryProposals: false,
-  },
-} as const satisfies {
-  readonly providerId: ProviderId;
-  readonly capabilities: AgentCapabilities;
-};
-
-/**
  * Join one lane and prepare its local worktree.
  *
- * On success the handoff is the launch input a future adapter uses — E8.2 owns
- * that launch, not this function.
+ * The provider and the capability set are the caller's, and the caller is the
+ * adapter that will run in the lane: this function sends them, it does not
+ * decide them. On success the handoff is the launch input the adapter uses.
  */
 export const startLane = async (input: StartLaneInput): Promise<LaneStartResult> => {
   const joined = await input.client.joinLane(
