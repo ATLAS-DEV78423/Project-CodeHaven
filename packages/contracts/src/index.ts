@@ -175,13 +175,19 @@ export {
   eventTypeSchema,
 } from "./events.ts";
 export type {
+  ApplyPayload,
+  ApplyResult,
   GitCommit,
   GitResultCode,
   LaneWorktreeMetadata,
   LocalWorktree,
   RecoveryJournalRecord,
+  SnapshotCreatePayload,
+  SnapshotCreateResult,
 } from "./git.ts";
 export {
+  applyPayloadSchema,
+  applyResultSchema,
   gitCommitSchema,
   gitResultCodeSchema,
   laneWorktreeMetadataSchema,
@@ -191,6 +197,8 @@ export {
   recoveryJournalOperationSchema,
   recoveryJournalRecordSchema,
   recoveryJournalStageSchema,
+  snapshotCreatePayloadSchema,
+  snapshotCreateResultSchema,
   worktreeLabelSchema,
   worktreeStateSchema,
 } from "./git.ts";

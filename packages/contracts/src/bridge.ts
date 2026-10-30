@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { errorEnvelopeSchema } from "./errors.ts";
 import {
+  applyPayloadSchema,
   gitDiffPayloadSchema,
   gitDiffResultSchema,
+  snapshotCreatePayloadSchema,
   worktreeCreatePayloadSchema,
   worktreeCreateResultSchema,
   worktreeListPayloadSchema,
@@ -47,6 +49,8 @@ export const bridgeCommandSchema = z.enum([
   "git.worktree.create",
   "git.worktree.list",
   "git.worktree.remove",
+  "git.snapshot.create",
+  "git.apply",
   "agent.launch",
   "agent.write",
   "agent.endInput",
@@ -381,6 +385,16 @@ export const bridgeRequestSchema = z.discriminatedUnion("command", [
     id: requestIdSchema,
     command: z.literal("git.worktree.remove"),
     payload: worktreeRemovePayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.snapshot.create"),
+    payload: snapshotCreatePayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.apply"),
+    payload: applyPayloadSchema,
   }),
   z.strictObject({
     id: requestIdSchema,

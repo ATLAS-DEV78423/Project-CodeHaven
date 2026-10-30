@@ -463,6 +463,62 @@ test("a git status result needs a lowercase commit hash", () => {
   assert.equal(result.success, false);
 });
 
+test("the snapshot and apply commands have strict bridge request payloads", () => {
+  const snapshotPayload = {
+    workspaceId: UUID,
+    sessionId: UUID,
+    laneId: UUID,
+    snapshotId: UUID,
+    baseCommit: COMMIT,
+    authorId: UUID,
+    deviceId: UUID,
+    idempotencyKey: "snapshot-1",
+  };
+  const applyPayload = {
+    workspaceId: UUID,
+    sessionId: UUID,
+    sourceLaneId: UUID,
+    targetLaneId: UUID,
+    baseCommit: COMMIT,
+    snapshotCommit: "c".repeat(40),
+  };
+
+  // Both names must be in `bridgeCommandSchema` and in `bridgeRequestSchema`:
+  // the two lists live in one file and a name in only one is a command the
+  // server can never receive.
+  assert.equal(bridgeCommandSchema.safeParse("git.snapshot.create").success, true);
+  assert.equal(bridgeCommandSchema.safeParse("git.apply").success, true);
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.snapshot.create",
+      payload: snapshotPayload,
+    }).success,
+    true,
+  );
+  assert.equal(
+    bridgeRequestSchema.safeParse({ id: "r1", command: "git.apply", payload: applyPayload })
+      .success,
+    true,
+  );
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.apply",
+      payload: { ...applyPayload, conflictedPaths: ["src/index.ts"] },
+    }).success,
+    false,
+  );
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.apply",
+      payload: { ...snapshotPayload },
+    }).success,
+    false,
+  );
+});
+
 test("Git/worktree commands have strict bridge request payloads", () => {
   const common = {
     workspaceId: UUID,

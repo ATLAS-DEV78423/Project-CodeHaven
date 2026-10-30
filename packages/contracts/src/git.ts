@@ -1,5 +1,14 @@
 import { z } from "zod";
-import { laneIdSchema, repoRelativePathSchema, sessionIdSchema, workspaceIdSchema } from "./ids.ts";
+import {
+  deviceIdSchema,
+  laneIdSchema,
+  repoRelativePathSchema,
+  sessionIdSchema,
+  snapshotIdSchema,
+  userIdSchema,
+  workspaceIdSchema,
+} from "./ids.ts";
+import { snapshotMetadataSchema } from "./schemas.ts";
 
 /** A Git object id accepted by the local bridge. This repository uses SHA-1 refs. */
 export const gitCommitSchema = z.string().regex(/^[0-9a-f]{40}$/, "must be a lowercase Git commit");
@@ -52,12 +61,13 @@ export const gitResultCodeSchema = z.enum([
   "recovery_required",
 ]);
 
-export const recoveryJournalOperationSchema = z.enum(["create", "remove"]);
+export const recoveryJournalOperationSchema = z.enum(["create", "remove", "apply"]);
 export const recoveryJournalStageSchema = z.enum([
   "preflight",
   "worktree_add",
   "worktree_remove",
   "verify",
+  "apply_merge",
 ]);
 
 /** An absolute path kept only in local bridge results and recovery records. */
@@ -72,19 +82,45 @@ export const localPathSchema = z
     "must be an absolute local path",
   );
 
-export const recoveryJournalRecordSchema = z.strictObject({
-  journalId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-  workspaceId: workspaceIdSchema,
-  sessionId: sessionIdSchema,
-  laneId: laneIdSchema,
-  operation: recoveryJournalOperationSchema,
-  stage: recoveryJournalStageSchema,
-  branch: managedBranchSchema,
-  baseCommit: gitCommitSchema,
-  localPath: localPathSchema,
-  resultCode: gitResultCodeSchema,
-  recordedAt: z.string().datetime({ offset: true }),
-});
+/**
+ * One step of one recovery operation, as it was left on disk.
+ *
+ * The two apply fields are optional because this shape is a `strictObject` that
+ * `GitRecoveryJournal.list()` parses on every read: a required field would make
+ * every record CP6.1 already wrote unreadable, and `list()` throws rather than
+ * skipping one. The refine keeps that optionality honest — a merge stage names
+ * its snapshot and target lane, and a worktree record names neither, because a
+ * record that cannot say what it was merging is a record nobody can act on.
+ */
+export const recoveryJournalRecordSchema = z
+  .strictObject({
+    journalId: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+    workspaceId: workspaceIdSchema,
+    sessionId: sessionIdSchema,
+    laneId: laneIdSchema,
+    operation: recoveryJournalOperationSchema,
+    stage: recoveryJournalStageSchema,
+    branch: managedBranchSchema,
+    baseCommit: gitCommitSchema,
+    /** Present only for an `apply` record: the snapshot commit being merged. */
+    snapshotCommit: gitCommitSchema.optional(),
+    /** Present only for an `apply` record: the lane the snapshot merges into. */
+    targetLaneId: laneIdSchema.optional(),
+    localPath: localPathSchema,
+    resultCode: gitResultCodeSchema,
+    recordedAt: z.string().datetime({ offset: true }),
+  })
+  .refine((record) => {
+    const namesApplyTarget =
+      record.snapshotCommit !== undefined && record.targetLaneId !== undefined;
+    if (record.stage === "apply_merge") {
+      return record.operation === "apply" && namesApplyTarget;
+    }
+    return record.operation === "apply" || !namesApplyTarget;
+  }, "an apply_merge record names its snapshot and target, a worktree record names neither");
+
 
 /** The only worktree data safe to persist outside the bridge. */
 export const laneWorktreeMetadataSchema = z.strictObject({
@@ -160,6 +196,77 @@ export const worktreeRemoveResultSchema = z.strictObject({
   resultCode: z.literal("ok"),
 });
 
+/**
+ * What a caller must supply to turn a lane worktree into a snapshot.
+ *
+ * `authorId` and `deviceId` travel here because the bridge has no identity of
+ * its own: a bridge-minted id would be a lie about who wrote the commit, and
+ * `snapshotMetadataSchema` requires both. `baseCommit` is the commit the lane
+ * was created from, verified by the bridge rather than read back from a
+ * worktree listing, whose `baseCommit` is the worktree's current head.
+ */
+export const snapshotCreatePayloadSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  sessionId: sessionIdSchema,
+  laneId: laneIdSchema,
+  snapshotId: snapshotIdSchema,
+  baseCommit: gitCommitSchema,
+  authorId: userIdSchema,
+  deviceId: deviceIdSchema,
+  idempotencyKey: z.string().min(1).max(128),
+});
+
+/** A snapshot, described by ids and commits only: no path, no source, no diff. */
+export const snapshotCreateResultSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  sessionId: sessionIdSchema,
+  laneId: laneIdSchema,
+  metadata: snapshotMetadataSchema,
+  resultCode: z.literal("ok"),
+});
+
+/**
+ * What a caller must supply to merge one lane's snapshot into another lane.
+ *
+ * Both commits are named because both are checked: `snapshotCommit` must be the
+ * commit the source lane published, and `baseCommit` must still be the target
+ * lane's base. A moved base is refused rather than merged, so a caller that
+ * omits the base would leave the bridge guessing what "the same starting point"
+ * means.
+ */
+export const applyPayloadSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  sessionId: sessionIdSchema,
+  sourceLaneId: laneIdSchema,
+  targetLaneId: laneIdSchema,
+  baseCommit: gitCommitSchema,
+  snapshotCommit: gitCommitSchema,
+});
+
+/**
+ * The outcome of an apply: a clean merge, or a conflict a person must resolve.
+ *
+ * A conflict is not a failure — the merge succeeded and left both sides intact —
+ * so it is returned rather than thrown. The refine is what makes the result
+ * actionable: `conflictedPaths` is empty exactly when the result is `"ok"`, so
+ * a `"conflicted"` result always tells a person where to look.
+ */
+export const applyResultSchema = z
+  .strictObject({
+    workspaceId: workspaceIdSchema,
+    sessionId: sessionIdSchema,
+    sourceLaneId: laneIdSchema,
+    targetLaneId: laneIdSchema,
+    baseCommit: gitCommitSchema,
+    snapshotCommit: gitCommitSchema,
+    conflictedPaths: z.array(repoRelativePathSchema).max(4096),
+    resultCode: z.enum(["ok", "conflicted"]),
+  })
+  .refine(
+    (result) => (result.resultCode === "conflicted") === (result.conflictedPaths.length > 0),
+    "a conflicted apply names the paths, an ok apply names none",
+  );
+
 export type GitCommit = z.infer<typeof gitCommitSchema>;
 export type GitResultCode = z.infer<typeof gitResultCodeSchema>;
 export type RecoveryJournalRecord = z.infer<typeof recoveryJournalRecordSchema>;
@@ -173,3 +280,7 @@ export type LocalWorktree = z.infer<typeof localWorktreeSchema>;
 export type WorktreeListResult = z.infer<typeof worktreeListResultSchema>;
 export type WorktreeRemovePayload = z.infer<typeof worktreeRemovePayloadSchema>;
 export type WorktreeRemoveResult = z.infer<typeof worktreeRemoveResultSchema>;
+export type SnapshotCreatePayload = z.infer<typeof snapshotCreatePayloadSchema>;
+export type SnapshotCreateResult = z.infer<typeof snapshotCreateResultSchema>;
+export type ApplyPayload = z.infer<typeof applyPayloadSchema>;
+export type ApplyResult = z.infer<typeof applyResultSchema>;

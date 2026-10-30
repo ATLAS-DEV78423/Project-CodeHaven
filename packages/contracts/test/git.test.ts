@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  applyPayloadSchema,
+  applyResultSchema,
   gitDiffPayloadSchema,
   gitDiffResultSchema,
   laneWorktreeMetadataSchema,
+  recoveryJournalRecordSchema,
+  snapshotCreatePayloadSchema,
+  snapshotCreateResultSchema,
   worktreeCreatePayloadSchema,
   worktreeCreateResultSchema,
   worktreeListPayloadSchema,
@@ -15,7 +20,10 @@ import {
 const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 const SESSION = "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 const LANE = "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+const TARGET_LANE = "6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+const SNAPSHOT = "7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 const COMMIT = "b".repeat(40);
+const SNAPSHOT_COMMIT = "c".repeat(40);
 const metadata = {
   label: "lane-one",
   branch: `codehaven/${SESSION}/${LANE}`,
@@ -192,5 +200,191 @@ test("local worktree paths are accepted only in local results and are absolute",
       resultCode: "ok",
     }).success,
     true,
+  );
+});
+
+const snapshotMetadata = {
+  snapshotId: SNAPSHOT,
+  workspaceId: UUID,
+  sessionId: SESSION,
+  laneId: LANE,
+  baseCommit: COMMIT,
+  commit: SNAPSHOT_COMMIT,
+  tree: COMMIT,
+  ref: `refs/cosession/${SESSION}/${LANE}`,
+  authorId: UUID,
+  deviceId: UUID,
+  idempotencyKey: "snapshot-1",
+  createdAt: "2026-10-30T10:00:00.000Z",
+  state: "local" as const,
+};
+
+const snapshotPayload = {
+  workspaceId: UUID,
+  sessionId: SESSION,
+  laneId: LANE,
+  snapshotId: SNAPSHOT,
+  baseCommit: COMMIT,
+  authorId: UUID,
+  deviceId: UUID,
+  idempotencyKey: "snapshot-1",
+};
+
+test("a snapshot payload carries the identity the metadata requires", () => {
+  assert.equal(
+    snapshotCreatePayloadSchema.safeParse({ ...snapshotPayload, authorId: undefined }).success,
+    false,
+  );
+  assert.equal(snapshotCreatePayloadSchema.safeParse(snapshotPayload).success, true);
+});
+
+test("a snapshot result refuses an absolute path or a diff", () => {
+  const result = {
+    workspaceId: UUID,
+    sessionId: SESSION,
+    laneId: LANE,
+    metadata: snapshotMetadata,
+    resultCode: "ok",
+  };
+  assert.equal(snapshotCreateResultSchema.safeParse(result).success, true);
+  for (const extra of [{ path: "/home/x/w" }, { diff: "--- a" }, { stderr: "x" }]) {
+    assert.equal(snapshotCreateResultSchema.safeParse({ ...result, ...extra }).success, false);
+  }
+});
+
+const applyPayload = {
+  workspaceId: UUID,
+  sessionId: SESSION,
+  sourceLaneId: LANE,
+  targetLaneId: TARGET_LANE,
+  baseCommit: COMMIT,
+  snapshotCommit: SNAPSHOT_COMMIT,
+};
+
+const applyResult = {
+  ...applyPayload,
+  conflictedPaths: [] as string[],
+  resultCode: "ok" as const,
+};
+
+test("an apply payload names both commits and refuses a fourth field", () => {
+  assert.equal(applyPayloadSchema.safeParse(applyPayload).success, true);
+  assert.equal(
+    applyPayloadSchema.safeParse({ ...applyPayload, headCommit: COMMIT }).success,
+    false,
+  );
+  assert.equal(
+    applyPayloadSchema.safeParse({ ...applyPayload, snapshotCommit: "HEAD" }).success,
+    false,
+  );
+  assert.equal(
+    applyPayloadSchema.safeParse({ ...applyPayload, sourceLaneId: "../lane" }).success,
+    false,
+  );
+});
+
+test("an apply result is ok with no paths and conflicted with paths", () => {
+  assert.equal(applyResultSchema.safeParse(applyResult).success, true);
+  assert.equal(
+    applyResultSchema.safeParse({
+      ...applyResult,
+      conflictedPaths: ["src/index.ts"],
+      resultCode: "conflicted",
+    }).success,
+    true,
+  );
+});
+
+test("an apply result cannot report a conflict without a path", () => {
+  // A surface that says "conflicted" and names nothing cannot tell a person
+  // where to look, so the two are tied together by a refine.
+  assert.equal(
+    applyResultSchema.safeParse({ ...applyResult, resultCode: "conflicted" }).success,
+    false,
+  );
+  assert.equal(
+    applyResultSchema.safeParse({ ...applyResult, conflictedPaths: ["src/index.ts"] }).success,
+    false,
+  );
+});
+
+test("an apply result keeps its conflicted paths repository-relative", () => {
+  for (const path of ["../secret", "/abs/path", "C:/repo/file.ts", "src\\index.ts"]) {
+    assert.equal(
+      applyResultSchema.safeParse({
+        ...applyResult,
+        conflictedPaths: [path],
+        resultCode: "conflicted",
+      }).success,
+      false,
+      path,
+    );
+  }
+});
+
+const journalRecord = {
+  journalId: "1f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+  workspaceId: UUID,
+  sessionId: SESSION,
+  laneId: LANE,
+  operation: "create" as const,
+  stage: "worktree_add" as const,
+  branch: `codehaven/${SESSION}/${LANE}`,
+  baseCommit: COMMIT,
+  localPath: "/tmp/repo/.codehaven/worktrees/session/lane",
+  resultCode: "ok" as const,
+  recordedAt: "2026-10-30T10:00:00.000Z",
+};
+
+test("a journal record CP6.1 wrote still parses without the apply fields", () => {
+  assert.equal(recoveryJournalRecordSchema.safeParse(journalRecord).success, true);
+  assert.equal(
+    recoveryJournalRecordSchema.safeParse({ ...journalRecord, stage: "worktree_remove" }).success,
+    true,
+  );
+});
+
+test("a journal record learns one operation and one stage", () => {
+  assert.equal(
+    recoveryJournalRecordSchema.safeParse({
+      ...journalRecord,
+      operation: "apply",
+      stage: "apply_merge",
+      snapshotCommit: SNAPSHOT_COMMIT,
+      targetLaneId: TARGET_LANE,
+    }).success,
+    true,
+  );
+});
+
+test("an apply_merge record without a snapshot commit is refused", () => {
+  assert.equal(
+    recoveryJournalRecordSchema.safeParse({
+      ...journalRecord,
+      operation: "apply",
+      stage: "apply_merge",
+      targetLaneId: TARGET_LANE,
+    }).success,
+    false,
+  );
+  assert.equal(
+    recoveryJournalRecordSchema.safeParse({
+      ...journalRecord,
+      operation: "apply",
+      stage: "apply_merge",
+      snapshotCommit: SNAPSHOT_COMMIT,
+    }).success,
+    false,
+  );
+});
+
+test("a worktree record cannot name an apply target", () => {
+  assert.equal(
+    recoveryJournalRecordSchema.safeParse({
+      ...journalRecord,
+      snapshotCommit: SNAPSHOT_COMMIT,
+      targetLaneId: TARGET_LANE,
+    }).success,
+    false,
   );
 });
