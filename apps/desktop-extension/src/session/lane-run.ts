@@ -163,6 +163,11 @@ export type RunLaneInput = {
    * event: a read per envelope would be a poll with extra steps. It runs inside
    * the posting loop, so it must not throw and must not wait: the event is
    * durable by the time it is called, and the posts are not its to block.
+   *
+   * This is the degrade path, not the live one: a deployment with a realtime
+   * lane stream paints the event from the frame that carries it, and a caller
+   * there passes nothing. It stays because a server with no realtime secret has
+   * no stream, and deleting it would lose this update on exactly that server.
    */
   readonly onFirstPost?: () => void;
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;

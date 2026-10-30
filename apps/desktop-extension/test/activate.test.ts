@@ -22,6 +22,7 @@ import type {
   ApiLane,
   ApiLaneEventAck,
   ApiLaneWorktree,
+  ApiRealtimeTicket,
   ApiResult,
   ApiSession,
   JoinLaneRequest,
@@ -327,6 +328,22 @@ const flush = async (): Promise<void> => {
   });
 };
 
+/**
+ * Wait for a condition the shell reaches asynchronously.
+ *
+ * No fixed sleep: the loop ends when the condition holds, and a condition that
+ * never holds fails with the sentence that says what was being waited for.
+ */
+const waitFor = async (condition: () => boolean, what: string): Promise<void> => {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    if (condition()) {
+      return;
+    }
+    await flush();
+  }
+  assert.fail(`timed out waiting for ${what}`);
+};
+
 const DEVICE_SESSION: ApiSession = {
   deviceId: "11111111-1111-4111-8111-111111111111",
   userId: "22222222-2222-4222-8222-222222222222",
@@ -336,6 +353,67 @@ const DEVICE_SESSION: ApiSession = {
   refreshToken: "refresh-token-value",
   accessExpiresAt: "2026-10-24T16:00:00.000Z",
   refreshExpiresAt: "2026-11-23T15:00:00.000Z",
+};
+
+/**
+ * A realtime stream the test writes to.
+ *
+ * The body is a real `ReadableStream`, so the shell's own client parses the
+ * bytes: what is asserted is a row moving from a frame, not that a callback was
+ * wired. A frame written before the shell connects stays buffered, which is what
+ * lets a test put `ready` in front of the reader instead of racing it.
+ */
+const createFakeStream = () => {
+  const encoder = new TextEncoder();
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let ended = false;
+  let opens = 0;
+  let closes = 0;
+
+  const end = (): void => {
+    if (ended) {
+      return;
+    }
+    ended = true;
+    controller?.close();
+  };
+
+  const body = new ReadableStream<Uint8Array>({
+    start: (next) => {
+      controller = next;
+    },
+    cancel: () => {
+      ended = true;
+    },
+  });
+
+  return {
+    opens: () => opens,
+    closes: () => closes,
+    /** The response the SSE route hands the client, tied to the caller's signal. */
+    open: (signal: AbortSignal): Response => {
+      opens += 1;
+      // A real socket ends when the client aborts; a body that ignored the
+      // signal would leave the reader parked and the close unproven.
+      signal.addEventListener(
+        "abort",
+        () => {
+          closes += 1;
+          end();
+        },
+        { once: true },
+      );
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "text/event-stream; charset=utf-8" },
+      });
+    },
+    write: (frame: string): void => {
+      if (!ended) {
+        controller?.enqueue(encoder.encode(frame));
+      }
+    },
+  };
 };
 
 /** A fake API client: enough of it to sign in, list workspaces and sign out. */
@@ -361,6 +439,16 @@ const createFakeApi = (
     attach?: ApiResult<ApiLaneWorktree>;
     /** What the lane-event route answers. Default: the event is accepted. */
     appendLaneEvent?: ApiResult<ApiLaneEventAck>;
+    /**
+     * What the realtime ticket route answers.
+     *
+     * Default: `unsupported`, which is what a deployment with no realtime secret
+     * says. Every flow that does not script a stream therefore runs the degrade
+     * path, exactly as it does in production.
+     */
+    ticket?: ApiResult<ApiRealtimeTicket>;
+    /** The stream the SSE route opens, when this deployment has one. */
+    stream?: ReturnType<typeof createFakeStream>;
   } = {},
 ) => {
   const calls: string[] = [];
@@ -440,16 +528,18 @@ const createFakeApi = (
       ok: true,
       value: { events: [], nextCursor: 0, latest: 0, caughtUp: true },
     }),
-    // No realtime stream is opened in these flows; the stub exists so the fake
-    // satisfies the client the shell is handed.
-    mintRealtimeTicket: async () => ({
-      ok: false,
-      failure: { kind: "unsupported", message: "unused" },
-    }),
-    openEventStream: async () => ({
-      ok: false,
-      failure: { kind: "unsupported", message: "unused" },
-    }),
+    // The realtime channel: a ticket is minted immediately before each connect,
+    // and the stream is the deployment's answer, not the client's.
+    mintRealtimeTicket: async () => {
+      calls.push("ticket");
+      return script.ticket ?? { ok: false, failure: { kind: "unsupported", message: "unused" } };
+    },
+    openEventStream: async (input) => {
+      calls.push("stream");
+      return script.stream === undefined
+        ? { ok: false, failure: { kind: "unsupported", message: "unused" } }
+        : { ok: true, value: script.stream.open(input.signal) };
+    },
   };
   return { client, calls, sent };
 };
@@ -1428,8 +1518,12 @@ const LANES_PATH = `${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}/lane
  * The executable is a fixture rather than a provider on this machine: what is
  * under test is that the launch reaches the bridge only after a person approved
  * the exact command, not whether OpenCode is installed.
+ *
+ * `gate` holds the event stream until a test opens it. The run posts its events
+ * in a promise the command does not await, so a test that must be watching a
+ * connected stream before the first post would otherwise be racing the agent.
  */
-const agentAdapterFactory = () => {
+const agentAdapterFactory = (gate?: Promise<void>) => {
   const starts: AgentStartInput[] = [];
   const events: readonly AgentEvent[] = [
     { type: "session_started", agentState: "running", occurredAt: NOW.toISOString() },
@@ -1473,10 +1567,14 @@ const agentAdapterFactory = () => {
       [Symbol.asyncIterator]: () => {
         let index = 0;
         return {
-          next: async () =>
-            index < events.length
+          next: async () => {
+            if (index === 0 && gate !== undefined) {
+              await gate;
+            }
+            return index < events.length
               ? { value: events[index++] as AgentEvent, done: false }
-              : { value: undefined as never, done: true },
+              : { value: undefined as never, done: true };
+          },
         };
       },
     }),
@@ -1876,5 +1974,204 @@ test("a refused join is surfaced as the join phase and creates no worktree", asy
   assert.equal(fake.api.calls.includes("attach"), false);
   assert.equal(fake.transport.launches().length, 0);
   assert.equal(agent.starts.length, 0);
+  fake.controller.dispose();
+});
+
+/**
+ * The realtime lane stream: what the surface reads, and what it stops reading.
+ *
+ * The stream is the shell's own client over a body this test writes to, so a
+ * frame travels the path a server's bytes would: parse, validate, apply, paint.
+ * What is asserted is the behaviour the change exists for — one read on the live
+ * path, the two reads on a deployment that has no stream — not that a callback
+ * was called.
+ */
+
+/** A ticket route that mints, as a deployment with a realtime secret answers. */
+const MINTED_TICKET: ApiResult<ApiRealtimeTicket> = {
+  ok: true,
+  value: { ticket: "ticket-value", expiresAt: "2026-10-24T15:02:00.000Z" },
+};
+
+/** The capability frame the server writes before any event. */
+const READY_FRAME = `event: ready\ndata: ${JSON.stringify({ lanes: true })}\n\n`;
+
+/** One lane frame, as the server writes it: no `id:`, the cursor in the payload. */
+const laneFrame = (input: {
+  readonly laneSequence: number;
+  readonly type: "session_started" | "session_finished";
+  readonly agentState: "running" | "completed";
+  readonly agentStatus: "working" | "idle";
+}): string =>
+  `event: lane\ndata: ${JSON.stringify({
+    laneId: PREVIEW_LANE,
+    agentStatus: input.agentStatus,
+    event: {
+      eventId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      runId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      runSequence: input.laneSequence,
+      laneSequence: input.laneSequence,
+      type: input.type,
+      agentState: input.agentState,
+      occurredAt: NOW.toISOString(),
+      recordedAt: NOW.toISOString(),
+    },
+  })}\n\n`;
+
+/** The lanes section's first row, as the surface would paint it. */
+const firstLaneRow = (presentation: MissionControlPresentation) => {
+  const section = presentation.sections.find((entry) => entry.id === "lanes");
+  assert.ok(section !== undefined, "no lanes section was painted");
+  const row = section.rows[0];
+  assert.ok(row !== undefined, "the lanes section has no row");
+  return row;
+};
+
+/** The worktree attachment the run's lane expects. */
+const ATTACHED_WORKTREE: ApiResult<ApiLaneWorktree> = {
+  ok: true,
+  value: {
+    laneId: JOINED_LANE.laneId,
+    sessionId: JOINED_LANE.sessionId,
+    worktree: {
+      label: "lane",
+      branch: "codehaven/session/lane",
+      baseCommit: "0123456789abcdef0123456789abcdef01234567",
+      state: "ready",
+    },
+  },
+};
+
+test("a live stream moves the row from its frames, and the run reads nothing of its own", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const agent = agentAdapterFactory(gate);
+  const stream = createFakeStream();
+  const fake = previewSetup(
+    {
+      joinLane: { ok: true, value: JOINED_LANE },
+      attach: ATTACHED_WORKTREE,
+      ticket: MINTED_TICKET,
+      stream,
+    },
+    { approve: true, adapterFactory: agent.factory },
+  );
+  const loads = (): number =>
+    fake.api.calls.filter((call) => call === `get:${CONTROL_PLANE_BASE}/sessions`).length;
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  await fake.run(COMMAND_IDS.startLane);
+
+  // Two reads so far, and neither is the run's: the preview opened the surface
+  // and the start read once before it joined anything. The run's own posts are
+  // held, so this is the surface as the stream found it.
+  assert.equal(loads(), 2);
+  await waitFor(() => stream.opens() === 1, "the stream to open");
+  const readsBeforeTheFrames = loads();
+
+  // The capability frame and the first event go in together: the row moving
+  // proves the stream said it carries lane events, and the snapshot changed
+  // rather than the server being asked again.
+  stream.write(READY_FRAME);
+  stream.write(
+    laneFrame({
+      laneSequence: 1,
+      type: "session_started",
+      agentState: "running",
+      agentStatus: "working",
+    }),
+  );
+  await waitFor(
+    () =>
+      firstLaneRow(fake.lastMissionControl()).description.includes(
+        "Last event: #1 session_started · running",
+      ),
+    "the first frame to move the row",
+  );
+  assert.match(firstLaneRow(fake.lastMissionControl()).label, /working/);
+  assert.equal(loads(), readsBeforeTheFrames);
+
+  // The agent's own events now reach the durable route. The stream had already
+  // painted them, so neither the first post nor the settle reads anything: the
+  // two reads this surface used to make per run are gone.
+  release();
+  await waitFor(() => fake.api.calls.includes("event:1"), "the run to post its first event");
+  await flush();
+  await flush();
+  assert.equal(loads(), readsBeforeTheFrames);
+
+  stream.write(
+    laneFrame({
+      laneSequence: 2,
+      type: "session_finished",
+      agentState: "completed",
+      agentStatus: "idle",
+    }),
+  );
+  await waitFor(
+    () => firstLaneRow(fake.lastMissionControl()).ending === "completed",
+    "the ending frame to move the row",
+  );
+  assert.match(
+    firstLaneRow(fake.lastMissionControl()).description,
+    /Last event: #2 session_finished · completed/,
+  );
+  assert.equal(fake.lastMissionControl().nextAction.id, "lane-completed");
+  assert.equal(loads(), readsBeforeTheFrames);
+  fake.controller.dispose();
+});
+
+test("a deployment with no realtime secret keeps the run's two reads, and says nothing about it", async () => {
+  const agent = agentAdapterFactory();
+  const fake = previewSetup(
+    { joinLane: { ok: true, value: JOINED_LANE }, attach: ATTACHED_WORKTREE },
+    { approve: true, adapterFactory: agent.factory },
+  );
+  // The fake's default ticket answer is `unsupported`, which is what the `501`
+  // of a server with no realtime secret becomes. That is a deployment fact, not
+  // a failure, and the surface must keep updating the only way it can.
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  await fake.run(COMMAND_IDS.startLane);
+  await flush();
+
+  const calls = fake.api.calls;
+  const postedAt = calls.indexOf("event:1");
+  assert.ok(postedAt >= 0, "the run must post its first event");
+  const readsAfterThePost = calls.filter(
+    (call, index) => index > postedAt && call === `get:${CONTROL_PLANE_BASE}/sessions`,
+  );
+  // Two, and only two: one when the first event lands and one when the run
+  // settles. The stream was never opened, so these reads are the only thing
+  // that moves the row — deleting them here would freeze the surface.
+  assert.equal(readsAfterThePost.length, 2);
+  assert.equal(calls.includes("ticket"), true);
+  assert.equal(calls.includes("stream"), false);
+  // Nobody is told: realtime is an enhancement, and its absence is not an error
+  // to report to the person watching the run.
+  assert.equal(fake.callsOf("showWarning").length, 0);
+  fake.controller.dispose();
+});
+
+test("signing out closes the lane stream", async () => {
+  const stream = createFakeStream();
+  const fake = signedIn({ ticket: MINTED_TICKET, stream });
+  await flush();
+
+  await fake.run(COMMAND_IDS.openMissionControl);
+  await waitFor(() => stream.opens() === 1, "the stream to open");
+  assert.equal(stream.closes(), 0);
+
+  await fake.run(COMMAND_IDS.signOut);
+
+  // A stream that outlived its credential would be a socket reading an account
+  // that is no longer signed in.
+  await waitFor(() => stream.closes() === 1, "the stream to close");
   fake.controller.dispose();
 });

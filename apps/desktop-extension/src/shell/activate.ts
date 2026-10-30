@@ -15,6 +15,7 @@ import {
 } from "../session/context-preview.ts";
 import { runLane } from "../session/lane-run.ts";
 import type { LaneStartFailurePhase } from "../session/lane-start.ts";
+import { type LaneStreamHandle, startLaneStream } from "../session/lane-stream.ts";
 import { openLocalIndex } from "../session/local-index.ts";
 import {
   deriveMissionControl,
@@ -22,6 +23,7 @@ import {
   type MissionControlSnapshot,
   signedOutSnapshot,
 } from "../session/mission-control.ts";
+import { applyLaneChange } from "../session/mission-control-wire.ts";
 import {
   type AdapterFactory,
   adapterFactoryFor,
@@ -332,6 +334,32 @@ export const activateShell = (
   let loaded: MissionControlSnapshot | undefined;
 
   /**
+   * The lane stream, and whether the surface still has to read for itself.
+   *
+   * `streamDegraded` starts true because the stream is not up yet: until the
+   * server says it carries lane events, the run's own two reads are the only
+   * thing that moves a row. `streamUnsupported` is a deployment fact, not a
+   * failure — a `501` from the ticket route means this server has no realtime
+   * secret — and it is remembered so the surface keeps its reads and does not
+   * ask again for this credential.
+   */
+  let laneStream: LaneStreamHandle | undefined;
+  let streamDegraded = true;
+  let streamUnsupported = false;
+
+  /**
+   * Close the stream, if one is open.
+   *
+   * Declared before `applyAccount` and before `openLaneStream` because a `const`
+   * arrow is not hoisted: a stream that outlived the credential it was opened
+   * with would be a socket reading another account's events.
+   */
+  const stopLaneStream = (): void => {
+    laneStream?.close();
+    laneStream = undefined;
+  };
+
+  /**
    * The snapshot an account state paints.
    *
    * Three states, not two: signed out, signed in with nothing loaded, and signed in
@@ -368,6 +396,13 @@ export const activateShell = (
     if (disposed) {
       return;
     }
+    // An account transition is a new credential, and a workspace change is one
+    // of these transitions: the stream that was reading for the old credential
+    // is not this account's stream. `streamUnsupported` is reset because a new
+    // credential deserves a new attempt.
+    stopLaneStream();
+    streamUnsupported = false;
+    streamDegraded = true;
     accountState = state;
     // A new account state invalidates anything a previous credential loaded.
     loaded = undefined;
@@ -375,6 +410,90 @@ export const activateShell = (
     if (state.notice !== undefined) {
       host.showWarning(state.notice);
     }
+  };
+
+  /**
+   * Open the stream that carries lane events, once per credential.
+   *
+   * WHY THE TOKEN IS ASKED FOR, NOT HELD
+   *
+   * The account's refresh discipline owns the access token; a stream that kept
+   * one would be holding a credential past the refresh that replaces it. So
+   * every mint — the first and every reconnect — asks the account for a fresh
+   * session, and a session that has moved workspace is refused: its ticket would
+   * name a workspace this surface is not showing.
+   *
+   * WHY IT STARTS AFTER A LOAD
+   *
+   * A frame needs a snapshot to land on, and a load is what makes the surface
+   * real. The guard makes a second call a no-op, so the load that follows a
+   * reconnect does not open a second socket.
+   */
+  const openLaneStream = (): void => {
+    const state = accountState;
+    if (
+      laneStream !== undefined ||
+      streamUnsupported ||
+      account === undefined ||
+      options.account === undefined ||
+      state?.status !== "signed-in" ||
+      state.workspaceId === null
+    ) {
+      return;
+    }
+    const workspaceId = state.workspaceId;
+    // Taken out of `options` so the mint closure reads one value: a property of
+    // a parameter is not narrowed inside a callback, and a stream that minted
+    // with a client the shell no longer has would be the wrong credential.
+    const api = options.account.client;
+    const started = startLaneStream({
+      client: api,
+      mint: async () => {
+        const session = await account.currentSession();
+        if (session === undefined || session.workspaceId !== workspaceId) {
+          return {
+            ok: false,
+            failure: { kind: "unauthorized", message: "the server refused the credential" },
+          };
+        }
+        return api.mintRealtimeTicket(session.accessToken);
+      },
+      workspaceId,
+      // The row moves because the snapshot changed. A lane this surface does not
+      // show is ignored by `applyLaneChange`, which returns the same object.
+      onFrame: (change) => {
+        if (loaded === undefined) {
+          return;
+        }
+        loaded = applyLaneChange(loaded, change);
+        paintMissionControl();
+      },
+      // `lanes: false` is this deployment having no lane log: the two reads
+      // stay, and nothing is said about it — realtime is an enhancement, not
+      // the connection's truth.
+      onReady: (lanes) => {
+        streamDegraded = !lanes;
+      },
+      onReconnect: () => loadMissionControl(),
+      onRevoked: () => {
+        loaded = loaded === undefined ? loaded : { ...loaded, access: "revoked" };
+        paintMissionControl();
+        stopLaneStream();
+      },
+    });
+    laneStream = started;
+    void started.done.then((status) => {
+      // A stream the account already stopped is not this credential's answer:
+      // its status must not decide what the next credential does.
+      if (laneStream !== started) {
+        return;
+      }
+      laneStream = undefined;
+      if (status === "unsupported") {
+        streamUnsupported = true;
+        streamDegraded = true;
+      }
+    });
   };
 
   /**
@@ -432,6 +551,8 @@ export const activateShell = (
     }
     loaded = result.snapshot;
     paintMissionControl();
+    // The surface is real now, so a frame has somewhere to land.
+    openLaneStream();
   };
 
   /**
@@ -923,12 +1044,19 @@ export const activateShell = (
       package: preview.package,
       adapterFactory,
       confirm: (presentation) => host.confirmLaunch(presentation),
-      // The person asked for a run, and the surface is showing that lane. One
-      // read when the first event lands is what makes the row say the lane is
-      // running, instead of holding the previous run's event until someone
-      // reopens the surface. Once, and caused by their own start — not a poll.
+      // The person asked for a run, and the surface is showing that lane. When
+      // this deployment has no stream, one read when the first event lands is
+      // what makes the row say the lane is running, instead of holding the
+      // previous run's event until someone reopens the surface. Once, and caused
+      // by their own start — not a poll.
+      //
+      // The stream replaces that read, so it is decided when the event lands
+      // rather than here: at this point the stream may still be connecting, and
+      // a callback chosen now would be a read the stream makes redundant.
       onFirstPost: () => {
-        void loadMissionControl();
+        if (streamDegraded) {
+          void loadMissionControl();
+        }
       },
       hostEnv,
     });
@@ -955,13 +1083,16 @@ export const activateShell = (
     // handler is attached even when the shell has gone away: a rejection nobody
     // holds is a rejection the process throws away by crashing.
     //
-    // Either way the surface reads once more when the stream settles, so the row
-    // shows the ending rather than the last event before it. The read rule is
-    // unchanged — opening the surface reads, and nothing reads on a timer; these
-    // two reads exist because the person started this run and is watching it.
+    // Either way the surface reads once more when the run settles, so the row
+    // shows the ending rather than the last event before it — but only on a
+    // deployment with no stream. A live stream has already painted the ending
+    // from the frame that carried it, so a read there would be the poll this
+    // change exists to remove.
     void result.posted.then(
       () => {
-        void loadMissionControl();
+        if (streamDegraded) {
+          void loadMissionControl();
+        }
       },
       () => {
         if (disposed) {
@@ -969,7 +1100,9 @@ export const activateShell = (
         }
         host.showWarning(EVENTS_UNREPORTED_MESSAGE);
         // Whatever did land is still the truth about this lane.
-        void loadMissionControl();
+        if (streamDegraded) {
+          void loadMissionControl();
+        }
       },
     );
     if (disposed) {
@@ -996,6 +1129,9 @@ export const activateShell = (
   return {
     dispose: () => {
       disposed = true;
+      // The stream is a socket that outlives a command; nothing else would
+      // close it once the shell is gone.
+      stopLaneStream();
       removeTrustListener();
       closeClient();
     },
