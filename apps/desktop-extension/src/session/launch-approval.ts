@@ -47,13 +47,23 @@ export const presentLaunchApproval = (
 };
 
 /**
+ * The button the person clicks to approve.
+ *
+ * The host renders this label and `isApprovedChoice` compares against it, so the
+ * two must be one value: renaming the button without renaming this would turn
+ * every approval into a denial.
+ */
+export const APPROVAL_CHOICE_LABEL = "Run";
+
+/**
  * The only answer that launches anything.
  *
  * Everything else — a dismissed dialog, a cancel, a button some future version
  * of the editor adds — is a denial. Stated once, as a function, because it is
  * the single line that decides whether a child process starts.
  */
-export const isApprovedChoice = (choice: string | undefined): boolean => choice === "Run";
+export const isApprovedChoice = (choice: string | undefined): boolean =>
+  choice === APPROVAL_CHOICE_LABEL;
 
 /** Denial is intentionally pure: it has no bridge dependency and cannot launch. */
 export const denyLaunch = (_approval: LaunchApprovalPresentation): LaunchApprovalDecision => ({

@@ -201,9 +201,8 @@ export class GitWorktreeManager {
     if (result.code !== 0) throw new GitWorktreeError("git_failed");
     const worktrees: LocalWorktree[] = [];
     for (const entry of parsePorcelain(result.stdout).values()) {
-      const resolved = entry.path;
-      if (!isInside(managedRoot, resolved)) continue;
-      const relative = path.relative(managedRoot, resolved).split(path.sep);
+      if (!isInside(managedRoot, entry.path)) continue;
+      const relative = path.relative(managedRoot, entry.path).split(path.sep);
       const sessionId = relative[0];
       const laneId = relative[1];
       if (relative.length !== 2 || sessionId === undefined || laneId === undefined) continue;
@@ -212,7 +211,7 @@ export class GitWorktreeManager {
       const expectedBranch = branchFor(sessionId, laneId);
       if (entry.branch !== expectedBranch || !gitCommitSchema.safeParse(entry.head).success)
         continue;
-      if (await this.#hasSymlinkBetween(root, resolved)) continue;
+      if (await this.#hasSymlinkBetween(root, entry.path)) continue;
       const metadata = parseContract(laneWorktreeMetadataSchema, {
         label: managedLabel(laneId),
         branch: expectedBranch,
@@ -223,7 +222,7 @@ export class GitWorktreeManager {
         sessionId: sessionId as LocalWorktree["sessionId"],
         laneId: laneId as LocalWorktree["laneId"],
         metadata,
-        path: resolved,
+        path: entry.path,
       });
     }
     return { workspaceId: payload.workspaceId, worktrees };

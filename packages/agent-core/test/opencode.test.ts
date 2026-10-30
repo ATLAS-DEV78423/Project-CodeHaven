@@ -161,13 +161,27 @@ const waitFor = async (condition: () => boolean, what: string): Promise<void> =>
  * event loop drains before the deadline and the test is cancelled instead of
  * observing the timeout it asserts. The handle is released when `work` settles:
  * this is a live loop, not a sleep, and it changes nothing the test asserts.
+ *
+ * The deadline is the upper bound: a live handle with no bound turns a
+ * regression into a wedged file that reports nothing. Ten seconds is twice the
+ * adapter's own five-second cancel-ack deadline, so it can only fire on a hang.
  */
 const withLiveHandle = async <T>(work: Promise<T>): Promise<T> => {
   const handle = setInterval(() => undefined, 1_000);
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await work;
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(
+          () => reject(new Error("withLiveHandle: work did not settle within 10000ms")),
+          10_000,
+        );
+      }),
+    ]);
   } finally {
     clearInterval(handle);
+    clearTimeout(deadline);
   }
 };
 

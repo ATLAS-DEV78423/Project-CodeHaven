@@ -6,7 +6,7 @@ import type {
   ContextPreviewRow,
   ContextPreviewSection,
 } from "../session/context-preview.ts";
-import { isApprovedChoice } from "../session/launch-approval.ts";
+import { APPROVAL_CHOICE_LABEL, isApprovedChoice } from "../session/launch-approval.ts";
 import type {
   MissionControlPresentation,
   MissionControlRow,
@@ -439,7 +439,7 @@ export const createVsCodeHost = (context: vscode.ExtensionContext): VsCodeHost =
       const choice = await vscode.window.showWarningMessage(
         "Run this command on your machine?",
         { modal: true, detail },
-        "Run",
+        APPROVAL_CHOICE_LABEL,
       );
       return isApprovedChoice(choice);
     },
