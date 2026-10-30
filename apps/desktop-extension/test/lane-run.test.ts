@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AgentAdapter, AgentProcessPort, AgentRun, AgentStartInput } from "@codehaven/agent-core";
+import type {
+  AgentAdapter,
+  AgentDetection,
+  AgentProcessPort,
+  AgentRun,
+  AgentStartInput,
+} from "@codehaven/agent-core";
 import { type AgentStartMemoryPackage, MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
 import type {
   AgentCapabilities,
@@ -139,6 +145,8 @@ const joined = (): ApiLane => ({
  *
  * `providerId` and `manifest` are settable so a test can prove the lane's
  * declaration is the adapter's rather than a constant this file also knows.
+ * `detect` is settable for the same reason: whether this machine has the
+ * provider is the adapter's answer, and the run has no other source for it.
  */
 const fakeAdapter = (
   options: {
@@ -146,6 +154,7 @@ const fakeAdapter = (
     readonly events?: readonly AgentEvent[];
     readonly providerId?: ProviderId;
     readonly manifest?: AgentCapabilities;
+    readonly detect?: () => Promise<AgentDetection>;
   } = {},
 ) => {
   const starts: AgentStartInput[] = [];
@@ -153,7 +162,7 @@ const fakeAdapter = (
   const providerId = options.providerId ?? ("generic" as ProviderId);
   const adapter: AgentAdapter = {
     providerId,
-    detect: async () => ({ available: true }),
+    detect: options.detect ?? (async () => ({ available: true })),
     capabilities: async () => ({
       providerId,
       providerVersion: "0.0.0-test",
@@ -383,6 +392,96 @@ test("the lane declares what the adapter running it can do, not a constant", asy
     providerId: "codex",
     capabilities: manifest,
   });
+});
+
+test("a provider this machine does not have is refused before the lane is joined", async () => {
+  const fake = setup();
+
+  const result = await runLane({
+    ...fake.input,
+    adapterFactory: () =>
+      fakeAdapter({
+        providerId: "codex" as ProviderId,
+        detect: async () => ({ available: false }),
+      }).adapter,
+    confirm: async () => true,
+  });
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.phase, "detection");
+  // The whole point of the phase: an equal-shaped refusal that still joined
+  // would leave a lane row and a worktree behind for a process that cannot
+  // start. Nothing reached the bridge and nothing reached the server.
+  assert.deepEqual(fake.order, []);
+  assert.equal(fake.joinBodies.length, 0);
+  assert.equal(fake.frames.length, 0);
+  assert.equal(fake.posts.length, 0);
+  assert.equal("handoff" in result, false);
+  // The sentence names the provider, because the choice is what the person
+  // changes; it carries no path, no environment value and no provider error.
+  assert.match(result.message, /codex/);
+});
+
+test("the provider is detected before its capabilities are asked for", async () => {
+  const fake = setup();
+  // Both answers come from the same adapter, so the order they are asked in is
+  // recorded here rather than inferred from the join body.
+  const asked: string[] = [];
+
+  const result = await runLane({
+    ...fake.input,
+    adapterFactory: (port) => {
+      const built = fakeAdapter({
+        launchWith: port,
+        detect: async () => {
+          asked.push("detect");
+          return { available: true };
+        },
+      });
+      return {
+        ...built.adapter,
+        capabilities: async () => {
+          asked.push("capabilities");
+          return built.adapter.capabilities();
+        },
+      };
+    },
+    confirm: async () => true,
+  });
+
+  assert.equal(result.ok, true);
+  // Detection first, and both before the join: a lane is joined under a
+  // provider this machine has, and the declaration is sent with that join.
+  assert.deepEqual(asked, ["detect", "capabilities"]);
+  assert.deepEqual(fake.order, ["join", "create", "verify", "attach", "launch"]);
+});
+
+test("a detection that throws is refused in the detection phase, not thrown at the caller", async () => {
+  const fake = setup();
+
+  const result = await runLane({
+    ...fake.input,
+    adapterFactory: () =>
+      fakeAdapter({
+        providerId: "codex" as ProviderId,
+        // What a spawn that never reached a decision looks like: the adapter
+        // could not say whether the provider is here.
+        detect: async () => {
+          throw new Error("spawn codex ENOENT");
+        },
+      }).adapter,
+    confirm: async () => true,
+  });
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.phase, "detection");
+  assert.deepEqual(fake.order, []);
+  assert.equal(fake.joinBodies.length, 0);
+  assert.match(result.message, /codex/);
+  // The provider's own error text is not the person's answer, and not a path.
+  assert.equal(result.message.includes("ENOENT"), false);
 });
 
 test("the first event to land is announced once, so a watching surface can read it", async () => {

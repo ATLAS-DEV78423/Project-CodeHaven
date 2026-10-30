@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { AgentAdapter, AgentProcessPort, AgentRefusalReason } from "@codehaven/agent-core";
+import type {
+  AgentAdapter,
+  AgentDetection,
+  AgentProcessPort,
+  AgentRefusalReason,
+} from "@codehaven/agent-core";
 import type { AgentStartMemoryPackage } from "@codehaven/context-core";
-import type { EventId, RunId } from "@codehaven/contracts";
+import type { EventId, ProviderId, RunId } from "@codehaven/contracts";
 import {
   type AgentTransportBridge,
   createLaneAgentPort,
@@ -26,11 +31,14 @@ import type { LaneStartHandoff, WorktreeProvisionBridge } from "./worktree-provi
  *
  * ONE ORDER, AND ONE REFUSAL PER STEP
  *
- * Joining comes before anything local, provisioning comes before launching, and
- * a failure is the phase that actually failed — the phases are the same ones
- * `startLane` reports, plus `launch`. Nothing here retries a step that failed:
- * a lane that could not be joined has no worktree, and a launch that was not
- * approved has no process.
+ * Detection comes before the join, because a lane joined and a worktree
+ * provisioned for a provider this machine does not have leaves two things to
+ * clean up and a lane row that only says something went wrong. Joining comes
+ * before anything local, provisioning comes before launching, and a failure is
+ * the phase that actually failed — the phases are the same ones `startLane`
+ * reports, plus `detection` and `launch`. Nothing here retries a step that
+ * failed: a lane that could not be joined has no worktree, and a launch that
+ * was not approved has no process.
  *
  * THE RUN OWNS ITS OWN STREAM
  *
@@ -41,7 +49,7 @@ import type { LaneStartHandoff, WorktreeProvisionBridge } from "./worktree-provi
  */
 
 /** The phases a lane run can fail in, in the order they run. */
-export type LaneRunFailurePhase = LaneStartFailurePhase | "launch";
+export type LaneRunFailurePhase = "detection" | LaneStartFailurePhase | "launch";
 
 /**
  * What a run's tail rejects with when its events could not be recorded.
@@ -87,6 +95,28 @@ export const LAUNCH_REFUSED: Readonly<Record<"approval_denied" | AgentRefusalRea
   already_finished: "That agent run has already finished.",
   invalid_input: "The agent refused the launch as invalid.",
 };
+
+/**
+ * What a person is told when the provider cannot run here.
+ *
+ * Unlike `LAUNCH_REFUSED`, these name the provider: the refusal happens before
+ * the lane exists, so the only thing that explains it is which provider is
+ * missing and where the choice is made. Nothing the adapter said — an error
+ * text, a resolved path — is in either sentence.
+ */
+const providerMissing = (providerId: ProviderId): string =>
+  `The ${providerId} provider is not installed on this machine, so no lane was started. Install it, or choose another provider with codehaven.provider.`;
+
+/**
+ * The same refusal for a detection that could not answer.
+ *
+ * The three adapters catch their own spawn and probe failures and report
+ * `available: false`, so a throw is the adapter failing rather than the
+ * provider being absent: the run cannot tell which, and joining a lane on a
+ * guess is the defect this phase exists to prevent.
+ */
+const providerUnchecked = (providerId: ProviderId): string =>
+  `The ${providerId} provider could not be checked on this machine, so no lane was started. Check that it is installed and runnable, or choose another provider with codehaven.provider.`;
 
 /**
  * Everything one lane run needs, all of it supplied by the composition root.
@@ -139,7 +169,15 @@ export type RunLaneInput = {
 };
 
 /**
- * Run one lane: join it, provision its worktree, then launch the agent.
+ * Run one lane: detect the provider, join it, provision its worktree, then
+ * launch the agent.
+ *
+ * THE PROVIDER IS CHECKED BEFORE ANYTHING IS CREATED
+ *
+ * A lane joined and a worktree provisioned for a provider this machine does not
+ * have is a failure a person has to undo by hand. Detection is the adapter's
+ * own answer to "can this run here", so it is asked first, and its refusal
+ * costs nothing on either side.
  *
  * THE DECLARATION COMES FROM THE ADAPTER
  *
@@ -160,6 +198,20 @@ export const runLane = async (input: RunLaneInput): Promise<LaneRunResult> => {
     ...(input.hostEnv === undefined ? {} : { hostEnv: input.hostEnv }),
   });
   const adapter = input.adapterFactory(port);
+
+  let detection: AgentDetection;
+  try {
+    detection = await adapter.detect();
+  } catch {
+    // Caught here because the run is a composition, not a caller's try: an
+    // adapter that threw has told us nothing about the machine, and a lane
+    // joined on that silence is the defect this step exists to prevent.
+    return { ok: false, phase: "detection", message: providerUnchecked(adapter.providerId) };
+  }
+  if (!detection.available) {
+    return { ok: false, phase: "detection", message: providerMissing(adapter.providerId) };
+  }
+
   const manifest = await adapter.capabilities();
 
   const lane = await startLane({

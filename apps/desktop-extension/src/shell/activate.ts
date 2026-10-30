@@ -939,9 +939,13 @@ export const activateShell = (
       // A lane phase keeps its own fixed sentence: the phase is what tells a
       // person whether something was created on this machine. A launch refusal
       // already carries its own, and "not approved" is a decision rather than a
-      // failure of the lane.
+      // failure of the lane. A detection refusal is the same kind of sentence
+      // for a different reason: it names the provider, which no phase table can
+      // and the person needs in order to change the setting.
       host.showWarning(
-        result.phase === "launch" ? result.message : LANE_START_FAILED[result.phase],
+        result.phase === "launch" || result.phase === "detection"
+          ? result.message
+          : LANE_START_FAILED[result.phase],
       );
       return;
     }

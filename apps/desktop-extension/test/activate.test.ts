@@ -1699,36 +1699,42 @@ test("starting a previewed lane joins, provisions, attaches, launches, and says 
   fake.controller.dispose();
 });
 
-test("the configured provider decides what the lane declares", async () => {
+test("the configured provider is the one asked, and a machine without it is refused before the join", async () => {
   // No adapter factory is injected: the shell resolves the id through its own
-  // registry, so the join body is the codex adapter's own declaration. A shell
-  // that still launched OpenCode for every lane would declare `opencode` here.
-  const fake = previewSetup(
-    {
-      joinLane: {
-        ok: false,
-        failure: { kind: "forbidden", message: "this account does not have access to that" },
-      },
-    },
-    { providerId: "codex" },
-  );
+  // registry, so the sentence below names the provider the setting selected. A
+  // build that still launched OpenCode for every lane would say `opencode`.
+  const fake = previewSetup({}, { providerId: "codex" });
   await flush();
 
   await fake.run(COMMAND_IDS.connectBridge);
   await fake.run(COMMAND_IDS.openContextPreview);
-  await fake.run(COMMAND_IDS.startLane);
 
-  const joinBody = fake.api.sent.joinBodies[0];
-  assert.ok(joinBody !== undefined);
-  assert.equal(joinBody.providerId, "codex");
-  // Codex's documented flags, not the fixture's: `structuredEvents` because
-  // `exec --json` emits JSONL, `approvals` because it has no prompt to answer.
-  assert.equal(joinBody.capabilities.structuredEvents, true);
-  assert.equal(joinBody.capabilities.cancellation, true);
-  assert.equal(joinBody.capabilities.approvals, false);
-  // The join was refused, so nothing was created locally and nothing launched.
+  // The machine is made deterministic rather than described: an empty `PATH` is
+  // a machine with no provider on it, whoever is running these tests. The
+  // registry read the same object, so the codex adapter resolves nothing.
+  const path = process.env.PATH;
+  process.env.PATH = "";
+  try {
+    await fake.run(COMMAND_IDS.startLane);
+  } finally {
+    if (path === undefined) {
+      delete process.env.PATH;
+    } else {
+      process.env.PATH = path;
+    }
+  }
+
+  // Detection comes before anything is created, which is the whole point: no
+  // join body was sent, no worktree was made and nothing launched.
+  assert.equal(fake.api.sent.joinBodies.length, 0);
   assert.equal(fake.transport.createCalls(), 0);
   assert.equal(fake.transport.launches().length, 0);
+  // The sentence names codex and says what to do about it. It carries no path,
+  // no environment value and nothing the adapter said.
+  const warning = fake.callsOf("showWarning").at(-1)?.message ?? "";
+  assert.match(warning, /codex/);
+  assert.match(warning, /not installed/);
+  assert.equal(warning.includes("PATH"), false);
   fake.controller.dispose();
 });
 
