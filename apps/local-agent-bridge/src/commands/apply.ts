@@ -84,8 +84,10 @@ export class GitApplyManager {
 
     // Written before the merge, removed when the merge settles cleanly: an
     // apply that dies mid-merge leaves the record behind, which is the whole
-    // point of the journal. `gitResultCodeSchema` has no `conflicted` member,
-    // so an in-flight record says `recovery_required`; B.4 owns settling that.
+    // point of the journal. A conflicted apply is journalled as
+    // `recovery_required` rather than a `conflicted` code, because the enum has
+    // no such member and the two states are the same to a journal reader: both
+    // mean a merge is on disk that only a person can finish.
     const record = await this.#journal.record({
       workspaceId: payload.workspaceId,
       sessionId: payload.sessionId,

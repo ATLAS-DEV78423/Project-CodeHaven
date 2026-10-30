@@ -2,10 +2,14 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import {
+  type GitCommit,
   type GitResultCode,
+  type LaneId,
   parseContract,
   type RecoveryJournalRecord,
   recoveryJournalRecordSchema,
+  type SessionId,
+  type WorkspaceId,
 } from "@codehaven/contracts";
 
 type JournalInput = Omit<RecoveryJournalRecord, "journalId" | "recordedAt"> & {
@@ -59,6 +63,37 @@ export class GitRecoveryJournal {
       records.push(parseContract(recoveryJournalRecordSchema, value));
     }
     return records;
+  }
+
+  /**
+   * The apply record for this snapshot into this lane, if one was written.
+   *
+   * An apply that died between `merge --no-commit` and its result left the
+   * target worktree mid-merge and a record saying so. Reading it back is how a
+   * later process distinguishes "this lane is conflicted" from "this lane is
+   * dirty for an unrelated reason" without inspecting source.
+   */
+  async findApply(input: {
+    readonly workspaceId: WorkspaceId;
+    readonly sessionId: SessionId;
+    readonly targetLaneId: LaneId;
+    readonly snapshotCommit: GitCommit;
+  }): Promise<RecoveryJournalRecord | undefined> {
+    let found: RecoveryJournalRecord | undefined;
+    // Reading through `list()` keeps one directory and one file format: a
+    // separate lookup index would be a second thing that can disagree with the
+    // records themselves after a crash between the two writes.
+    for (const record of await this.list()) {
+      if (record.stage !== "apply_merge") continue;
+      if (record.workspaceId !== input.workspaceId) continue;
+      if (record.sessionId !== input.sessionId) continue;
+      if (record.targetLaneId !== input.targetLaneId) continue;
+      if (record.snapshotCommit !== input.snapshotCommit) continue;
+      // The newest record wins: an earlier one for the same target may already
+      // have been resolved by a person, and the caller needs the state now.
+      if (found === undefined || record.recordedAt >= found.recordedAt) found = record;
+    }
+    return found;
   }
 
   /** The result code used when an operation cannot establish its final state. */
