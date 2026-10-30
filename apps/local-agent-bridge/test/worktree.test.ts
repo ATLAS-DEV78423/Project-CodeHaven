@@ -12,13 +12,30 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { laneIdSchema, sessionIdSchema, workspaceIdSchema } from "@codehaven/contracts";
-import { createGitRunner, createGitWorktreeManager } from "../src/commands/worktree.ts";
+import {
+  deviceIdSchema,
+  gitCommitSchema,
+  laneIdSchema,
+  sessionIdSchema,
+  snapshotIdSchema,
+  userIdSchema,
+  workspaceIdSchema,
+} from "@codehaven/contracts";
+import { diffLane } from "../src/commands/git.ts";
+import { createGitSnapshotManager } from "../src/commands/snapshot.ts";
+import {
+  createGitRunner,
+  createGitWorktreeManager,
+  type GitRunner,
+} from "../src/commands/worktree.ts";
 import { GitRecoveryJournal } from "../src/git-recovery-journal.ts";
 
 const WORKSPACE = workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
 const SESSION = sessionIdSchema.parse("4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
 const LANE = laneIdSchema.parse("5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+const SNAPSHOT = snapshotIdSchema.parse("7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+const AUTHOR = userIdSchema.parse("8f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+const DEVICE = deviceIdSchema.parse("9f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
 
 const git = (args: string[], cwd: string): string =>
   execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -39,6 +56,17 @@ const input = (baseCommit: string) => ({
   laneId: LANE,
   label: "lane-one",
   baseCommit,
+});
+
+const snapshotInput = (baseCommit: string) => ({
+  workspaceId: WORKSPACE,
+  sessionId: SESSION,
+  laneId: LANE,
+  snapshotId: SNAPSHOT,
+  baseCommit,
+  authorId: AUTHOR,
+  deviceId: DEVICE,
+  idempotencyKey: "snapshot-key-1",
 });
 
 test("create/list/remove uses deterministic managed names and argument arrays", async (t) => {
@@ -202,4 +230,128 @@ test("recovery journal writes atomic restrictive metadata-only records", async (
   const journalPath = path.join(directory, `${entry.journalId}.json`);
   assert.equal((lstatSync(journalPath).mode & 0o777).toString(8), "600");
   assert.equal(readFileSync(journalPath, "utf8").includes("repository source"), false);
+});
+
+test("a commit-to-commit diff needs no worktree", async (t) => {
+  const { root, base } = repository(t);
+  const worktrees = createGitWorktreeManager({ root });
+  const created = await worktrees.create(input(base));
+  writeFileSync(path.join(created.path, "README.md"), "base\nlane\n");
+  const snapshot = await createGitSnapshotManager({ root }).create(snapshotInput(base));
+  await worktrees.remove({ workspaceId: WORKSPACE, sessionId: SESSION, laneId: LANE });
+  assert.equal(existsSync(created.path), false);
+
+  const result = await diffLane({
+    runner: createGitRunner(),
+    root,
+    worktree: created.path,
+    baseCommit: gitCommitSchema.parse(base),
+    headCommit: snapshot.metadata.commit,
+  });
+
+  assert.deepEqual(result.changedPaths, ["README.md"]);
+  assert.equal(result.fileCount, 1);
+  assert.equal(result.insertions, 1);
+  assert.equal(result.deletions, 0);
+  assert.equal(result.headCommit, snapshot.metadata.commit);
+});
+
+test("a commit-to-commit diff reports the same counts as the worktree diff of the same change", async (t) => {
+  const { root, base } = repository(t);
+  const manager = createGitWorktreeManager({ root });
+  const created = await manager.create(input(base));
+  // A rename is the change that tells `--no-renames` apart from Git's default:
+  // a second diff implementation that dropped the flag would answer one path
+  // here and two there, and only the comparison catches it.
+  git(["mv", "README.md", "GUIDE.md"], created.path);
+  writeFileSync(path.join(created.path, "GUIDE.md"), "base\nlane\n");
+  git(["add", "-A"], created.path);
+  git(["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "lane"], created.path);
+  const head = gitCommitSchema.parse(git(["rev-parse", "HEAD"], created.path).trim());
+
+  const commitDiff = await diffLane({
+    runner: createGitRunner(),
+    root,
+    worktree: created.path,
+    baseCommit: gitCommitSchema.parse(base),
+    headCommit: head,
+  });
+  const worktreeDiff = await manager.diff({
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    baseCommit: base,
+  });
+
+  assert.deepEqual(commitDiff.changedPaths, worktreeDiff.changedPaths);
+  assert.equal(commitDiff.fileCount, worktreeDiff.fileCount);
+  assert.equal(commitDiff.insertions, worktreeDiff.insertions);
+  assert.equal(commitDiff.deletions, worktreeDiff.deletions);
+  assert.equal(commitDiff.binaryFiles, worktreeDiff.binaryFiles);
+  assert.equal(commitDiff.fileCount, 2);
+});
+
+test("a snapshot diff does not re-report the snapshot's own change after the lane commits again", async (t) => {
+  const { root, base } = repository(t);
+  const worktrees = createGitWorktreeManager({ root });
+  const created = await worktrees.create(input(base));
+  writeFileSync(path.join(created.path, "README.md"), "base\nsnapshot\n");
+  const snapshot = await createGitSnapshotManager({ root }).create(snapshotInput(base));
+
+  writeFileSync(path.join(created.path, "later.txt"), "later\n");
+  git(["add", "later.txt"], created.path);
+  git(["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "later"], created.path);
+
+  const snapshotDiff = await diffLane({
+    runner: createGitRunner(),
+    root,
+    worktree: created.path,
+    baseCommit: gitCommitSchema.parse(base),
+    headCommit: snapshot.metadata.commit,
+  });
+  // Base against the snapshot commit, so the later commit is not part of the
+  // answer even though the lane has moved past the snapshot.
+  assert.deepEqual(snapshotDiff.changedPaths, ["README.md"]);
+  assert.equal(snapshotDiff.fileCount, 1);
+
+  // The same base against the worktree carries both changes, which is why a
+  // published snapshot cannot be diffed that way.
+  const worktreeDiff = await worktrees.diff({
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    baseCommit: base,
+  });
+  assert.equal(worktreeDiff.fileCount, 2);
+});
+
+test("a changed path that is not repository-relative fails the result", async (t) => {
+  const { root, base } = repository(t);
+  const worktrees = createGitWorktreeManager({ root });
+  const created = await worktrees.create(input(base));
+  writeFileSync(path.join(created.path, "README.md"), "base\nlane\n");
+  const snapshot = await createGitSnapshotManager({ root }).create(snapshotInput(base));
+
+  // No repository can hold `..` as a path segment, so the one answer Git must
+  // never give is injected. The guard is the same one for both targets.
+  const real = createGitRunner();
+  const escaping: GitRunner = (args, cwd) =>
+    args[0] === "diff" && args[1] === "--name-only"
+      ? Promise.resolve({ code: 0, stdout: "../escape.txt\0", stderr: "" })
+      : real(args, cwd);
+  const baseCommit = gitCommitSchema.parse(base);
+
+  await assert.rejects(diffLane({ runner: escaping, root, worktree: created.path, baseCommit }), {
+    code: "git_failed",
+  });
+  await assert.rejects(
+    diffLane({
+      runner: escaping,
+      root,
+      worktree: created.path,
+      baseCommit,
+      headCommit: snapshot.metadata.commit,
+    }),
+    { code: "git_failed" },
+  );
 });

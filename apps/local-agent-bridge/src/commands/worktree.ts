@@ -10,7 +10,6 @@ import {
   laneIdSchema,
   laneWorktreeMetadataSchema,
   parseContract,
-  repoRelativePathSchema,
   sessionIdSchema,
   type WorktreeCreatePayload,
   type WorktreeCreateResult,
@@ -22,6 +21,7 @@ import {
   worktreeRemovePayloadSchema,
 } from "@codehaven/contracts";
 import { GitRecoveryJournal } from "../git-recovery-journal.ts";
+import { diffLane, GitDiffError } from "./git.ts";
 
 export interface GitCommandResult {
   readonly code: number | null;
@@ -312,46 +312,29 @@ export class GitWorktreeManager {
     const root = await this.#repositoryRoot();
     await this.#ensureManagedWorktree(root, payload.sessionId, payload.laneId);
     const target = await this.#target(root, payload.sessionId, payload.laneId, false);
-    const object = await this.#runner(["cat-file", "-e", `${payload.baseCommit}^{commit}`], target);
-    if (object.code !== 0) throw new GitWorktreeError("missing_object");
-    const names = await this.#runner(
-      ["diff", "--name-only", "-z", "--no-renames", payload.baseCommit, "--"],
-      target,
-    );
-    const stats = await this.#runner(
-      ["diff", "--numstat", "--no-renames", payload.baseCommit, "--"],
-      target,
-    );
-    if (names.code !== 0 || stats.code !== 0) throw new GitWorktreeError("git_failed");
-    const changedPaths = names.stdout.split("\0").filter((name) => name !== "");
-    for (const changedPath of changedPaths) {
-      if (!parseContractSafePath(changedPath)) throw new GitWorktreeError("git_failed");
+    try {
+      const lane = await diffLane({
+        runner: this.#runner,
+        root,
+        worktree: target,
+        baseCommit: payload.baseCommit,
+      });
+      return {
+        workspaceId: payload.workspaceId,
+        sessionId: payload.sessionId,
+        laneId: payload.laneId,
+        baseCommit: payload.baseCommit,
+        changedPaths: lane.changedPaths,
+        fileCount: lane.fileCount,
+        insertions: lane.insertions,
+        deletions: lane.deletions,
+        binaryFiles: lane.binaryFiles,
+        resultCode: "ok",
+      };
+    } catch (error) {
+      if (error instanceof GitDiffError) throw new GitWorktreeError(error.code);
+      throw error;
     }
-    let insertions = 0;
-    let deletions = 0;
-    let binaryFiles = 0;
-    for (const line of stats.stdout.split("\n").filter((value) => value !== "")) {
-      const fields = line.split("\t");
-      if (fields.length < 3) throw new GitWorktreeError("git_failed");
-      if (fields[0] === "-" || fields[1] === "-") {
-        binaryFiles += 1;
-      } else {
-        insertions += Number.parseInt(fields[0] ?? "", 10);
-        deletions += Number.parseInt(fields[1] ?? "", 10);
-      }
-    }
-    return {
-      workspaceId: payload.workspaceId,
-      sessionId: payload.sessionId,
-      laneId: payload.laneId,
-      baseCommit: payload.baseCommit,
-      changedPaths: changedPaths as GitDiffResult["changedPaths"],
-      fileCount: changedPaths.length,
-      insertions,
-      deletions,
-      binaryFiles,
-      resultCode: "ok",
-    };
   }
 
   async #repositoryRoot(): Promise<string> {
@@ -497,10 +480,6 @@ export class GitWorktreeManager {
     };
   }
 }
-
-const parseContractSafePath = (value: string): boolean => {
-  return repoRelativePathSchema.safeParse(value).success;
-};
 
 export const createGitWorktreeManager = (options: WorktreeManagerOptions): GitWorktreeManager =>
   new GitWorktreeManager(options);

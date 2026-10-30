@@ -1,9 +1,13 @@
 import { spawn } from "node:child_process";
 import {
+  type GitCommit,
+  type GitDiffResult,
   proposeRepositoryIdentity,
   type RawRepositoryRemote,
   type RepositoryIdentity,
+  repoRelativePathSchema,
 } from "@codehaven/contracts";
+import type { GitRunner } from "./worktree.ts";
 
 /** The repository state the bridge reports for an approved workspace. */
 export interface GitStatus {
@@ -124,4 +128,95 @@ export const gitIdentity = async (workspaceRoot: string): Promise<RepositoryIden
     branch,
     head: /^[0-9a-f]{40}$/.test(head) ? head : null,
   });
+};
+
+/** Why a lane diff was refused. Both are states a caller can act on. */
+export type DiffFailureCode = "missing_object" | "git_failed";
+
+/**
+ * A dedicated error rather than `GitWorktreeError`, because `worktree.ts`
+ * imports this module: naming that class here would close an import cycle.
+ * `GitWorktreeManager.diff` translates it back to the code it has always thrown.
+ */
+export class GitDiffError extends Error {
+  readonly code: DiffFailureCode;
+
+  constructor(code: DiffFailureCode) {
+    super("the local Git diff could not be completed");
+    this.name = "GitDiffError";
+    this.code = code;
+  }
+}
+
+export interface LaneDiffInput {
+  readonly runner: GitRunner;
+  /** The repository root. Every commit-to-commit command runs here, not in a worktree. */
+  readonly root: string;
+  /** The lane worktree, used only when `headCommit` is absent. */
+  readonly worktree: string;
+  readonly baseCommit: GitCommit;
+  /** When present, diff `baseCommit..headCommit`; when absent, base against the worktree. */
+  readonly headCommit?: GitCommit;
+}
+
+export interface LaneDiff {
+  readonly changedPaths: GitDiffResult["changedPaths"];
+  readonly fileCount: number;
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly binaryFiles: number;
+  readonly headCommit: GitCommit | null;
+}
+
+/**
+ * What one lane changes relative to its base: counts and repository-relative
+ * paths, never patch text.
+ *
+ * One implementation serves two targets, and the target is the cwd. A commit
+ * target runs at the repository root, because a published snapshot may have no
+ * worktree left to run in — that is the whole reason the target exists. A
+ * worktree target runs inside the worktree, because that is where the
+ * uncommitted remainder of the lane lives.
+ */
+export const diffLane = async (input: LaneDiffInput): Promise<LaneDiff> => {
+  const cwd = input.headCommit === undefined ? input.worktree : input.root;
+  const range =
+    input.headCommit === undefined ? [input.baseCommit] : [input.baseCommit, input.headCommit];
+  const object = await input.runner(["cat-file", "-e", `${input.baseCommit}^{commit}`], cwd);
+  if (object.code !== 0) throw new GitDiffError("missing_object");
+  const names = await input.runner(
+    ["diff", "--name-only", "-z", "--no-renames", ...range, "--"],
+    cwd,
+  );
+  const stats = await input.runner(["diff", "--numstat", "--no-renames", ...range, "--"], cwd);
+  if (names.code !== 0 || stats.code !== 0) throw new GitDiffError("git_failed");
+  const changedPaths = names.stdout.split("\0").filter((name) => name !== "");
+  for (const changedPath of changedPaths) {
+    // A path that leaves the repository is not a path this result can carry,
+    // whichever target produced it.
+    if (!repoRelativePathSchema.safeParse(changedPath).success) {
+      throw new GitDiffError("git_failed");
+    }
+  }
+  let insertions = 0;
+  let deletions = 0;
+  let binaryFiles = 0;
+  for (const line of stats.stdout.split("\n").filter((value) => value !== "")) {
+    const fields = line.split("\t");
+    if (fields.length < 3) throw new GitDiffError("git_failed");
+    if (fields[0] === "-" || fields[1] === "-") {
+      binaryFiles += 1;
+    } else {
+      insertions += Number.parseInt(fields[0] ?? "", 10);
+      deletions += Number.parseInt(fields[1] ?? "", 10);
+    }
+  }
+  return {
+    changedPaths: changedPaths as GitDiffResult["changedPaths"],
+    fileCount: changedPaths.length,
+    insertions,
+    deletions,
+    binaryFiles,
+    headCommit: input.headCommit ?? null,
+  };
 };
