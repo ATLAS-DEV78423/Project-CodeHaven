@@ -256,6 +256,32 @@ test("a commit-to-commit diff needs no worktree", async (t) => {
   assert.equal(result.headCommit, snapshot.metadata.commit);
 });
 
+test("the diff command does not provision a worktree for a commit-to-commit diff", async (t) => {
+  // The manager used to call `#ensureManagedWorktree` before every diff, so a
+  // snapshot diff would have recreated the very worktree it does not read. The
+  // assertion is on the filesystem, not on the result: a diff that answers
+  // correctly while recreating the worktree still leaves work to clean up.
+  const { root, base } = repository(t);
+  const worktrees = createGitWorktreeManager({ root });
+  const created = await worktrees.create(input(base));
+  writeFileSync(path.join(created.path, "README.md"), "base\nlane\n");
+  const snapshot = await createGitSnapshotManager({ root }).create(snapshotInput(base));
+  await worktrees.remove({ workspaceId: WORKSPACE, sessionId: SESSION, laneId: LANE });
+  assert.equal(existsSync(created.path), false);
+
+  const result = await worktrees.diff({
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    baseCommit: base,
+    headCommit: snapshot.metadata.commit,
+  });
+
+  assert.deepEqual(result.changedPaths, ["README.md"]);
+  assert.equal(result.insertions, 1);
+  assert.equal(existsSync(created.path), false);
+});
+
 test("a commit-to-commit diff reports the same counts as the worktree diff of the same change", async (t) => {
   const { root, base } = repository(t);
   const manager = createGitWorktreeManager({ root });

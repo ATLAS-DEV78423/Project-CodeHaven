@@ -135,6 +135,14 @@ export const gitDiffPayloadSchema = z.strictObject({
   sessionId: sessionIdSchema,
   laneId: laneIdSchema,
   baseCommit: gitCommitSchema,
+  /**
+   * The commit to compare against `baseCommit` instead of the working tree.
+   *
+   * A published snapshot has no worktree — it may have been removed after it was
+   * taken — so a diff that can only compare against a working tree cannot
+   * describe one at all. When this is absent nothing changes.
+   */
+  headCommit: gitCommitSchema.optional(),
 });
 
 export const gitDiffResultSchema = z.strictObject({

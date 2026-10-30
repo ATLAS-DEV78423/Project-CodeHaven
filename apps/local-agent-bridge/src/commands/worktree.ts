@@ -307,17 +307,26 @@ export class GitWorktreeManager {
     readonly sessionId: string;
     readonly laneId: string;
     readonly baseCommit: string;
+    readonly headCommit?: string | undefined;
   }): Promise<GitDiffResult> {
     const payload = parseContract(gitDiffPayloadSchema, input);
     const root = await this.#repositoryRoot();
-    await this.#ensureManagedWorktree(root, payload.sessionId, payload.laneId);
-    const target = await this.#target(root, payload.sessionId, payload.laneId, false);
+    // A commit-to-commit diff reads no local state, so nothing is provisioned
+    // and nothing is resolved: `#target` requires the directory to exist, which
+    // is exactly what a snapshot may no longer have.
+    const target =
+      payload.headCommit === undefined
+        ? await this.#ensureManagedWorktree(root, payload.sessionId, payload.laneId).then(() =>
+            this.#target(root, payload.sessionId, payload.laneId, false),
+          )
+        : undefined;
     try {
       const lane = await diffLane({
         runner: this.#runner,
         root,
-        worktree: target,
+        ...(target === undefined ? {} : { worktree: target }),
         baseCommit: payload.baseCommit,
+        ...(payload.headCommit === undefined ? {} : { headCommit: payload.headCommit }),
       });
       return {
         workspaceId: payload.workspaceId,

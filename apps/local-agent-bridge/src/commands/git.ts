@@ -152,8 +152,14 @@ export interface LaneDiffInput {
   readonly runner: GitRunner;
   /** The repository root. Every commit-to-commit command runs here, not in a worktree. */
   readonly root: string;
-  /** The lane worktree, used only when `headCommit` is absent. */
-  readonly worktree: string;
+  /**
+   * The lane worktree, read only when `headCommit` is absent.
+   *
+   * Optional because the commit target must be reachable when there is no
+   * worktree left to name — a snapshot outlives the worktree it was taken from,
+   * and a caller that had to invent a path would be asserting one exists.
+   */
+  readonly worktree?: string;
   readonly baseCommit: GitCommit;
   /** When present, diff `baseCommit..headCommit`; when absent, base against the worktree. */
   readonly headCommit?: GitCommit;
@@ -180,6 +186,10 @@ export interface LaneDiff {
  */
 export const diffLane = async (input: LaneDiffInput): Promise<LaneDiff> => {
   const cwd = input.headCommit === undefined ? input.worktree : input.root;
+  // A diff has exactly one target: two commits, or a worktree to read. A caller
+  // that named neither has no diff to ask for, and guessing a directory here
+  // would answer about the wrong repository.
+  if (cwd === undefined) throw new GitDiffError("git_failed");
   const range =
     input.headCommit === undefined ? [input.baseCommit] : [input.baseCommit, input.headCommit];
   const object = await input.runner(["cat-file", "-e", `${input.baseCommit}^{commit}`], cwd);
