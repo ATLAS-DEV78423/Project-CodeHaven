@@ -3,8 +3,8 @@
 **Last updated:** 2026-10-29, after CP5.6's adapters and the row that follows its own run (§6.40)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
 **Baseline commit:** `66d63f44`, the last commit of this session · **Branch:**
-`e8.2-first-watched-run`, **not pushed**, **34+ commits ahead of `main`** (`main` is still at
-`cc59006c` and has **not** been merged).
+`e8.2-first-watched-run`, pushed to `origin`, and **merged into `main`** as `2d646580`
+(`main` was at `cc59006c` and has since caught up — 38 commits, fast-forward only, nothing diverged).
 
 **What this file is.** The consolidated implementation record: what exists, how it is built, what has
 been verified, what is known to be broken, and where the work goes next. It replaces the scattered

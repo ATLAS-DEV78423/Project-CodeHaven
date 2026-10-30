@@ -2,7 +2,8 @@
 
 **Written:** 2026-10-26 · **Re-audited:** 2026-10-27 (§6.38 of `progress.md`) · **Updated:**
 2026-10-28, after E8.2's first wave (§6.39) · **Baseline commit:** `c6f5764c`, the last **code** commit
-of that wave · **Branch:** `e8.2-first-watched-run`, pushed; `main` is still at `cc59006c`
+of that wave · **Branch:** `e8.2-first-watched-run`, pushed, and **merged into `main`** (`main` was at
+`cc59006c`; it fast-forwarded to `2d646580`, so `main` now carries all 38 branch commits)
 **Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
 by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md` (**the plan for what
 comes next**) · `docs/evidence/` (one bundle per closed gate) ·
