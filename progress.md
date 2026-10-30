@@ -2743,7 +2743,44 @@ times out before calling it a failure.
 **What this does not prove.** No provider was run, no snapshot was published to a server, no apply
 exists yet, and the Postgres `changedAfter` query has **never executed** — there is no
 `DATABASE_URL` here, so its RLS scope, its `recorded_at > $2` exclusivity across a `timestamptz` round
-trip and its `lanes` join are unproven. The stream has no client that consumes it yet.
+trip and its `lanes` join are unproven. (The stream had no client when this section was first written;
+§6.44 records the one that now exists.)
+
+### 6.44 B.2, the stream client, and the payload that was waiting for B.2
+
+**Written:** 2026-10-30, three commits after §6.43. **Measured:** 1838 tests — 1710 pass, 51 fail,
+0 cancelled, 77 skip; `tsc` clean in both forms; biome clean over **345 files**. The 51 are the same
+names.
+
+**B.2 — a diff can name two commits.** The diff compared a base against the *working tree*, so a
+published snapshot could not be described at all: its worktree may already have been removed. `diffLane`
+takes an optional `headCommit`; when it is present the command runs at the repository root and diffs
+`base..head`, so the worktree is irrelevant. The two `git` invocations and the path-validation loop
+**moved** rather than being retyped, because a forked diff path would let the counts drift — and one of
+the four tests compares the two targets' numbers for exactly that reason.
+
+**B.0.2 then landed, because B.2 removed the reason for deferring it.** The payload now carries an
+optional `headCommit`. Two things had to move with it, and both were found by a failing test rather
+than by reading: the manager called `#ensureManagedWorktree` before *every* diff, so a snapshot diff
+would have recreated the worktree it does not read; and `#target` requires the directory to exist and
+throws `not_found` otherwise, so it cannot be called at all when the worktree is gone. The new test
+asserts on the **filesystem**, not on the result — a diff that answers correctly while recreating the
+worktree still leaves work to clean up.
+
+**CP7 tasks 3 and 4 — the client, and one projection.** `session/lane-stream.ts` is the client: a pure
+frame parser, one connection, a loop. `EventSource` does not exist in Node, so it is `fetch` plus a
+stream reader. It buffers until a blank line, because a frame arrives split across reads and a parser
+that assumes one read per frame passes a test and fails in production. An idle watchdog aborts a silent
+connection — a stream that stops without saying so is a row that freezes with nobody told — and
+`revoked` stops without retrying, because reconnecting would hammer a refusal.
+
+The wire now has **one projection**: `lastLaneEvent` and `applyLaneChange` both call `projectLaneEvent`,
+so a row means the same thing after a replay read and after a frame. A second projection is exactly how
+the two paths would drift, and one test pins it by comparing the two paths' output.
+
+**What this does not prove.** Nothing consumes the stream yet — tasks 5 and 6 are the composition and
+the gate, and until they land the client is a tested file with no caller. No apply exists. No snapshot
+has crossed the wire. The Postgres `changedAfter` query is still unexecuted.
 
 ---
 
