@@ -1,27 +1,33 @@
 # The forward roadmap — from a preview to a product
 
-**Status:** 2026-10-25, written after CP5.1–CP5.3 (`9be67eff`)
+**Status:** 2026-10-29 — re-stated after E8.2 finished and CP5.6 landed. The text below is the plan as
+written on 2026-10-25; where a slice has since closed, a **State** line records it and points at
+`progress.md` §6.40 rather than rewriting the argument that chose it.
 **Authorities:** the CP ladder in `references and planning/complete-application-roadmap.md`,
 `progress.md` §1.1 (what is actually proven), ADR-0006 (what an agent is told), ADR-0007 (where the
 checkout observer lives)
 **Premise:** the pieces are mostly built; the loop has never run. This document is the plan for
 making it run, in the order that closes the largest unproven gap first.
 
+**Premise, 2026-10-29:** the loop's code is complete — the launch, the durable producer and the
+surface all landed — and the loop has still never run **with a person watching**. E.3 is that step
+and it is manual.
+
 ## 1. Where the ladder stands
 
 | Checkpoint | State | The one thing that would make it real |
 |---|---|---|
 | CP0 — boundary, spikes, repo setup | in progress | signed acceptance; the two spikes; the prototype |
-| CP1 — skeleton, extension shell | in progress | CP1.5's editor tests now run in CI under xvfb and pass; what remains is a human having seen the surface |
+| CP1 — skeleton, extension shell | in progress | CP1.5's editor tests run in CI under xvfb and pass; what remains is a human having seen the surface |
 | CP2 — identity, workspaces, roles | gate satisfied 2026-10-24 | CI never ran; `psql` absent here |
 | CP3 — sessions, plan, activity, comments, presence | gate satisfied 2026-10-24 | the second desktop client |
 | CP4 — index, context assembly | code-complete 2026-10-25 | a display, and an agent to give it to |
-| CP5 — agent adapters | **1–4 of 8 done 2026-10-26** | a real provider behind the contract |
-| CP6 — Git worktrees, snapshots, apply | not started | — |
-| CP7 — collaboration UX, memory loop, notifications | fabric done, surface not | the outbox consumer |
+| CP5 — agent adapters | **CP5.1–CP5.6 done as of 2026-10-29**; CP5.7–5.8 not started | a live probe for Codex or Claude, and a lane that selects a provider instead of being hard-wired to OpenCode |
+| CP6 — Git worktrees, snapshots, apply | **CP6.1–6.2 done** (the lane launches through the worktree it provisioned); CP6.3+ not started | a snapshot of something that actually ran |
+| CP7 — collaboration UX, memory loop, notifications | fabric done, surface not | the outbox consumer, and a realtime lane stream for the extension |
 | CP8 — hardening, packaging, beta | not started | — |
 
-The honest summary is in `progress.md` §1.1: **~45% by scope, 0% demonstrated end to end.** The next
+The honest summary is in `progress.md` §1.1: **~50% by scope, 0% demonstrated end to end.** The next
 four slices are chosen to move the second number, not the first.
 
 ## 2. The next slice — CP5.4, secure launch
@@ -107,6 +113,14 @@ that makes "honest manifest" visible to a person.
 
 **Done when.** A lane row shows its declared capabilities; an approval request is a row a person can
 act on; a provider without cancellation shows a stop that says "terminates" rather than "cancels".
+
+**State 2026-10-29.** CP5.6 is **written**: `packages/agent-core/src/{codex,claude}.ts` over one shared
+`ndjson.ts`, 29 unit tests, a manual probe per provider and a compatibility matrix per provider that
+says **documented, not observed** — no model call was made from that tree. Two facts were measured
+instead of assumed, and they shaped the seam: `codex exec --json` with a piped stdin waits for EOF
+**indefinitely**, `claude -p` waits 3 s and proceeds; that is why `AgentProcess.endInput` is required
+and never rejects (`progress.md` §6.40). What is still CP5.7's: **no lane selects a provider** — every
+run goes to OpenCode and every lane joins as `generic`, so the lane row understates what is running.
 
 ## 6. CP6 — Git worktrees, snapshots, apply (the hard one)
 

@@ -1,11 +1,10 @@
 # Project progress — CodeHaven / Co-Session IDE
 
-**Last updated:** 2026-10-28, after E8.2's first implementation wave (§6.39)
+**Last updated:** 2026-10-29, after CP5.6's adapters and the row that follows its own run (§6.40)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Baseline commit:** `c6f5764c`, the last **code** commit of the E8.2 wave · **Branch:**
-`e8.2-first-watched-run`, pushed to `origin`; `main` is still at `cc59006c` and has **not** been merged.
-Everything on the branch after `c6f5764c` is documentation. A reported modification whose `git diff` is
-empty is CRLF only (`core.autocrlf=true`), so read the tree as clean in content.
+**Baseline commit:** `66d63f44`, the last commit of this session · **Branch:**
+`e8.2-first-watched-run`, **not pushed**, **34+ commits ahead of `main`** (`main` is still at
+`cc59006c` and has **not** been merged).
 
 **What this file is.** The consolidated implementation record: what exists, how it is built, what has
 been verified, what is known to be broken, and where the work goes next. It replaces the scattered
@@ -45,8 +44,8 @@ never run. Everything below distinguishes **proven** (a command ran) from **writ
 | **CP2** — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command (`docs/evidence/2026-10-24-cp2-exit-gate.md`). **The port surface runs against a real PostgreSQL 16** (13 live tests) as a non-superuser role. Realtime clause split by ADR-0003. Carried forward: the direct RLS script needs `psql`, which this machine lacks (CI runs it), and CI is green but **not enforced** (§6.36). |
 | **CP3** — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 criteria met 2026-10-24** | Nine tables with policies (0010–0012); session/lane, plan, activity, comment and presence services authorizing every operation against the caller's live membership; twenty-two routes; **D1–D6 done 2026-10-24** — Postgres adapters write every table, and two servers over one database serve HTTP and SSE from it. **CP3.4a** (comments, anchored with a derived state), **CP3.4b** (presence as an expiring lease, never in the durable log) and **CP3.5** (Mission Control: a presentation model with one next action, a wire adapter that cannot carry a transcript, and a tree view behind the host seam) landed the same day. Met: create/join/participants/lanes/comments, plan conflict detection, replay after a disconnect, role enforcement, revocation closing a live socket, presence ephemeral and distinct from durable activity, and a Mission Control surface that explains the next action without exposing private content (`docs/evidence/2026-10-24-cp3-exit-gate.md`). **Caveat, not a gate item: CP3.5's own check — two desktop clients seeing shared state — is reachable from the editor since E4 (§6.32) and runs live against the API (`identity-editor-read-live.test.ts`, 3 pass); what remains of it is the second *desktop* client, which needs a display.** The outbox still has no consumer, by decision. |
 | **CP4** — local index, context assembly | **code-complete 2026-10-25** (F1–F5, P1–P4) | `packages/index-core` scans a checkout safely (bounded walk, closed ignore list, path boundary, sha256) into a disposable SQLite cache, re-indexes incrementally against Git HEAD (§6.27–6.28), and now **retrieves**: FTS5 lexical and symbol search with four explainable reasons, bounded excerpts, and a deliberate decision about what text may be stored (§6.29). Real hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire (§6.30–6.31, `docs/evidence/2026-10-24-wave-f-cp4-index.md`). **The preview increment's gate is closed by `docs/evidence/2026-10-25-cp4-preview.md`**: the editor prompts, observes the checkout, searches the index with the person's prompt, merges the server's package with the local hits, paints the preview, and lets a person take a row out — the excerpt shown on that surface and nowhere else. What remains is not code: the painting needs a display, the live two-client proof needs `DATABASE_URL` in CI, and CP5 is what would actually tell an agent anything. |
-| **CP5** — agent adapters | **in progress — semantics, surface and the approval gate proven; nothing launches from the product yet** | The injected ACP/OpenCode semantics, bridge-owned interactive transport, capability-honest Mission Control, exact launch approval, and a real OpenCode bridge smoke are tested. **E8.2-A closed the approval hole (§6.39): `ShellHost.confirmLaunch` paints a modal naming the exact `executable`, each argv entry and the `cwd`, the process port refuses to start a child without a confirmed presentation, and `launchLaneAgent` now requires `confirm` — so "launch without asking" does not typecheck.** What has *not* changed: `launchLaneAgent` still has no production caller (task B.2), and the bridge client still writes `approvedBy: "user"` itself. The provider's live completion was intermittent on 2026-10-27 and nine adapter tests never settled on Windows — **that second half is fixed** (§6.39, X.1). |
-| **CP6** — worktrees, snapshots, apply, conflicts | **in progress — CP6.1 and CP6.2 metadata/provisioning seam proven, and the Windows path defect is fixed** | Safe local Git/worktree contracts, recovery journaling, bridge dispatch, API lane metadata persistence, and the no-fallback desktop provisioning seam are tested, and `codehaven.startLane` is the first production caller (join → create → verify → attach). **Its Windows `not_found` defect — `#findWorktree` comparing a resolved path against git's raw `C:/…` — was fixed in §6.39 (X.1), which matters because it broke provisioning on every Windows checkout.** **It still discards the handoff (`activate.ts:836-838`)**: consuming it is task B.2. Snapshots, apply, and conflict recovery remain open. |
+| **CP5** — agent adapters | **in progress — CP5.1–CP5.6 landed; no product surface selects a provider, and no Codex or Claude model call has been observed** | The injected ACP/OpenCode semantics, bridge-owned interactive transport, capability-honest Mission Control, exact launch approval, and a real OpenCode bridge smoke are tested. **E8.2-A closed the approval hole (§6.39)**: `ShellHost.confirmLaunch` paints a modal naming the exact `executable`, each argv entry and the `cwd`, the process port refuses to start a child without a confirmed presentation, and `launchLaneAgent` requires `confirm`. **CP5.6 (§6.40) added the Codex and Claude Code adapters** — one line-delimited-JSON reader, two adapters, 29 tests, and a compatibility matrix each — but every matrix row says **documented**, because no model call was made from this tree; the live probes (`test/codex-live.ts`, `test/claude-live.ts`) spend tokens and need signed-in CLIs. **Nothing selects a provider per lane**: the extension's `adapterFactory` is hard-wired to OpenCode and every lane joins as `generic`, which is CP5.7's surface. |
+| **CP6** — worktrees, snapshots, apply, conflicts | **in progress — CP6.1 and CP6.2 proven; the lane now launches through the worktree it provisioned** | Safe local Git/worktree contracts, recovery journaling, bridge dispatch, API lane metadata persistence, and the no-fallback desktop provisioning seam are tested, and `codehaven.startLane` is the production caller: join → create → verify → attach → **launch, then post the run's events** (B.2/C.3, §6.40). **Its Windows `not_found` defect — `#findWorktree` comparing a resolved path against git's raw `C:/…` — was fixed in §6.39 (X.1)**, which matters because it broke provisioning on every Windows checkout. What that launch has never met is a real provider and a person (E.3). Snapshots, apply, and conflict recovery (CP6.3–6.9) remain open. |
 | **CP7** — shared memory, overlap, notifications | **fabric complete (T7), CP7 surface not started** | **Wave E is complete (§6.24–6.26, `docs/evidence/2026-10-24-wave-e-memory-persistence.md`)**: three tables, a log-first store whose cache is a proven replay, five routes behind `createRoleMemoryPolicy`, and a two-server test showing an approved memory reaching another client's agent-start package. Drift (freshness from a real checkout) still waits on CP4's index. |
 | **CP8** — hardening, beta | **not started** | — |
 
@@ -58,12 +57,12 @@ Its state, per checkpoint, is the table below. The plan is
 
 | E8.2 checkpoint | State | What is missing |
 |---|---|---|
-| **0 · Baseline** | **closed** at `53dfa296` | nothing — `docs/evidence/2026-10-28-e8.2-gate-0.md`, re-measured in §6.39 |
-| **A · The approval a person gave** | **satisfied by unit tests, not yet closed** | all three clauses hold (§6.39), but no bundle exists: `docs/evidence/2026-10-28-e8.2a-approval.md` is the next cheap document |
-| **B · The launch from the handoff** | **half done** | B.1 landed (`confirm` required); **B.2 is open** — `codehaven.startLane` still discards the handoff |
-| **C · The producer** | **not started** | C.1 (pure mapper), C.2 (post one event, retry harmless), C.3 (wire it into the run) |
-| **D · The server a person can start** | **half done** | D.0 (`migrate.ts`) and D.1 (`main.ts`, `startApi`) landed; **D.2** (the Postgres lane-event adapter's first caller and test) and **D.3** (the development seed) are open |
-| **E · The surface** | **not started** | E.1 (four endings that stay distinct), E.2 (the surface reads the replay), E.3 (**manual** — a person watches a run) |
+| **0 · Baseline** | **closed** at `53dfa296` | nothing — `docs/evidence/2026-10-28-e8.2-gate-0.md`, re-measured in §6.39 and §6.40 |
+| **A · The approval a person gave** | **closed** | `docs/evidence/2026-10-28-e8.2a-approval.md`; all three clauses hold, and it states what it does not prove |
+| **B · The launch from the handoff** | **closed** | B.1 and B.2 landed: `codehaven.startLane` joins, provisions, attaches, then launches the agent it was provisioned for, behind the approval gate (`d3cfef68`) |
+| **C · The producer** | **closed** | C.1–C.3: a run's events map to envelopes one way, each is posted once (a duplicate is `200`), the loop stops at the first refusal, and `posted` is the count the caller reads (`929de91f`, `29da7389`, `36cfb5fc`) |
+| **D · The server a person can start** | **closed** | D.0–D.3: `migrate.ts`, `main.ts`/`startApi`, the Postgres lane-event adapter proven live, and the development seed that creates a verified account, a workspace, an open session and one lane |
+| **E · The surface** | **E.1–E.2b closed; E.3 manual and open** | E.1 four endings stay four rows (`9d24547f`), E.2 the row reads the replay (`c9df9b09`, `c6f5764c`), E.2b the read went live, and §6.40 made the row follow its own run. **E.3 — a person watching a run — has not happened and cannot be closed by an agent.** |
 | **X · CP5.5 honesty** | **closed** | X.1 fixed three Windows defects including a real product bug; X.2 resolved `cancellation` from a live probe |
 
 Two slices were built **ahead of the roadmap** and sit outside the ladder (ADR-0001):
@@ -93,14 +92,12 @@ What works, proven by commands run on this machine or in CI:
 
 What has never happened, and therefore cannot be claimed:
 
-- **no agent has ever run through the product.** The 2026-10-27 audit found the composition *dead*: the
-  one function that launches an agent (`launchLaneAgent`) is imported only by a test and a live test,
-  `codehaven.startLane` ends by throwing its handoff away, and nothing posts a normalized event
-  anywhere (§6.38). **Half of that is still true on 2026-10-28**: the approval gate and the launch
-  function are now production-grade and `confirm` is required, but `codehaven.startLane` still ends at
-  `showInformation(LANE_START_READY_MESSAGE)` with the handoff dropped (`activate.ts:836-838`). The
-  explicit OpenCode-through-bridge smoke does launch and resume a provider process — but no lane has
-  ever been started by the product, interrupted, or resumed outside the fake;
+- **no agent has ever run through the product.** The composition is no longer dead: `codehaven.startLane`
+  joins, provisions, attaches, launches the agent behind the approval gate, and posts its events to the
+  durable route (§6.40). What has still never happened is the same composition meeting a **real
+  provider and a person**: every run outside the fake is unwitnessed, the extension launches OpenCode
+  and nothing else, and the OpenCode live completion failed 2/2 on 2026-10-27 and has not been re-probed
+  since. A fake adapter has driven the whole path; no agent has.
 - **the approval has a gate and has still never been shown to a person.** As of §6.39 the decision is
   made by `isApprovedChoice` behind `ShellHost.confirmLaunch`, the process port refuses to start a
   child without a confirmed presentation, the presentation is frozen and the port gets a fresh copy,
@@ -111,11 +108,12 @@ What has never happened, and therefore cannot be claimed:
   and pass; a machine looking is not a person looking, and no screenshot exists;
 - **two desktop clients have never converged.** The client half is reachable and passes in CI against a
   real database; the second *desktop* client needs CP8.1;
-- **the product has never been started by a person.** §6.39 landed the pieces: `apps/api/src/migrate.ts`
+- **the product has never been started by a person.** Every part now exists: `apps/api/src/migrate.ts`
   applies the schema and refuses a missing or behind one, `apps/api/src/main.ts` composes from the
-  environment (`startApi`), `apps/api/package.json` declares `scripts.start`, and both are tested. What
-  is still missing is the **seed** (D.3) — there is no verified account and no open session to sign in
-  to — so `node apps/api/src/main.ts` serves, and a person still has nothing to sign in as;
+  environment (`startApi`), `apps/api/package.json` declares `scripts.start`, and the development seed
+  (D.3) creates a verified account, a workspace at role `owner`, an open session and one lane — proven
+  over HTTP on 2026-10-29 (sign-in `200`, the workspace, the session, the lane, and a `200` caught-up
+  empty replay page). Nobody has run `node apps/api/src/main.ts` **and then looked at the editor**;
 - **the provider's live completion is intermittent.** On 2026-10-27 the live OpenCode completion failed
   2/2 under the product environment and once more on the pre-existing test, while `session/cancel`
   passed 2/2 (`docs/evidence/2026-10-27-e8.2-agent-transport.md`). **The nine `cancelled` tests are
@@ -127,18 +125,18 @@ not measurements — the honest precision here is the "never run" list above:
 
 | Area | Roughly | Why that number |
 |---|---|---|
-| Backend / control plane | ~85% | CP2–CP4 are live-tested against a real database, and the composition root plus the schema path now exist; agent-event ingestion and CP6's Git routes are the gap |
-| Local machine | ~60% | bridge, index, memory and the adapter contract exist; the launch gate is closed, real providers and lane orchestration are not |
-| Editor surface | ~40% | five surfaces exist and are tested through a fake host; none has been seen on a screen, the lane surface is a presentation model, and its approval display has no caller yet |
-| Agent adapters (CP5) | ~45% | 5 of 8 segments; the launch is safe and gated, the provider is probed, a real OpenCode run completes intermittently — and no product surface has launched one |
+| Backend / control plane | ~85% | CP2–CP4 are live-tested against a real database, the composition root and schema path exist, and lane events have a durable route with a live adapter; CP6's Git routes are the gap |
+| Local machine | ~65% | bridge, index, memory, the adapter contract and the launch gate exist, and the lane now launches and posts through them; real providers and lane orchestration are still unobserved |
+| Editor surface | ~45% | six surfaces exist and are tested through a fake host; none has been seen on a screen, and the lane row now follows its own run but not anyone else's |
+| Agent adapters (CP5) | ~60% | 6 of 8 segments; three adapters and the gate exist, one provider is probed and intermittent, two are documented-only, and no surface selects one |
 | Git sync (CP6) | ~25% | worktree create/list/remove, the recovery journal, metadata persistence and a provisioning caller exist, and the Windows path defect is fixed; snapshots, apply, conflict recovery and their routes do not |
 | Hardening and release (CP8) | 0% | — |
-| **The MVP, overall** | **~47% by scope — and 0% demonstrated end to end** | the demonstrable product stops at "a preview of what an agent would be given", because no agent has been given anything |
+| **The MVP, overall** | **~50% by scope — and 0% demonstrated end to end** | the demonstrable product now runs an agent to a durable lane row, but only through a fake, and no person has seen it |
 
-The next thing that moves the second number is not more backend and not another provider. Of E8.2's
-four unplugged seams, **two are plugged** (the approval gate, the server a person can start) and **two
-are not** (the launch composition — B.2 — and the event producer — C.1–C.3). Then E, which is what a
-person actually watches. The plan is `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`;
+The next thing that moves the second number is not more backend, not another provider, and not the
+realtime stream. **All four of E8.2's unplugged seams are plugged** (approval, the server a person can
+start, the launch from the handoff, the producer) and the surface reads them. What is left is
+**E.3: a person, a display, and a run** — the one task no agent can close. The plan is `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`;
 the pick-up instructions are `docs/handoffs/2026-10-28-e8.2-midpoint.md`.
 
 ---
@@ -2503,17 +2501,101 @@ nothing posts to ADR-0009's route. That a person can sign in: `startApi` serves,
 exist. That CI agrees: every number above is Windows/node 22 and CI is `ubuntu-latest`/node 26. And that
 a person has watched anything — E.3 is manual and no agent can close it.
 
+### 6.40 The rest of E8.2, CP5.6, and the row that follows its own run
+
+**2026-10-29/30.** §6.39's wave stopped at ten tasks. This one finished E8.2's remaining eight, added
+CP5.6 (two more providers) without leaving the ladder's order, and closed a defect its own first
+attempt found. Same subagent-driven discipline: implementers ran focused tests and committed nothing;
+the controller reviewed each diff, staged explicit paths, and made one commit per task.
+
+Ten commits on `e8.2-first-watched-run`, none pushed:
+
+| Commit | Task | What it is |
+|---|---|---|
+| `43e4dbce` | E.2b | the surface fetches each lane's replay, so a row can show an event |
+| `a03491c8` | — | a person can sign in: `accountPorts` is composed in `main.ts` |
+| `16276b3d` | D.3 fix | the seed opens the lane the start names, and a re-join is the same claim |
+| `77bbd23f` | — | E.3 is recorded as a person away, not a seam away |
+| `0fa1a34f` | E.2 fix | a lane longer than one page still shows its ending (`after: latest - 1`) |
+| `7669304c` | — | `endInput` across the seam: an adapter can close the agent's stdin |
+| `13229581` | CP5.6 | the Codex and Claude Code adapters, documented and not yet observed |
+| `5fa6d8aa` | — | the baseline numbers this branch actually produces |
+| `fc74d916` | — | the lane row follows the run it started |
+| `82c3f866`, `66d63f44` | — | the docs that say what the row does, and what a correct one looks like |
+
+**CP5.6 — two providers, and what "documented" means.** `packages/agent-core/src/codex.ts` (603 lines)
+and `claude.ts` (598) are two more implementations of the adapter contract, sharing one
+`ndjson.ts` — a bounded line-delimited-JSON reader (`MAX_NDJSON_LINE`, `NdjsonError`) — because two
+providers writing one format is one reader, not two. 29 unit tests (11, 11, 7) and one manual probe
+each (`test/codex-live.ts`, `test/claude-live.ts`), plus a matrix per provider in
+`docs/compatibility/{codex-cli,claude-code}.md`. **Every row says "documented", not "observed"**, and
+each file says what a probe would establish.
+
+Two facts were **measured** on this machine, not assumed, because they decide whether an adapter can
+even be closed (`docs/compatibility/*` §7/§8):
+
+- `codex exec --json` with a piped stdin waits for EOF **indefinitely** — "Reading additional input
+  from stdin…", held the full 15 s;
+- `claude -p` waits 3 s and proceeds — "no stdin data received in 3s, proceeding without it", 4249 ms
+  end-to-end against an invalid model, so no inference was paid.
+
+That is why `AgentProcess.endInput` is a **required** port member and never rejects (`7669304c`): a
+"maybe" in this seam is what produced the hang. Closing a pipe the provider never reads is a no-op;
+not closing one that waits forever is a dead run.
+
+**The defects this wave found in its own work.**
+
+- **A lane longer than one page painted no ending** (`0fa1a34f`): a replay page that is not caught up
+  now gets one bounded second GET at `after: latest - 1`, which is caught up by construction. Asserted
+  by the exact URL list, not only by the row's content.
+- **The row never moved.** `runLane` posts a run's events to a durable route and the surface reads
+  that route — and nothing connected the two, so the row a person was watching showed the *previous*
+  run's event until they reopened Mission Control. `fc74d916` makes the run announce its first
+  **accepted** event and its own settle, and the shell reads at those two points. **Not a poll** (two
+  reads per run, both caused by the person's own start), and **not a stream** — the extension has no
+  SSE client at all, and the server's stream carries `activity_events`, not lane events. A row that
+  only changes on reopen is now recorded as a finding, not a limitation (`docs/evidence/…-e8.2e…` §6).
+
+**Where E8.2 stands.** 18 of 19. E.3 — a person, a display, and a run started by the product — is the
+nineteenth and **cannot be closed by an agent**; nothing on the code side blocks it, and the runbook
+says what a correct row does.
+
+**Every number from this wave carries its platform.** Linux (Arch), node `v26.7.0`, invoked as
+`node --test …` / `node node_modules/…` because `pnpm run <script>` can prune hand-made links.
+
+| Command | Result |
+|---|---|
+| `tsc --build` | exit 0 |
+| `tsc -p tsconfig.test.json` | exit 0 |
+| `biome check --formatter-enabled=false` | exit 0 — 339 files, and clean on every touched file |
+| unit, **no** `DATABASE_URL` | **1787 — 1710 pass, 0 fail, 77 skipped** (at `66d63f44`) |
+| unit, **`DATABASE_URL` = Docker PostgreSQL 16** | **1787 — 1785 pass, 1 fail, 1 skip** — the failure is the known `migrations.test.ts` isolation one, **25/25 alone on a fresh database** |
+| integration, `DATABASE_URL` set | **60 — 60 pass** (last run before an extension-only commit) |
+| the three CP5.6 suites alone | `ndjson` 7/7, `codex` 11/11, `claude` 11/11 |
+| `packages/agent-core/test/codex-live.ts` / `…-live.ts` | **not run** — each spends tokens and needs a signed-in CLI; `claude -p` here answers `Not logged in` |
+
+`packages/db/test/migrations.test.ts` is **not isolation-safe** (it asserts a fresh database against the
+shared `DATABASE_URL`); it passes alone and fails in a parallel run. It is pre-existing and documented,
+not a regression, and it must not be "fixed" by weakening the assertion.
+
+**What this wave does not prove.** No Codex or Claude model call was ever made from this tree, so no
+matrix row is observed. No provider other than OpenCode is reachable from the product (CP5.7 is the
+selection surface, and every lane joins as `generic`). The OpenCode live completion is still unexplained
+from 2026-10-27 and was not re-probed. And no person has watched a run.
+
 ---
 
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**The most recent full measurement is §6.39's table, taken 2026-10-28 on the `e8.2-first-watched-run`
-tree: 1698 unit tests — 1575 pass, 50 fail, 0 cancelled, 73 skipped (Windows, no `DATABASE_URL`);
-121/121 live adapter tests and 46/60 integration tests with it; `biome check` 322 files; `tsc` clean in
-both forms.** The 2026-10-27 table below is kept because it is the audit's own record and the
-comparison is the point — the delta is in §6.39.
+**The most recent full measurement is §6.40's table, taken 2026-10-29 on the `e8.2-first-watched-run`
+tree at `66d63f44`: 1787 unit tests — 1710 pass, 0 fail, 77 skipped (Linux, no `DATABASE_URL`) and
+1785 pass, 1 fail, 1 skip with Docker PostgreSQL 16, the failure being the known
+`migrations.test.ts` isolation one; 60/60 integration (last run 2026-10-29, before an
+extension-only commit); `tsc` clean in both forms; `biome check --formatter-enabled=false` clean.**
+§6.39's 2026-10-28 Windows table is kept below because it is the wave's own record and the comparison
+is the point — the delta is in §6.40.
 
 **The 2026-10-27 audit re-ran the ladder on Windows and found the documented numbers were wrong.** The
 table below is what the commands actually printed; the platform is part of every row, because a count
@@ -2594,25 +2676,32 @@ the first watched run on a Windows machine would have hit it before it hit anyth
 
 ### 7.3 What has never run
 
-- **A production entry point, started by a person.** **Corrected 2026-10-28:** the entry point now
-  exists — `apps/api/src/main.ts` (`startApi`), `apps/api/src/migrate.ts`, and `scripts.start` — and
-  both are tested (`apps/api/test/composition.test.ts`, `migrate.test.ts`). What has never happened is
-  a person running it: there is **no seed** (task D.3), so a server can start and no account can sign
-  in to it.
+- **A production entry point, started by a person.** **Corrected 2026-10-29:** the entry point exists
+  (`main.ts`, `migrate.ts`, `scripts.start`), the development seed now exists (D.3, `16276b3d`) and
+  creates a verified account, a workspace at `owner`, an open session and one lane, and `accountPorts`
+  is composed so `/v1/auth/sign-in` answers `200` instead of `501` (`a03491c8`). All of that was proven
+  over HTTP against a real server on 2026-10-29. What has never happened is a person running it **and
+  then looking at the editor** — E.3.
 - **The live adapter suites.** **Corrected 2026-10-28:** `node scripts/live-db.mjs up` is committed,
   the database starts with one command, and **121/121** live adapter tests pass against it (§6.39).
 - **`packages/db`'s `psql`-gated tests.** No `psql` binary exists here. CI runs them.
 - **A person looking at the editor.** The editor-hosted smoke tests run under xvfb in CI and pass —
   that is a machine looking. No human has seen the surface and no screenshot exists.
-- **A real provider through the product.** The ACP probe spoke to OpenCode over its own stdio, and the
-  bridge smoke drove it through `process.launch` — but the *product* has never launched one, because
-  `launchLaneAgent` has no production caller (task B.2).
+- **A real provider through the product.** **Corrected 2026-10-29:** the composition is wired — the
+  extension's `codehaven.startLane` joins, provisions, attaches, launches through the lane's own bridge
+  behind the approval gate, and posts each event to the durable route (`d3cfef68`, `36cfb5fc`). What
+  has still never happened: the whole path has only ever been driven by a **fake adapter**, and the one
+  real provider the extension launches (OpenCode) has never completed a run through it. Every lane is
+  also still joined as `generic`, so nothing selects a provider (CP5.7).
+- **Codex and Claude Code, live.** The adapters are written, unit-tested and documented (§6.40); no
+  model call was made from this tree, and `claude -p` here answers `Not logged in`. Their matrices say
+  "documented", and only the live probes can change that.
 - **A live completion, reliably.** It completed once on 2026-10-27 and failed three times in the same
   session (`docs/evidence/2026-10-27-e8.2-agent-transport.md`). **`cancellation` is no longer a
   contradiction**: X.2 resolved it to `true` from a live probe and the three documents now agree
   (§6.39). The *completion* remains unexplained.
-- **The unit suite with `DATABASE_URL` after CP5.4.** Last recorded: 1548 (1506 pass, 41 fail, 1 skip),
-  2026-10-25. Still not re-run with `DATABASE_URL` set.
+- **The unit suite with `DATABASE_URL` after CP5.4.** **Re-measured 2026-10-29** (§6.40): 1787 tests,
+  1785 pass, 1 fail, 1 skip, the failure being the known `migrations.test.ts` isolation one.
 - **Two desktop clients converging.** Needs CP8.1.
 
 ### 7.4 What the first real run changed
@@ -2666,12 +2755,12 @@ says less than the truth is how this table rotted the first time.
 
 | Defect | Impact | Owner |
 |---|---|---|
-| **Every lane is joined with all capabilities `false`** | `UNWIRED_LANE_PROVIDER` (`lane-start.ts:66-79`) hardcodes ten flags false with the comment "No agent adapter is wired into the extension yet". Even once B lands, the lane row understates what the adapter can do, so the surface shows every control unavailable | E8.2 task B.2 — the manifest comes from `adapter.capabilities()`, not a constant |
+| **Every lane is joined with all capabilities `false`** | `UNWIRED_LANE_PROVIDER` hardcodes the flags with the comment "No agent adapter is wired into the extension yet". The launch works (B.2), but the manifest still comes from a constant rather than `adapter.capabilities()`, so the surface shows every control unavailable while an OpenCode agent runs in the lane | **CP5.7** — provider selection, where the lane's declaration picks the adapter that runs |
 | **Every symbol anchor resolves `unresolvable` in production** | `collectLocalWorkspaceState` never produces `symbolHashes` (`workspace-state.ts:145-149`), so `freshness.ts:127-130` returns `unresolvable` for every symbol anchor, and every `test` anchor by design (`:158-161`). Memory that anchors to a symbol is silently never fresh | CP7 (anchor refresh) — a stated degradation, not yet a bug someone hit |
-| **A server starts and nobody can sign in to it** | `startApi` composes, migrates and listens — and there is no verified account and no open session, because the only email port is the in-process recording fake and no client creates a session. The product is startable and unusable | **E8.2 task D.3** (the development seed) |
-| **The launch composition has no production caller** | `launchLaneAgent` is imported by two test files and nothing under `src/`. `codehaven.startLane` provisions a worktree and discards the handoff (`activate.ts:836-838`). The transport is proven and gated; the product never uses it | **E8.2 task B.2** — the next task |
-| **The approval is enforced and still never observed** | The dialog now exists (`vscode-host.confirmLaunch`, a modal naming the executable, each argv entry and the cwd), the port refuses without a confirmed presentation, and `confirm` is required. But **nothing in production reaches that dialog yet** (B.2), `approvedBy: z.literal("user")` is still written by the client itself, and `presentLaunchApproval` is still imported only by its test — the production presentation is built in `launch-gate.ts`, which is the two-constructors drift A.2 recorded | E8.2 task B.2, then the final review |
-| **Nothing produces a lane event, and the Postgres half has never run** | ADR-0009's route/service/table are tested against the memory adapter only. `laneEventPorts` is optional and supplied by no composition; `PostgresPorts` has no `laneEvents`; `createPostgresLaneEventPort` is imported by nothing, not even a test | **E8.2 checkpoints C and D.2** |
+| ~~**A server starts and nobody can sign in to it**~~ | **Closed 2026-10-29** (`16276b3d`, `a03491c8`): the development seed creates a verified account, a workspace at role `owner`, an open session and one lane, and `main.ts` composes `accountPorts` from the three credential stores keyed by `CODEHAVEN_AUTH_HMAC_KEY`. Proven over HTTP: sign-in `200`, the workspace, the session, the lane, a `200` caught-up replay page | — |
+| ~~**The launch composition has no production caller**~~ | **Closed 2026-10-29** (`d3cfef68`): `codehaven.startLane` joins, creates and verifies the worktree, attaches the metadata, then launches through that same bridge behind the approval gate, and posts the run's events (`36cfb5fc`). Every run so far is a fake adapter's | E.3 — a real provider through it |
+| **The approval is enforced and still never observed** | The dialog exists and now **has a production caller** — `startLane` passes `confirm: host.confirmLaunch`, and the process port refuses without a confirmed presentation. What has not changed: no person has ever seen the dialog, and `approvedBy: z.literal("user")` is still written by the client itself, so "a person approved this" is enforced but not attested | E.3 (a person), then the final review |
+| ~~**Nothing produces a lane event, and the Postgres half has never run**~~ | **Closed 2026-10-29** (`929de91f`, `29da7389`, `36cfb5fc`, `c8013357`): a run's events map to envelopes one way, each post is once (a duplicate is `200`), the loop stops at the first refusal, `laneEvents` is in `PostgresPorts` and `main.ts` wires the route — proven against Docker PostgreSQL 16 | — |
 | **`tsc --build` can pass without checking** | 11 stale `.tsbuildinfo` files were present, so a green `typecheck` could mean nothing was compiled. **Narrowed, not closed:** the script now forces a build, but the stale files are still on this machine and the hazard is one flag away from returning | closed in the script by task 0.2 (§6.39) |
 | `authenticate` builds the actor from the device row, whose `role` is a snapshot taken when the device was bound | a member demoted by a future role-change route would keep their old permissions on every CP2 route until they signed in again. Latent today only because no route changes a role (`member.role.update` is currently used to ADD a member); the session service already avoids it by reading the live membership (§6.14) | wave D, before a role-change route exists |
 | `outbox_events` has no consumer and no claim protocol | the queue fills and nothing drains it. Deliberate for one process (§6.19, ADR-0005); a second drain needs `for update skip locked` or the same row is delivered twice | CP7, or the first second process |
@@ -2730,23 +2819,26 @@ activity", which D6 closed, and "no memory tables", which wave E1–E3 closed.
 `docs/evidence/` holding the command, its result, and what it does not prove. `nextsteps.md` stays the
 checklist; this section is the order and the reason for it, and nothing else.
 
-**Position on 2026-10-28: ten of nineteen tasks done, and the two seams that block the loop are the
-remaining ones.** Done: 0.1, 0.2, 0.3, A.1, A.2, B.1, D.0, D.1, X.1, X.2. Open, in the order the plan
-requires: **B.2** (the launch from the handoff) → **C.1 → C.2 → C.3** (the producer) with **D.2** and
-**D.3** in parallel → **E.1 → E.2** → **E.3** (manual). Three things sit outside the task list and are
-owed before the branch merges: **the A evidence bundle**, the **deferred minors** (reproduced in
-`docs/handoffs/2026-10-28-e8.2-midpoint.md` §5 — the SDD ledger itself is gitignored tooling scratch,
-so it is not in a clone), and a **final whole-branch review** — none of which has run.
+**Position on 2026-10-29: eighteen of nineteen tasks done.** Every seam the loop needed is plugged:
+the approval gate (A), the server and its seed (D), the launch from the handoff (B), the producer (C),
+and the surface that reads it (E.1–E.2b). **The nineteenth is E.3 — a person, a display, a run — and no
+agent can close it.** Owed before the branch merges: a **final whole-branch review** (the earlier one
+was `ship-with-findings` with four minors, since addressed or recorded), the **deferred minors**
+reproduced in the ledger, and a decision about the **40-ish commits on an unpushed branch**.
 
-| # | Checkpoint | State (2026-10-28) | Why it is here, in this order | Gate |
+Beyond E8.2, CP5.6's adapters and matrices are landed (§6.40) and its **live probes** are the next
+token-spending step; CP6.3–6.9, CP5.7's provider selection and CP7's realtime lane stream are the
+slices that follow, in that order of dependency.
+
+| # | Checkpoint | State (2026-10-29) | Why it is here, in this order | Gate |
 |---|---|---|---|---|
-| 0 | **Baseline** | **closed** — `2026-10-28-e8.2-gate-0.md` | every later gate is a comparison against a number, and the numbers in the documents are wrong (§7.1). Includes a live database that starts with one command, because it currently does not start at all | the ladder runs, and every number carries its platform |
-| A | **The approval a person gave** (parallel with D) | **satisfied, bundle owed** | the gate moves to the process port — the only place a child can start — so "launched without asking" stops being possible rather than being checked | denial starts no process; acceptance launches the object that was displayed |
-| D | **A server a person can start** | **D.0, D.1 done; D.2, D.3 open** | why it was needed: there was no `main.ts` and no script — the product could not be started, so no later gate could be watched | `main.ts` serves an authenticated route against Postgres, refuses without one, and a seeded account can sign in |
-| B | **The launch from the handoff** | **B.1 done; B.2 open — the next task** | `launchLaneAgent` has no production caller and `startLane` discards its handoff. This is the loop's own wire | the agent is told exactly the package's `renderedInstructions`, in the handoff's cwd |
-| C | **The producer** | **not started** | ADR-0009's route exists and nothing posts to it. A run that leaves no durable trace is not a run the product can show | a run's events arrive in order, once, and a retry is idempotent |
-| E | **The surface** | **not started** | Mission Control can only show what C persisted. Four endings must stay four | a lane reads running, then exactly one ending; a replay reproduces it |
-| X | **CP5.5 honesty** (parallel) | **closed** | nine adapter tests never settle on Windows and the live completion failed 3 of 4 attempts. No claim about the loop survives without a diagnosis | the cancelled tests are explained, and `cancellation` matches what was exercised |
+| 0 | **Baseline** | **closed** — `2026-10-28-e8.2-gate-0.md` | every later gate is a comparison against a number, and the numbers in the documents are wrong (§7.1) | the ladder runs, and every number carries its platform |
+| A | **The approval a person gave** | **closed** — `2026-10-28-e8.2a-approval.md` | the gate moves to the process port — the only place a child can start — so "launched without asking" stops being possible rather than being checked | denial starts no process; acceptance launches the object that was displayed |
+| D | **A server a person can start** | **closed** (D.0–D.3) | there was no `main.ts`, no script and no account to sign in as, so no later gate could be watched | `main.ts` serves an authenticated route against Postgres, refuses without one, and a seeded account can sign in |
+| B | **The launch from the handoff** | **closed** (B.1, B.2) | `launchLaneAgent` had no production caller and `startLane` discarded its handoff. This is the loop's own wire | the agent is told exactly the package's `renderedInstructions`, in the handoff's cwd |
+| C | **The producer** | **closed** (C.1–C.3) | ADR-0009's route existed and nothing posted to it. A run that leaves no durable trace is not a run the product can show | a run's events arrive in order, once, and a retry is idempotent |
+| E | **The surface** | **E.1–E.2b closed; E.3 open and manual** | Mission Control can only show what C persisted. Four endings must stay four | a lane reads running, then exactly one ending; a replay reproduces it; **a person has seen it** |
+| X | **CP5.5 honesty** (parallel) | **closed** | nine adapter tests never settled on Windows and the live completion failed 3 of 4 attempts | the cancelled tests are explained, and `cancellation` matches what was exercised |
 
 **A and D start together** — they share no files. B, C and E are sequential because they touch the same
 composition and the same client. X touches only `packages/agent-core`.
@@ -2763,9 +2855,10 @@ starts.
 
 | Wave | What | Gate | Why not sooner |
 |---|---|---|---|
-| **3a** | **CP6.3–6.6** — immutable snapshot metadata, a host adapter with CAS, three-way apply, conflict preservation | a clean publish → fetch → apply round trip against a bare remote; a stale base refused; a same-hunk conflict keeps all three sides | needs a lane that actually ran, or there is nothing to snapshot |
-| **3b** | **CP5.6** — Codex and Claude, each with a disclosed matrix | a provider matrix row per flag, with "not supported" where it is not | needs the `localOnly` decision (§10, open 7), which every new adapter inherits |
-| **4** | **CP7** — memory review queue, anchor refresh after rename/rebase, overlap warnings, advisory leases, the outbox consumer, notifications | an approved memory reaches a running agent; `for update skip locked` drains the queue once | needs real lanes and real Git to review against |
+| **2b** | **E.3** — the first watched run | a person watches a lane row go running and then exactly one ending | it needs a person and a display; everything else is landed |
+| **3** | **CP5.6's live probes**, then **CP5.7** (a provider chosen per lane) | one matrix row becomes "observed", then a lane's declaration selects the adapter that runs | the probes spend tokens and need signed-in CLIs; selection changes the surface |
+| **4** | **CP6.3–6.6** — immutable snapshot metadata, a host adapter with CAS, three-way apply, conflict preservation | a clean publish → fetch → apply round trip against a bare remote; a stale base refused; a same-hunk conflict keeps all three sides | needs a lane that actually ran, or there is nothing to snapshot |
+| **5** | **CP7** — memory review queue, anchor refresh after rename/rebase, overlap warnings, advisory leases, the outbox consumer, notifications, **and a realtime lane stream** | an approved memory reaches a running agent; `for update skip locked` drains the queue once; a lane row moves because an event landed | needs real lanes and real Git to review against; the extension has no stream client at all |
 | **5** | **CP8** — packaging, signing, update, two isolated desktop clients, the security pass, the supported-platform matrix | a stranger installs it; two clients converge | needs everything above |
 
 **The two things that still cannot be closed by an agent:** a person looking at the screen, and a
