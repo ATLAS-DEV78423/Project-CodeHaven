@@ -96,6 +96,8 @@ const managedLabel = (laneId: string): string => `lane-${laneId.slice(0, 12)}`;
 
 const branchFor = (sessionId: string, laneId: string): string => `codehaven/${sessionId}/${laneId}`;
 
+const DEFAULT_MANAGED_DIRECTORY = path.join(".git", "codehaven", "worktrees");
+
 const parsePorcelain = (
   stdout: string,
 ): Map<string, { path: string; head: string; branch: string | null }> => {
@@ -126,6 +128,33 @@ const parsePorcelain = (
   return result;
 };
 
+/**
+ * The managed worktree for one lane, or a refusal.
+ *
+ * Exported so the snapshot manager performs the same lookup `diff` and `remove`
+ * use: one branch check and one copy of `parsePorcelain`'s path normalisation.
+ * A second copy would be the copy that drifts.
+ */
+export const resolveLaneWorktree = async (
+  runner: GitRunner,
+  root: string,
+  sessionId: string,
+  laneId: string,
+  managedDirectoryName: string = DEFAULT_MANAGED_DIRECTORY,
+): Promise<string> => {
+  const managedRoot = path.resolve(root, managedDirectoryName);
+  const target = path.resolve(managedRoot, sessionId, laneId);
+  if (!isInside(root, target) || !isInside(managedRoot, target)) {
+    throw new GitWorktreeError("unsafe_path");
+  }
+  const listed = await runner(["worktree", "list", "--porcelain"], root);
+  if (listed.code !== 0) throw new GitWorktreeError("git_failed");
+  if (parsePorcelain(listed.stdout).get(target)?.branch !== branchFor(sessionId, laneId)) {
+    throw new GitWorktreeError("not_found");
+  }
+  return target;
+};
+
 export class GitWorktreeManager {
   readonly #root: string;
   readonly #runner: GitRunner;
@@ -138,8 +167,7 @@ export class GitWorktreeManager {
     this.#journal =
       options.journal ??
       new GitRecoveryJournal(path.join(this.#root, ".git", "codehaven", "recovery"));
-    this.#managedDirectoryName =
-      options.managedDirectoryName ?? path.join(".git", "codehaven", "worktrees");
+    this.#managedDirectoryName = options.managedDirectoryName ?? DEFAULT_MANAGED_DIRECTORY;
   }
 
   async create(input: WorktreeCreatePayload): Promise<WorktreeCreateResult> {
@@ -426,9 +454,7 @@ export class GitWorktreeManager {
   }
 
   async #ensureManagedWorktree(root: string, sessionId: string, laneId: string): Promise<void> {
-    const target = await this.#target(root, sessionId, laneId, false);
-    const entry = await this.#findWorktree(root, target);
-    if (entry?.branch !== branchFor(sessionId, laneId)) throw new GitWorktreeError("not_found");
+    await resolveLaneWorktree(this.#runner, root, sessionId, laneId, this.#managedDirectoryName);
   }
 
   async #record(
