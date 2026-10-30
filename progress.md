@@ -2778,9 +2778,55 @@ The wire now has **one projection**: `lastLaneEvent` and `applyLaneChange` both 
 so a row means the same thing after a replay read and after a frame. A second projection is exactly how
 the two paths would drift, and one test pins it by comparing the two paths' output.
 
-**What this does not prove.** Nothing consumes the stream yet — tasks 5 and 6 are the composition and
-the gate, and until they land the client is a tested file with no caller. No apply exists. No snapshot
-has crossed the wire. The Postgres `changedAfter` query is still unexecuted.
+**What this does not prove.** At the time of writing nothing consumed the stream; §6.45 records the
+composition that now does. No apply existed yet either — also §6.45. No snapshot has crossed the wire,
+and the Postgres `changedAfter` query is still unexecuted.
+
+### 6.45 B.3 apply, and the composition the plan got wrong
+
+**Written:** 2026-10-30, two commits after §6.44. **Measured:** 1846 tests — 1718 pass, 51 fail,
+0 cancelled, 77 skip; `tsc` clean in both forms; biome clean over **347 files**. The 51 are the same
+names.
+
+**B.3 — an apply is a three-way merge that commits nothing.** `merge --no-ff --no-commit`, so a clean
+apply leaves the change staged and a conflicting one leaves both sides in the file with `MERGE_HEAD`
+set. Nothing is committed, deliberately: an apply that committed would make the conflict unresolvable
+by a person and would move a branch on the strength of a merge nobody reviewed. **On conflict there is
+no `merge --abort`** — the conflict sides are the deliverable — and the test asserts the file holds
+`<<<<<<<`, `>>>>>>>`, both texts, and that `git status --porcelain` starts with `UU`. A target lane
+that advanced past the snapshot's base is refused **before any merge runs**, because merging then is a
+different three-way merge than the one a reviewer saw.
+
+The journal record is written before the merge and removed on a clean exit, following the lifetime
+`create` already uses — the plan's step 7 said to write it with `resultCode: "ok"`, which would have
+left a permanent record for an operation needing no recovery, and `list()` returns everything. A
+conflict keeps its record with `recovery_required`, because `gitResultCodeSchema` still has no
+`conflicted` member. **B.4 owns settling that.**
+
+Two things the runner forced, both found by failing tests rather than by reading: `merge` needs the
+fixed `-c` identity or it exits `128` with "Committer identity unknown" under the stripped environment;
+and a lane created from a *later* commit on the same history still has the base as an ancestor, so the
+moved-base test amends the base rather than advancing the lane.
+
+**CP7 task 5, and a plan instruction that could not work.** The plan said to delete the run's two
+self-reads and pass `onFirstPost: undefined`. Both fragments choose `streamDegraded` at **composition**
+time — when `runLane` is called, before the stream has connected — so the value is always `true` and the
+read always runs. Deleting the settle read instead broke an existing test, and the test was right:
+without it a deployment with no realtime secret freezes on "running" forever.
+
+What shipped gates each read **at fire time** on `streamDegraded`, which starts `true` and is cleared by
+the `ready` frame reporting `lanes: true`. A `501` from the ticket route leaves it degraded and both
+reads behave exactly as before. The plan's Task 5 now carries this correction in place, because a
+future reader would otherwise repeat it. The stream never holds a token: `mint` asks the account for a
+session on every connect and refuses one whose workspace moved.
+
+**One hazard recorded, not fixed.** A load that lands *after* a frame replaces the snapshot the frame
+moved. Harmless in production — the replay carries the same durable event — but it is the same hazard a
+reconnect has, and it silently reverted the first draft of the composition.
+
+**What this does not prove.** No snapshot has crossed the wire — the apply and the snapshot are
+reachable only from tests, because the bridge allowlist `case` is B.5. Nothing has been applied between
+two machines. The Postgres `changedAfter` query is still unexecuted. CP7's gate (task 6) is not written.
 
 ---
 

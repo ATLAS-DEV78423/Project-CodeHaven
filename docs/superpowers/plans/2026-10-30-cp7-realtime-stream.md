@@ -902,6 +902,17 @@ hoisted.
 
 - [ ] **Step 2: Delete the two reads from the live path**
 
+> **Superseded — implemented differently, and the implementation is right.** Both fragments below
+> choose `streamDegraded` at *composition* time, and at that moment the stream has not connected:
+> `onFirstPost: streamDegraded ? … : undefined` is evaluated when `runLane` is called, so it is always
+> `true` and the read always runs. Deleting the settle branch instead broke an existing test
+> (`readsAfterThePost === 2`), and that test was right — without the settle read a deployment with no
+> realtime secret freezes on "running" forever.
+>
+> What shipped gates each read **at fire time** on `streamDegraded`, which starts `true` and is cleared
+> by the `ready` frame reporting `lanes: true`. A `501` leaves it degraded and the reads behave exactly
+> as before. See `progress.md` §6.45. The fragments are kept below only as a record of what was wrong.
+
 `onFirstPost`:
 
 ```ts
