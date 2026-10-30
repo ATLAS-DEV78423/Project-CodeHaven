@@ -111,7 +111,8 @@ export type ApiFailureKind =
   | "rate_limited"
   | "invalid"
   | "unavailable"
-  | "malformed";
+  | "malformed"
+  | "unsupported";
 
 /** A failure the caller can act on, and a sentence it may show. */
 export type ApiFailure = {
@@ -167,6 +168,19 @@ export type JoinLaneRequest = {
 export type ApiLaneEventAck = {
   readonly laneSequence: number;
   readonly recordedAt: string;
+};
+
+/**
+ * The short-lived credential the realtime stream connects with.
+ *
+ * A ticket is a separate, workspace-scoped, two-minute credential, not the
+ * device token: it is minted immediately before a connection and never cached.
+ * `expiresAt` is the server's clock, kept only so a caller can see the lifetime
+ * it was given.
+ */
+export type ApiRealtimeTicket = {
+  readonly ticket: string;
+  readonly expiresAt: string;
 };
 
 export type ApiClient = {
@@ -242,6 +256,16 @@ export type ApiClient = {
     laneId: string,
     after: number,
   ) => Promise<ApiResult<LaneEventReplay>>;
+  /**
+   * Mints the credential the realtime stream connects with.
+   *
+   * The ordinary device token authenticates the mint and travels in the
+   * `Authorization` header; no body is sent, because everything the ticket
+   * asserts comes from the authenticated device. A deployment with no signing
+   * key answers `501`, which is `unsupported` — the server declining to mint a
+   * forgeable ticket, not an error to report.
+   */
+  readonly mintRealtimeTicket: (accessToken: string) => Promise<ApiResult<ApiRealtimeTicket>>;
 };
 
 /** The sentence a caller may show for each kind. Fixed, so nothing leaks through. */
@@ -253,6 +277,7 @@ const MESSAGE: Readonly<Record<ApiFailureKind, string>> = {
   invalid: "the server rejected the request",
   unavailable: "the server could not be reached",
   malformed: "the server answered with something this build cannot read",
+  unsupported: "this server does not support that feature",
 };
 
 const failure = (kind: ApiFailureKind): { readonly ok: false; readonly failure: ApiFailure } => ({
@@ -492,6 +517,26 @@ const parseLaneEventAck = (
   return { laneSequence: record.data.laneSequence, recordedAt: record.data.recordedAt };
 };
 
+/**
+ * Read the two strings a minted ticket carries, and nothing else.
+ *
+ * The ticket's interior is deliberately not inspected: it is a credential this
+ * client cannot verify, and a client that parsed it would be asserting a
+ * structure only the signer can honour. `expiresAt` is checked to be a date,
+ * because a lifetime that is not an instant is a body this build cannot read.
+ */
+const parseMintedTicket = (value: unknown): ApiRealtimeTicket | undefined => {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const ticket = asString(value.ticket);
+  const expiresAt = asString(value.expiresAt);
+  if (ticket === undefined || expiresAt === undefined || Number.isNaN(Date.parse(expiresAt))) {
+    return undefined;
+  }
+  return { ticket, expiresAt };
+};
+
 /** The status code's meaning, as a kind. */
 const kindOfStatus = (status: number): ApiFailureKind | undefined => {
   if (status === 400) return "invalid";
@@ -499,6 +544,13 @@ const kindOfStatus = (status: number): ApiFailureKind | undefined => {
   if (status === 403) return "forbidden";
   if (status === 404) return "not_found";
   if (status === 429) return "rate_limited";
+  // `501` is a refusal, not a fault: the server declines a feature it was not
+  // configured for (no realtime signing key, no credential store). Collapsed
+  // into `unavailable` it would read as "try again"; collapsed into `malformed`
+  // it would read as "the server answered nonsense". Both are wrong, and the
+  // caller's next step — keep polling, do not surface a failure — depends on
+  // telling them apart.
+  if (status === 501) return "unsupported";
   if (status >= 500) return "unavailable";
   return undefined;
 };
@@ -727,6 +779,14 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
           const page = laneEventReplaySchema.safeParse(value);
           return page.success ? page.data : undefined;
         },
+      ),
+
+    // No body: the workspace comes from the token's binding, and a body would be
+    // ignored by the route anyway.
+    mintRealtimeTicket: (accessToken) =>
+      requestParsed(
+        { method: "POST", path: "/v1/realtime/ticket", accessToken },
+        parseMintedTicket,
       ),
   };
 };

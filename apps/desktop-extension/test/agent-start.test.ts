@@ -168,6 +168,10 @@ const createFakeClient = (
       ok: true,
       value: { events: [], nextCursor: 0, latest: 0, caughtUp: true },
     }),
+    mintRealtimeTicket: async () => ({
+      ok: false,
+      failure: { kind: "unsupported", message: "unused" },
+    }),
   };
   return { client, sent };
 };

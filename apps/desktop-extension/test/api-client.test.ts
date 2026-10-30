@@ -755,3 +755,33 @@ test("a replay page this build cannot read is malformed, never half a page", asy
     assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
   }
 });
+
+test("the ticket route is called with the token in the header and nothing in the URL", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    body: { ticket: "t", expiresAt: "2026-01-01T00:02:00.000Z" },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.mintRealtimeTicket("access");
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.ok ? result.value : undefined, {
+    ticket: "t",
+    expiresAt: "2026-01-01T00:02:00.000Z",
+  });
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(requests[0]?.url, "/v1/realtime/ticket");
+  assert.equal(requests[0]?.headers.authorization, "Bearer access");
+  // A bearer token in a URL lands in a proxy log, a history record and a Referer.
+  assert.equal(requests[0]?.url.includes("access"), false);
+  // No body: everything the ticket asserts comes from the authenticated device.
+  assert.equal(requests[0]?.body, "");
+});
+
+test("a 501 ticket route is unsupported, not malformed", async (t) => {
+  const { baseUrl } = await serve(t, () => ({ status: 501, body: { code: "unsupported" } }));
+  const result = await createApiClient({ baseUrl }).mintRealtimeTicket("access");
+  assert.equal(result.ok, false);
+  assert.equal(result.ok === false && result.failure.kind, "unsupported");
+});

@@ -440,6 +440,12 @@ const createFakeApi = (
       ok: true,
       value: { events: [], nextCursor: 0, latest: 0, caughtUp: true },
     }),
+    // No realtime stream is opened in these flows; the stub exists so the fake
+    // satisfies the client the shell is handed.
+    mintRealtimeTicket: async () => ({
+      ok: false,
+      failure: { kind: "unsupported", message: "unused" },
+    }),
   };
   return { client, calls, sent };
 };
