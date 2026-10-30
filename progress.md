@@ -2673,6 +2673,78 @@ Selecting a provider still does not *detect* it: a lane is joined for a provider
 installed, and the failure arrives at launch. Detecting before the join — so a worktree is not
 created for a provider this machine cannot run — is the next half of CP5.7.
 
+### 6.43 Phases A and B begun: detection before the join, the snapshot contract, and two slices
+
+**Written:** 2026-10-30, on `cp5.7-lane-manifest`, nine commits ahead of `main` at `f51694cf`. The
+plan this wave follows is `docs/superpowers/plans/2026-10-30-phased-execution-to-beta.md`.
+
+**CP5.7 is now complete.** `runLane` asks `adapter.detect()` before `startLane` joins, so a lane and a
+worktree are no longer created for a provider this machine cannot run. A refusal costs nothing on
+either side. The regression test asserts the join port was **never called**, not merely that the phase
+says `detection`: an equal-shaped refusal that still joined would be the defect. A throwing `detect()`
+is refused as "could not be checked" rather than "not installed", because the three adapters catch
+their own spawn failures — a throw means the adapter failed, and "install it" is wrong advice for a
+detection that never answered.
+
+**Four of the six deferred E8.2 debts are paid.** `withLiveHandle` has a deadline (ten seconds, twice
+the adapter's cancel-ack, so it fires only on a hang); the approval button's label is one exported
+constant, because the host compares the click against it and renaming one side would have turned every
+approval into a denial; `worktree.ts`'s stale `resolved` alias is gone. **Two are deliberately left
+open**: the approval presentation built in two places cannot be merged without giving the gate a
+`workspaceId` and `env` it does not have, and the gate's by-reference `env` is unreachable from the
+surface. Both are recorded, not fixed.
+
+`parsePorcelain`'s `process.cwd()` resolution was investigated and **left alone**. `git worktree list
+--porcelain` prints an absolute path even for a relatively-added worktree, so the branch is
+unreachable, and that function carries the Windows `C:/` normalisation a careless edit already broke
+once. The debt note described a latent risk, not a bug.
+
+**CP6.3's contract is in place (B.0).** `snapshotCreatePayload/Result` and `applyPayload/Result` are
+added, additive throughout. `authorId` and `deviceId` travel in the payload because the bridge has no
+identity of its own — a bridge-minted id would be a lie about who wrote the commit. The journal record
+gains `apply`/`apply_merge` and two **optional** fields, because that shape is a `strictObject` that
+`list()` parses on every read: a required field would have made every record CP6.1 already wrote
+unreadable, and `list()` throws rather than skipping one.
+
+**B.1 is the first thing that ever created a snapshot.** `refs/cosession/<session>/<lane>/<snapshotId>`,
+create-only via `update-ref` with the zero old-value, so a second call cannot move a ref another lane
+may be holding. `baseCommit` is verified with `merge-base --is-ancestor` rather than trusted, because
+a caller who read `list()` will pass the worktree's current head — `list()` reports
+`baseCommit: entry.head`, so after a snapshot the base it reports *is* the snapshot. A lane with
+nothing to commit is refused as `empty_snapshot` instead of minting a record claiming work that does
+not exist. `--no-verify` and a fixed identity are deliberate: a commit hook is arbitrary workspace
+code, and a workspace-chosen author is a lie.
+
+**CP7's two halves are begun, and one assumption in the plan was false.** The stream emitted activity
+events only, and a lane append does not write one (ADR-0009 §1), so **a client alone could never have
+moved a lane row** — the plan said the gap was a client, and it was not. `changedAfter` is now the
+notification read ADR-0009 §5 permits, inside the same `inWorkspace` scope as `replay`, with a
+five-second overlapping watermark: a duplicate frame is harmless because the client dedupes by
+`laneSequence`, and a missed frame is a row that never moves. The ticket route now prefers
+`Authorization: Bearer` over `?ticket=`, keeping the query path for `EventSource`; a bad header is a
+`401` and does **not** fall back to the query. The client can now mint a ticket and distinguish `501`
+(`unsupported` — keep polling) from a malformed body, which is the distinction the whole degrade path
+depends on.
+
+| Command (2026-10-30, Windows 11, node `v22.22.2`, no `DATABASE_URL`) | Result |
+|---|---|
+| `tsc --build --force` | exit 0 |
+| `tsc -p tsconfig.test.json` | exit 0 |
+| `biome check --formatter-enabled=false .` | exit 0 — **343 files** |
+| unit suite, per directory | **1818 — 1690 pass, 51 fail, 0 cancelled, 77 skip** |
+
+**+25 tests, +25 passes, and the failing set is the same 51 names** — 16 in
+`desktop-extension/test/bridge-client/`, 35 in `local-agent-bridge`, all Unix socket, POSIX modes,
+symlinks or signals. Skips stay at 77. **The glob invocation is not a reliable gate on this machine:**
+it hung twice at ~957 tests under parallel load, and `packages/contracts` timed out once in a
+per-directory loop while passing alone in four seconds. Run it per directory and re-run anything that
+times out before calling it a failure.
+
+**What this does not prove.** No provider was run, no snapshot was published to a server, no apply
+exists yet, and the Postgres `changedAfter` query has **never executed** — there is no
+`DATABASE_URL` here, so its RLS scope, its `recorded_at > $2` exclusivity across a `timestamptz` round
+trip and its `lanes` join are unproven. The stream has no client that consumes it yet.
+
 ---
 
 ## 7. Verification

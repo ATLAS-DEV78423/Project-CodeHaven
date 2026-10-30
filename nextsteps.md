@@ -247,9 +247,10 @@ observed**, and neither is selected by the product yet)
 - [P] **a provider can be selected** — `codehaven.provider` (enum `opencode` / `codex` / `claude-code`,
       default `opencode`) picks the factory from `session/providers.ts`. This is the Codex and Claude
       adapters' first production call site
-- [ ] **the provider is not detected before the join** — a lane is joined, and a worktree provisioned,
-      for a provider this machine may not have; the failure arrives at launch. Detecting first is the
-      next half of CP5.7
+- [P] **the provider is detected before the join** — `runLane` asks `adapter.detect()` before
+      `startLane` joins, so no lane and no worktree is created for a provider this machine cannot run
+      (§6.43). A throwing `detect()` is refused as "could not be checked" rather than "not installed".
+      The regression test asserts the join port was never called
 - [W] **the approval display** — `ShellHost.confirmLaunch` exists and is implemented as a modal that
       names the exact command (`vscode-host.ts:432-444`), and the gate at the process port cannot be
       skipped (A.1, A.2). **Nothing in production reaches it yet** — that is B.2 — and the bridge client
@@ -269,7 +270,18 @@ observed**, and neither is selected by the product yet)
 - [P] CP6.2 metadata persistence, the bridge-local provisioning seam, and its first production caller
       (the `codehaven.startLane` command: join, create, verify, attach); agent launch from the ready
       handoff is E8.2 task B.2
-- [ ] CP6.3–6.6 snapshot, diff, three-way apply, conflict recovery journal
+- [P] **CP6.3's contract, and the first thing that ever created a snapshot** — B.0 adds the snapshot
+      and apply payload/result pairs, additive throughout, with `authorId`/`deviceId` in the payload
+      because the bridge has no identity of its own. B.1 writes `refs/cosession/<session>/<lane>/
+      <snapshotId>`, create-only via `update-ref` with the zero old-value, verifying `baseCommit` with
+      `merge-base --is-ancestor` rather than trusting it — a caller who read `list()` passes the
+      worktree's current head. `--no-verify` and a fixed identity are deliberate: a commit hook is
+      workspace code. **Five tests; nothing published, nothing applied** (§6.43)
+- [ ] CP6.4–6.6 diff, three-way apply, conflict recovery — the diff currently compares the base
+      against the *working tree*, so it cannot diff a published snapshot and dies when the worktree is
+      removed; it must become commit-to-commit. The journal now has an `apply`/`apply_merge`
+      vocabulary waiting for it, and `gitResultCodeSchema` has no `conflicted` member, which B.4 must
+      settle
 - [ ] CP6.7–6.9 the routes, the evidence, the recovery tests
 
 **CP7 — collaboration surface**
@@ -391,7 +403,14 @@ see `progress.md` §6.40)
       own bridge behind the approval gate. Tested with a fake adapter; no real provider has completed
       a run through it (E.3).
 - [ ] **Index ↔ memory drift.** The freshness resolver has an input it does not yet receive.
-- [ ] **The realtime stream ↔ the lane surface** (the extension holds a ticket; no lane consumes it).
+- [W] **The realtime stream ↔ the lane surface.** The plan's own claim that this was "a client" was
+      false: the stream emitted activity events only, and a lane append does not write one
+      (ADR-0009 §1), so no client could ever have moved a lane row. The **server** half now exists —
+      `changedAfter` as a notification read inside the same `inWorkspace` scope as `replay`, a
+      five-second overlapping watermark, `event: lane` and `ready.lanes`, and a ticket route that
+      prefers `Authorization: Bearer` over `?ticket=`. The **client** half is a method that mints a
+      ticket and tells `501` (`unsupported`, keep polling) from a malformed body. **Nothing consumes
+      the stream yet**, and the Postgres query has never executed (§6.43)
 
 ---
 
@@ -480,15 +499,19 @@ node node_modules/@biomejs/biome/bin/biome check --formatter-enabled=false .
 nothing was compiled. `live-db.mjs up` is a foreground supervisor — it belongs in its own terminal,
 and killing it stops the database.
 
-**Expected on this machine today (Windows 11, node `v22.22.2`, measured 2026-10-30 at `2d646580`,
-no `DATABASE_URL`):** unit suite **1787 tests — 1659 pass, 51 fail, 0 cancelled, 77 skip**;
-`biome check --formatter-enabled=false .` clean over **339 files**; `tsc --build --force` and `tsc
+**Expected on this machine today (Windows 11, node `v22.22.2`, measured 2026-10-30 at `dc798402`,
+no `DATABASE_URL`):** unit suite **1818 tests — 1690 pass, 51 fail, 0 cancelled, 77 skip**;
+`biome check --formatter-enabled=false .` clean over **343 files**; `tsc --build --force` and `tsc
 -p tsconfig.test.json` both exit 0. The 51 failures are the documented Windows bridge/socket/POSIX
-class — the Unix domain socket answering `EACCES`, POSIX modes, symlinks — and they pass on Linux,
-where the same commit gives 1787 — 1710 pass, 0 fail, 77 skip: 1659 + 51 = 1710. Explained, never
-weakened. **0 cancelled** is the 2026-10-28 change. `biome format` stays red on a CRLF checkout
-(`core.autocrlf=true`). **On CI (`ubuntu-latest`): all of it green** — most recently with the
-pre-E8.2 wave.
+class — the Unix domain socket answering `EACCES`, POSIX modes, symlinks, signals — 16 in
+`desktop-extension/test/bridge-client/` and 35 in `local-agent-bridge`; they pass on Linux.
+Explained, never weakened. **0 cancelled** is the 2026-10-28 change. `biome format` stays red on a
+CRLF checkout (`core.autocrlf=true`). **On CI (`ubuntu-latest`): all of it green** — most recently
+with the pre-E8.2 wave.
+
+**Run the suite per directory on this machine, not as one glob.** The single glob hung twice at ~957
+tests under parallel load, and `packages/contracts` timed out once inside a per-directory loop while
+passing alone in four seconds. A timeout is not a failure until it is re-run.
 
 **Do not report a task complete because a document says so, or because the tests that exist pass.
 Report it complete when a gate says what "done" means and that gate was checked.**
