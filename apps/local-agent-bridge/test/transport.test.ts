@@ -170,13 +170,13 @@ test("a remote the repository does not have is not_found", async (t) => {
   );
 });
 
-test("a commit the local repository does not hold is missing_object", async (t) => {
+test("a snapshot ref this repository does not hold is not_found", async (t) => {
   const remote = bare(t);
   const first = clone(t, remote);
 
   await assert.rejects(
     createGitTransportManager({ root: first.root }).push(pushPayload("b".repeat(40))),
-    (error: unknown) => error instanceof GitTransportError && error.code === "missing_object",
+    (error: unknown) => error instanceof GitTransportError && error.code === "not_found",
   );
 });
 

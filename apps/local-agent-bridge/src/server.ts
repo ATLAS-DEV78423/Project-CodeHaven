@@ -228,12 +228,6 @@ const transportFailureResponse = (
         code: "not_found",
         message: "the snapshot is not on this machine or that remote",
       };
-    case "missing_object":
-      return {
-        code: "not_found",
-        message: "the requested Git object was not found",
-        details: { gitCode: "git_missing" },
-      };
     case "stale_ref":
       return {
         code: "conflict",

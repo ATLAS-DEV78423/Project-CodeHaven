@@ -21,7 +21,7 @@ import { createGitRunner, type GitRunner } from "./worktree.ts";
  * commit, so writing it would move somebody's snapshot. It is refused rather
  * than forced, and the local snapshot stays exactly where it was.
  */
-export type TransportFailureCode = "not_found" | "missing_object" | "stale_ref" | "git_failed";
+export type TransportFailureCode = "not_found" | "stale_ref" | "git_failed";
 
 export class GitTransportError extends Error {
   readonly code: TransportFailureCode;
@@ -74,7 +74,7 @@ export class GitTransportManager {
     const ref = snapshotRefFor(payload.sessionId, payload.laneId, payload.snapshotId);
 
     const local = await this.#refAt(root, ref);
-    if (local === undefined) throw new GitTransportError("missing_object");
+    if (local === undefined) throw new GitTransportError("not_found");
     if (local !== payload.commit) throw new GitTransportError("stale_ref");
 
     const remote = await this.#remoteRefAt(root, payload.remote, ref);

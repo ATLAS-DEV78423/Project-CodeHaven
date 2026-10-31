@@ -527,4 +527,11 @@ test("a push payload carries no path, no url and no ref", () => {
   // the commit is the result, and the bridge parses ids at the frame boundary.
   const { commit: _commit, ...fetchPayload } = payload;
   assert.equal(snapshotFetchPayloadSchema.safeParse(fetchPayload).success, true);
+  for (const extra of ["path", "url", "ref", "source", "commit"]) {
+    assert.equal(
+      snapshotFetchPayloadSchema.safeParse({ ...fetchPayload, [extra]: "x" }).success,
+      false,
+      `fetch must refuse ${extra}`,
+    );
+  }
 });
