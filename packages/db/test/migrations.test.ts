@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -436,14 +437,49 @@ test("each migration file ends with a semicolon", () => {
   }
 });
 
+/**
+ * A throwaway database, for the one test that needs an EMPTY one.
+ *
+ * The shared `DATABASE_URL` database is migrated by the adapter suites, and
+ * `node --test` runs files concurrently — so "an empty database gets the
+ * schema" asserted against it races those suites, and `applied.length` is 0
+ * because they already applied every migration. Owning a database is what makes
+ * the claim true; `apps/api/test/migrate.test.ts` does the same thing for the
+ * same reason. The role needs CREATEDB, which CI grants and which is still not
+ * superuser.
+ */
+const withEmptyDatabase = async (run: (databaseUrl: string) => Promise<void>): Promise<void> => {
+  const base = DATABASE_URL as string;
+  const name = `codehaven_migrations_${randomUUID().replaceAll("-", "")}`;
+  // `create database` cannot run inside a transaction, so this is a bare `-c`
+  // rather than the driver's `--single-transaction` path.
+  const psql = (sql: string): string =>
+    execFileSync("psql", [base, "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", sql], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  psql(`create database ${name}`);
+  try {
+    const url = new URL(base);
+    url.pathname = `/${name}`;
+    await run(url.toString());
+  } finally {
+    // `with (force)` so a connection that is still winding down cannot leave a
+    // database behind to poison the next run.
+    psql(`drop database if exists ${name} with (force)`);
+  }
+};
+
 test("the migrations apply to an empty database", { skip: SKIP_REASON }, async () => {
-  const driver = createPsqlDriver({ databaseUrl: process.env.DATABASE_URL as string });
-  const result = await applyMigrations({
-    migrationsDir: path.join(import.meta.dirname, "../migrations"),
-    execute: driver.execute,
-    readApplied: driver.readApplied,
+  await withEmptyDatabase(async (databaseUrl) => {
+    const driver = createPsqlDriver({ databaseUrl });
+    const result = await applyMigrations({
+      migrationsDir: MIGRATIONS_DIR,
+      execute: driver.execute,
+      readApplied: driver.readApplied,
+    });
+    assert.ok(result.applied.length >= 2);
   });
-  assert.ok(result.applied.length >= 2);
 });
 
 test("duplicate memberships and unknown workspaces are rejected", {
