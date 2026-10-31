@@ -1364,7 +1364,7 @@ const WORKSPACE_SESSION_COMMENT_RESOLVE_TAIL = new RegExp(
 type MatchedRoute = {
   readonly key: string;
   readonly id?: string;
-  readonly params?: Readonly<{ readonly [name: string]: string; readonly snapshotId?: string }>;
+  readonly params?: Readonly<Record<string, string>>;
 };
 
 /**
@@ -3863,10 +3863,8 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           limit,
         });
         if (!result.ok) {
-          sendError(
-            response,
-            snapshotError(result.reason, "conflict" in result ? result.conflict : undefined),
-          );
+          // `list` cannot answer a conflict, so there is no reason to carry one.
+          sendError(response, snapshotError(result.reason));
           return;
         }
         // The service owns the clamp (`SNAPSHOT_PAGE_LIMIT`), and its test

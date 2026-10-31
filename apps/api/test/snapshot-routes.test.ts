@@ -267,6 +267,33 @@ test("the same idempotency key twice is one row", async (t) => {
   const retried = await post(api.snapshotsUrl, sent, author.token);
   assert.equal(retried.status, 201);
   assert.equal(asObject(asObject(retried.body).snapshot).snapshotId, sent.snapshotId);
+
+  const listed = await get(api.snapshotsUrl, author.token);
+  assert.equal(listed.status, 200);
+  const rows = asObject(listed.body).snapshots;
+  assert.ok(Array.isArray(rows));
+  assert.equal(rows.length, 1, "a retry must not store a second row");
+});
+
+test("reusing an idempotency key for a different publication is a conflict", async (t) => {
+  const api = await startApi(t);
+  const author = await api.signInAs(EDITOR, "editor");
+
+  const sent = body(author.deviceId);
+  const published = await post(api.snapshotsUrl, sent, author.token);
+  assert.equal(published.status, 201);
+
+  // The same key and snapshot id, but a different commit: not a retry, so the
+  // store refuses to overwrite the row the key already names.
+  const changed = await post(
+    api.snapshotsUrl,
+    { ...sent, commit: "3123456789abcdef0123456789abcdef01234567" },
+    author.token,
+  );
+  assert.equal(changed.status, 409);
+  const envelope = asObject(changed.body);
+  assert.equal(envelope.code, "conflict");
+  assert.equal(asObject(envelope.details).reason, "idempotency_key_reused");
 });
 
 test("a body that names another author is forbidden", async (t) => {
@@ -338,6 +365,7 @@ test("an incoherent apply outcome is refused before the store", async (t) => {
     owner.token,
   );
   assert.equal(bad.status, 400);
+  assert.equal(asObject(bad.body).code, "invalid_request");
 });
 
 // ---------------------------------------------------------------------------
@@ -347,9 +375,19 @@ test("an incoherent apply outcome is refused before the store", async (t) => {
 test("a server without the snapshot surface answers unsupported", async (t) => {
   const api = await startApi(t, { withSnapshots: false });
   const author = await api.signInAs(EDITOR, "editor");
-  const refused = await post(api.snapshotsUrl, body(author.deviceId), author.token);
-  assert.equal(refused.status, 501);
-  assert.equal(asObject(refused.body).code, "unsupported");
+  const publishBody = body(author.deviceId);
+  const applyBody = { targetLaneId: TARGET, resultCode: "ok", conflictedPaths: [] };
+  const requests: readonly (readonly [string, () => Promise<JsonResponse>])[] = [
+    ["publish", () => post(api.snapshotsUrl, publishBody, author.token)],
+    ["list", () => get(api.snapshotsUrl, author.token)],
+    ["review", () => post(api.reviewUrl(SNAPSHOT_ID), {}, author.token)],
+    ["apply", () => post(api.applyUrl(SNAPSHOT_ID), applyBody, author.token)],
+  ];
+  for (const [name, send] of requests) {
+    const refused = await send();
+    assert.equal(refused.status, 501, `${name} must answer 501`);
+    assert.equal(asObject(refused.body).code, "unsupported", `${name} must answer unsupported`);
+  }
 });
 
 test("a snapshot from another lane is not found on review", async (t) => {
@@ -365,4 +403,5 @@ test("a snapshot from another lane is not found on review", async (t) => {
     owner.token,
   );
   assert.equal(wrongLane.status, 404);
+  assert.equal(asObject(wrongLane.body).code, "not_found");
 });
