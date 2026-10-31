@@ -197,6 +197,47 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
     silent (zero rows), a write-back under the wrong context is loud (`42501`). Both were
     found by probing rather than by reading the policy text.
 
+19. **The drain's own failure path can fail, and the cost is latency rather than loss.**
+    Each row is wrapped so a throw becomes `markFailed` with `retryDelayMs(row.attempts)`,
+    or `markAbandoned` at `MAX_ATTEMPTS`; `event_missing` abandons at once, because a
+    queue row whose event is gone cannot be retried into existence. But the `markFailed`
+    inside the `catch` is itself a write, and it can throw — the batch then stops, and
+    every row still claimed behind it waits out `DRAIN_LEASE_MS` (30 s) before it is
+    claimable again. That is a latency, not a loss, and it is written down rather than
+    described as impossible: a second nested `try` would hide a queue that cannot record
+    its own failures, which is the thing worth knowing about.
+
+    A retry after a crash between the insert and the mark re-projects the same people.
+    `append`'s `"duplicate"` answer is what makes that harmless, and it is why
+    `DrainResult.notified` counts people addressed rather than rows created.
+
+20. **Task 7 was verified by mutation, and the fourth test is the one that proves it.**
+    The suite is 4/4 and the whole API 588/588 with 0 skipped, measured by the lead
+    rather than taken from the report. The claim worth testing was not the count but the
+    chain: with the `drain` call removed from the list route, tests 1, 2 and 3 fail and
+    test 4 still passes — correct, because "a caller from another workspace is refused"
+    is a 403 from `authorize` before anything is delivered. A suite where all four failed
+    would have shown a broken harness; a suite where all four passed would have shown the
+    drain was never the delivery.
+
+    The per-person guarantee is held by the second test, not by the policy text: the
+    owner's read drains and returns one row, and the editor's read of the same workspace
+    returns none. The tenant policies do not narrow to a person, so that assertion is the
+    only thing standing between "a member may read here" and "a member may read anyone's
+    list".
+
+    The acknowledgement is audited as a request, not as a row change: a second `POST` is
+    a no-op on `read_at` and a second `notification.read` audit row, which is why the test
+    asserts two. The metadata is `{ kind }` and the target id is absent — the subject id
+    would name a record, and the statement would put a memory's content into a table whose
+    retention nobody chose.
+
+    Deviation accepted: the worker edited `postgres-ports.test.ts` (which pins the exact
+    port key set and failed without `notifications`) and added a case to
+    `composition.test.ts`. The second is the only test that would catch a composition root
+    building a second `activity` instance — the silent empty list, one layer up — so it
+    asserts the identity of the ports rather than the sentence beside them.
+
 ## Tasks
 
 | # | Task | State | Commit |
@@ -207,8 +248,8 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
 | 4 | The claim protocol, and the dead backoff | done | `2b5cc7f1` |
 | 5 | The projection — one event, zero or more recipients | done | `bd50b101` |
 | 5b | The producer — a proposal reaches the queue | done | `671f3fd3` |
-| 6 | The consumer | dispatched | — |
-| 7 | The routes, and the isolation only a query can give | pending (after 6) | — |
+| 6 | The consumer | done | `000cc45c` |
+| 7 | The routes, and the isolation only a query can give | done | `805d1b4d` |
 | 8 | The evidence bundle | pending | — |
 
 Also landed outside the task list: `9116edee` (the static per-command policy test),
@@ -231,6 +272,11 @@ producer).
 - `apps/api/test/migrate.test.ts` — 5/5, 0 skipped.
 - `packages/db/test/{policies,migrations}.test.ts` — 42 tests, 38 pass, 4 fail
   (ruling 4). `notifications permits exactly append, read and acknowledge` passes.
+- `node --test "apps/api/test/**/*.test.ts"` with `DATABASE_URL` set — **588/588, 0 fail,
+  0 skipped**, measured by the lead (ruling 20), so the live adapter suites really ran.
+- `apps/api/test/notification-routes.test.ts` — 4/4. Mutated by deleting the `drain` call
+  from the list route: 1/4 pass, and the survivor is the cross-workspace 403. Restored,
+  then 4/4 again.
 - `tsc -p tsconfig.test.json` — exit 0. `biome check --formatter-enabled=false` over
   every touched file — exit 0.
 
