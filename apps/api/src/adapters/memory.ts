@@ -108,5 +108,17 @@ export const createMemoryMembershipPort = (): MemoryMembershipPort => {
     memberships,
     findMembership: async (userId, workspaceId) =>
       memberships.get(membershipKey(userId, workspaceId)),
+    // Sorted by user id, the same order the Postgres adapter's `order by
+    // user_id` produces, so a caller comparing two reads sees the same list.
+    listOwners: async (workspaceId) =>
+      [...memberships.values()]
+        .filter(
+          (entry) =>
+            entry.workspaceId === workspaceId &&
+            entry.role === "owner" &&
+            entry.removedAt === undefined,
+        )
+        .map((entry) => entry.userId)
+        .sort(),
   };
 };

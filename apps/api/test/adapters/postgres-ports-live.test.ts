@@ -295,6 +295,29 @@ test("re-adding a removed member reactivates the one row", { skip: SKIP_REASON }
   assert.equal(rows.rows[0]?.count, "1", "reactivation must not insert a second row");
 });
 
+test("listOwners returns the live owners and nobody else", { skip: SKIP_REASON }, async () => {
+  const owner = randomUUID() as UserId;
+  const workspaceId = randomUUID() as WorkspaceId;
+  await seed({ userId: owner, workspaceId, role: "owner" });
+  const editor = await addMember(workspaceId, "editor");
+  const removed = await addMember(workspaceId, "owner");
+  await ports().membershipWrites.removeMembership(
+    removed,
+    workspaceId,
+    new Date().toISOString(),
+  );
+
+  const owners = await ports().memberships.listOwners(workspaceId);
+
+  assert.deepEqual(owners, [owner]);
+  // The editor is not an approver: `memory.approve` is owner-only.
+  assert.equal(owners.includes(editor), false);
+  // A removed owner is not an owner. `removed_at` is the only signal that a
+  // membership ended, and reading it as "still a member" is the defect ADR-0002
+  // records from the device read.
+  assert.equal(owners.includes(removed), false);
+});
+
 // ---------------------------------------------------------------------------
 // Invitations — the pre-membership paths
 // ---------------------------------------------------------------------------

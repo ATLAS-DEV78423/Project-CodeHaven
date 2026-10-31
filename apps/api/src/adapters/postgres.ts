@@ -356,6 +356,24 @@ on conflict (id) do update set
       };
       return membership;
     },
+
+    listOwners: async (workspaceId) => {
+      // Inside the workspace context: `memberships` is under `force row level
+      // security`, so a read outside it returns nothing — silently, which would
+      // read as "no owners" and notify nobody.
+      const result = await inWorkspace(pool, workspaceId, (client) =>
+        client.query<{ user_id: string }>(
+          `select user_id
+   from memberships
+  where workspace_id = $1
+    and role = 'owner'
+    and removed_at is null
+  order by user_id`,
+          [workspaceId],
+        ),
+      );
+      return result.rows.map((row) => row.user_id as UserId);
+    },
   };
 
   return {

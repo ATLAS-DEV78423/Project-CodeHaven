@@ -135,6 +135,20 @@ export type MembershipPort = {
     userId: UserId,
     workspaceId: WorkspaceId,
   ) => Promise<StoredMembership | undefined>;
+  /**
+   * The live owners of one workspace.
+   *
+   * Owners, not members: `memory.approve` is owner-only
+   * (`packages/collaboration-domain/src/identity/memory-policy.ts`), so an
+   * owner is the only person a proposal can be addressed to. Asking for "all
+   * members" would return people who cannot act, and a notification nobody can
+   * act on is noise that teaches a person to ignore the list.
+   *
+   * `removed_at is null` is the whole point of a separate read. A removed
+   * member's row stays for audit, and a drain that counted it would notify
+   * someone who has no access to the memory it names.
+   */
+  readonly listOwners: (workspaceId: WorkspaceId) => Promise<readonly UserId[]>;
 };
 
 /**
