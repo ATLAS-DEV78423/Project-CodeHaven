@@ -132,6 +132,29 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
     same silent empty list, one layer up. The deviation is recorded here rather than
     smoothed over.
 
+16. **The contention test proved disjointness, not contention — measured, not suspected.**
+    `2b5cc7f1` claimed the two-`Promise.all` test "is the same contention a second
+    process produces". Forcing the suite's pool to `max: 1` left it passing, 6 rows and
+    6 distinct, with `acquire`/`release` timestamps showing the two claims running
+    strictly one after the other. At the shipped default of 10 it also rarely contended:
+    the second claim acquired its connection at 123.9 ms, after the first released at
+    3.2 ms, because a fresh physical connection costs ~120 ms while the claim takes
+    ~3 ms. Only a pre-warmed pool overlapped the windows, and there the result was still
+    correct — so the implementation was right and the test could not see it.
+
+    The replacement (`74cd3e6b`) is a lock-holder: a second transaction holds real
+    `for update` locks on three of six rows for as long as it lives, and `claimPending`
+    must return the other three under a 2 s timeout. The timeout is part of the
+    assertion because the failure it catches is a hang — without `skip locked` the claim
+    waits on the holder. A scratch probe confirmed the premise rather than assuming it:
+    plain `for update` blocked with `55P03`, `skip locked` returned three disjoint rows.
+    The old test is kept and renamed to "two drains take disjoint batches", which is
+    what it actually shows.
+
+    The lesson is the one this project keeps relearning: a test can pass for a reason
+    unrelated to its name, and the way to find out is to make the condition it claims to
+    test impossible and see whether it still passes.
+
 ## Tasks
 
 | # | Task | State | Commit |
