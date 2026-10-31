@@ -18,7 +18,11 @@ import { createPostgresPorts, type PostgresPorts } from "../../src/adapters/post
  * What is asserted here, and what each assertion is for:
  *
  * - Two concurrent claims take disjoint batches. A plain `select` would hand all
- *   six rows to both, and the event would be delivered twice.
+ *   six rows to both, and the event would be delivered twice. Disjointness, not
+ *   contention: see the lock-holder test for the half this one cannot see.
+ * - A row another transaction holds is skipped rather than waited for. This is
+ *   the only test here that depends on `for update skip locked` rather than on
+ *   how the pool happened to schedule two calls.
  * - A leased row is invisible until the lease expires, and then it comes back
  *   with no process having to notice the consumer died.
  * - A row `markFailed` moved to `'failed'` is claimable again once its
@@ -190,7 +194,7 @@ const rewind = async (workspaceId: WorkspaceId, statement: string): Promise<void
   await inWorkspace(workspaceId, (client) => client.query(statement));
 };
 
-test("two drains take disjoint batches and neither blocks", {
+test("two drains take disjoint batches", {
   skip: SKIP_REASON,
 }, async () => {
   const workspaceId = await seedWorkspace();
@@ -206,6 +210,71 @@ test("two drains take disjoint batches and neither blocks", {
   // handed all six to both.
   assert.equal(claimed.length, 6);
   assert.equal(new Set(claimed).size, 6);
+});
+
+/**
+ * The contention proof the two `Promise.all` claims above are not.
+ *
+ * Those two return six distinct ids whether or not they overlapped: run them
+ * against a pool of one connection and they serialise, and the assertion still
+ * holds. A disjoint result is also what a plain serial read-then-update
+ * produces. So they prove the claim is exclusive, not that it is concurrent.
+ *
+ * This test does not depend on the pool's scheduling at all. A second
+ * transaction holds real row locks for as long as it lives, so the claim either
+ * steps over them (`for update skip locked`) or waits on them. The failure it
+ * catches is a hang, which is why the timeout is part of the assertion and not
+ * a convenience — remove it and the test stops failing, it starts hanging.
+ */
+test("a row another transaction holds is skipped, not waited for", {
+  skip: SKIP_REASON,
+}, async () => {
+  const workspaceId = await seedWorkspace();
+  await seedEvents(workspaceId, 6);
+
+  // A separate client, holding a real row lock. Unlike two `Promise.all`
+  // claims, the lock is held for as long as this transaction lives.
+  const holder = await db().connect();
+  try {
+    await holder.query("begin");
+    // The tenant setting, or `outbox_events`' policies match nothing and the
+    // `for update` locks no rows — the same trap the rewind helper exists for.
+    await holder.query("select set_config('codehaven.workspace_id', $1, true)", [workspaceId]);
+    const locked = await holder.query<{ id: string }>(
+      `select id from outbox_events
+        where workspace_id = $1
+        order by available_at, id
+        limit 3
+          for update`,
+      [workspaceId],
+    );
+    const held = locked.rows.map((row) => row.id);
+    assert.equal(held.length, 3);
+
+    // A timeout, because the failure this test exists to catch is a hang: with
+    // `for update` instead of `for update skip locked`, the claim waits on the
+    // holder and never returns. The timer is cleared so a passing run does not
+    // leave two seconds of pending work behind.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const claimed = await Promise.race([
+      ports.activity.claimPending(workspaceId, 3, inAMinute()),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("claimPending waited on a locked row")), 2_000);
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    });
+
+    assert.equal(claimed.length, 3);
+    for (const row of claimed) {
+      assert.equal(held.includes(row.outboxId), false, "a locked row must be skipped");
+    }
+  } finally {
+    await holder.query("rollback");
+    holder.release();
+  }
 });
 
 test("a claimed row is invisible until its lease expires", {
