@@ -25,7 +25,7 @@ two gaps, then turning the result into something a stranger can install.
 | CP3 — sessions, plans, lanes, activity, comments, presence | live-proven; two servers over one database | the second desktop client |
 | CP4 — index, context, preview | index, retrieval, preview, local merge | an agent being given the package (E.3) |
 | CP5 — adapters and the lane surface | OpenCode live; Codex and Claude written, never observed; provider selectable per lane | one live probe per provider |
-| CP6 — Git worktrees, snapshots, send/receive | **local and server halves**: worktrees, snapshot commits, publish/review/apply routes, three-way apply, recovery journal | **a Git host**, and the incoming-changes surface |
+| CP6 — Git worktrees, snapshots, send/receive | **local and server halves**, plus **S3a's bare-remote transport** (`push`/`fetch`, create-only refs) | **a Git host** (S3b), and the incoming-changes surface (S2) |
 | CP7 — memory, overlap, notifications, polish | memory fabric and role policy; the realtime lane stream end to end | review queue, notifications, overlap UI, accessibility |
 | CP8 — hardening, packaging, beta | nothing | the whole ring |
 
@@ -33,8 +33,10 @@ The measured status — route count, test counts with their platform, what is `[
 written — lives in `nextsteps.md` §1, not here. This document orders what remains.
 
 **The two facts that define the distance.** (1) No agent has ever run through the product with a
-person watching. (2) No snapshot has ever moved between two machines, because nothing pushes or
-fetches. Everything below is ordered to close (1), then (2), then the beta ring.
+person watching. (2) No snapshot has ever crossed a machine boundary: a snapshot can now be pushed to
+a bare remote and fetched by a second clone (S3a, 2026-10-31), but no host adapter exists, so the
+remote is a directory on one machine. Everything below is ordered to close (1), then (2), then the
+beta ring.
 
 ---
 
@@ -131,6 +133,11 @@ exist, because nothing pushes and nothing fetches.
 create-only semantics against a bare repository; a two-clone fixture. This is the roadmap's
 "temporary bare remote" clause and it needs no hosting choice.
 
+**Landed 2026-10-31** (`f8ec0994`, `c7907676`): `refs/cosession/<session>/<lane>/<snapshot>` derived
+from the ids, a remote named rather than addressed, `stale_ref` on both sides, and
+`--force-with-lease=<ref>:` as the enforcement. Gate met per
+`docs/evidence/2026-10-31-s3a-transport.md`, which also lists what it does not prove.
+
 **S3b — one selected host adapter.** Credentials, ref namespace, compare-and-swap/lease semantics,
 branch protection, rejection, retry and cleanup; fetch into an isolated worktree only after validating
 membership, workspace identity, ref, base ancestry and snapshot metadata. **S3b cannot start before a
@@ -217,7 +224,7 @@ These are not stages. Each one blocks a claim, and most are not code.
 | **CI is green** | **red** — both PR checks fail at `pnpm install` (S0) | the allow-list fix pushed; then a green run at the new head |
 | **CI is a required check** | blocked | the branch-protection API answers `403` on this private Free-plan repo; going public, upgrading, or gating inside the workflow is a person's call |
 | **A person has seen the UI** | open | E.3, or CP8.1's two-client session; screenshots and a date |
-| **The two-client check** | open | CP8.1; S3a is its precondition |
+| **The two-client check** | open — its precondition (S3a) landed 2026-10-31 | CP8.1 |
 | **The outbox consumer** | open | S6's notification queue |
 | **A Windows story for the bridge** | open | support it, or record that Windows is not supported. The socket/POSIX failures are explained, not retired |
 | **One Git host is chosen** | open, and it blocks S3b | a product decision, then `docs/compatibility/` |

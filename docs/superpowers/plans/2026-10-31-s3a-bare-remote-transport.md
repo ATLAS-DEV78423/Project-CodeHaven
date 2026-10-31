@@ -569,7 +569,13 @@ export class GitTransportManager {
       throw new GitTransportError("stale_ref");
     }
     if (remote === undefined) {
-      const pushed = await this.#runner(["push", payload.remote, `${payload.commit}:${ref}`], root);
+      // An empty lease is Git's own "this ref must not exist": the pre-check
+      // above is the diagnosis, and this is the enforcement. Without it a ref
+      // created between the two calls could be fast-forwarded.
+      const pushed = await this.#runner(
+        ["push", `--force-with-lease=${ref}:`, payload.remote, `${payload.commit}:${ref}`],
+        root,
+      );
       if (pushed.code !== 0) throw new GitTransportError("git_failed");
     }
     return parseContract(snapshotPushResultSchema, {
@@ -786,10 +792,12 @@ git commit -m "feat: push and fetch a snapshot over a bare remote"
 ## Self-review
 
 **Spec coverage.** S3a's three clauses: a `push`/`fetch` with a ref namespace (Task 2, derived ref);
-create-only semantics (Task 2, `stale_ref` on both sides); a two-clone fixture (Task 2, first test).
-The gate's third clause — a request-recording test proving source never travels through the backend —
-is the contract strictness test in Task 1: the push payload refuses `path`, `url`, `ref` and `source`
-outright, so a request that carried source could not be built, let alone sent. The gate's "duplicate retry" is the second Task 2 test; "stale-ref refusal" is the third and
+create-only semantics (Task 2, `stale_ref` on both sides, plus the empty lease on the push); a
+two-clone fixture (Task 2, first test). The gate's third clause — a request-recording test proving
+source never travels through the backend — is met **by construction, not by a recording**: the push
+payload is a strict schema that refuses `path`, `url`, `ref` and `source`, so a source-bearing request
+cannot be built, and no API route accepts one at all. That substitution is recorded as a ruling in
+`docs/evidence/2026-10-31-s3a-transport.md` §4 rather than left implicit. The gate's "duplicate retry" is the second Task 2 test; "stale-ref refusal" is the third and
 fourth.
 
 **Not in this plan.** S3b (a host adapter) needs a person's choice; S4 (merge preview, fault

@@ -50,9 +50,9 @@ The 55 failures are the documented class: the bridge's Unix-socket suites, the e
 client, `session-file.test.ts`'s POSIX modes, and `agent-process.test.ts`'s SIGKILL escalation. The
 count moved from 54 to 55 on this machine between two runs of the same tree, which is why the number
 is measured rather than quoted: `agent-process.test.ts`'s signal test is timing-dependent on Windows.
-CI, on Linux, reports **1925 pass / 1 fail / 1 skip** at `a2e5ed73` — the one failure being
-`packages/db/test/migrations.test.ts`'s isolation defect, fixed in `a2e5ed73` itself and green on the
-next run.
+CI, on Linux, reported **1925 pass / 1 fail / 1 skip** at `6c9c84bd` — the one failure being
+`packages/db/test/migrations.test.ts`'s isolation defect, which `a2e5ed73` fixes and which is green on
+every run after it.
 
 ## 3. What the tests actually assert
 
@@ -92,6 +92,15 @@ next run.
   created in that window by another writer could be fast-forwarded. Deferred as a minor finding.
 - **Nothing was demonstrated to a person.** No snapshot has been published, pushed and fetched by a
   human watching the UI. That is S1/E.3, and it is still open.
+- **Nothing calls this yet.** No product path invokes `git.push`/`git.fetch`: the extension has no
+  command for either, and the surface has no control that would issue one. The capability is proven
+  and unreachable, which is why S2 (the incoming-changes surface) is the next slice.
+- **The gate's "request-recording test" is met by construction, not by a recording.** The roadmap
+  names a test that records requests and proves source never travels through the backend. No such
+  recording exists. What exists is stronger in one direction and weaker in another: the push payload
+  is a strict schema that refuses `path`, `url`, `ref` and `source` (so a source-bearing request
+  cannot be built), and no API route accepts a snapshot body at all (so the backend has nowhere to
+  receive one). It is weaker in that nothing observes a real request end to end. Recorded as a ruling.
 
 ## 5. Rulings recorded while closing this
 
