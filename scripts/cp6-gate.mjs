@@ -254,7 +254,7 @@ async function conflictScenario() {
     assert.equal(found.targetLaneId, LANE_B);
   });
 
-  await check("recovery: a second apply is refused as dirty_target", async () => {
+  await check("recovery: a second apply is refused as recovery_required", async () => {
     let refusal;
     try {
       await createGitApplyManager({ root }).apply(payload);
@@ -265,7 +265,10 @@ async function conflictScenario() {
       refusal instanceof GitApplyError,
       `expected a GitApplyError, got ${refusal === undefined ? "a successful result" : refusal.name}`,
     );
-    assert.equal(refusal.code, "dirty_target");
+    // The target is dirty because the first apply left a merge on disk, and the
+    // journal names this snapshot: "recovery" is the actionable state, while
+    // `dirty_target` would tell a caller to clean a worktree that is mid-merge.
+    assert.equal(refusal.code, "recovery_required");
   });
 
   await check("recovery: the conflict markers are still on disk", () => {

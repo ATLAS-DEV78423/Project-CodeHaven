@@ -2881,19 +2881,75 @@ behaviour and not the allowlist. The lane-stream gate proves the credential rule
 transition; it does not prove a real Postgres `changedAfter`, a real proxy, a real ticket lifetime, or
 a real display. Nothing publishes a snapshot to the API — CP6.7.
 
+### 6.47 The server learns a snapshot exists, and a restart names recovery
+
+**Written:** 2026-10-31, after §6.46. **Commits:** `068f67e3` (contracts), `bf59a97d` (actions),
+`1fc980fb` (migration), `3791711f` (service + memory port), `c3774795` (Postgres adapter), `faf9c3bf`
+(adapter fixes), `df457cb3` (routes), `e1c7a43a` (route fixes), `45c7cd42` (composition root),
+`e5913944` (recovery), `3558b64e` (test matcher). **Measured on Windows 11, node `v24.19.0`:** unit
+suite per directory **1922 tests — 1780 pass, 54 fail, 0 cancelled, 88 skip**; `tsc --build --force`
+and `tsc -p tsconfig.test.json` exit 0; `biome check --formatter-enabled=false .` exit 0 over **357
+files**. With `DATABASE_URL=postgres://codehaven:codehaven@127.0.0.1:55432/codehaven_test`, the live
+snapshot adapter suite is **10/10**, and `scripts/cp6-gate.mjs` is **14/14**.
+
+**The wire first.** A snapshot's server-side life is `published → reviewed → applied → merged |
+conflicted`, and the server never stores `local`: publish writes `published`. Four routes under
+`…/sessions/:sessionId/lanes/:laneId/snapshots` answer through `snapshotResultSchema` /
+`snapshotListResultSchema`; there is no second DTO, because a second mapping beside the contract is
+the drift this repository has already paid for. A conflict is `409` with `details.reason` from the
+contract's closed set; a deployment without the port group answers `501` on all four routes before
+it authenticates. `authorId`/`deviceId` must equal the caller's, and an author cannot review their
+own snapshot — the design's risk table named self-acceptance, so the refusal is a test, not a
+convention. Review and apply are audited; publish is not.
+
+**The store second.** `postgres-snapshots.ts` uses conditional UPDATEs (`where state = …`) as the
+serialization point and `on conflict do nothing` plus a re-read on zero rows, because the primary key
+is global while another tenant's row is invisible: catching `23505` would report a different tenant's
+collision. A duplicate is decided by evidence columns — `reviewed_by` for review,
+`applied_lane_id` + `applied_result` for apply — not by "the row exists". Ten live cases cover the
+happy paths, the retries, and every refusal; the plan's amendment (`5e1083f9`) is where the
+key-before-id order and the evidence comparisons were fixed before implementation.
+
+**Recovery third.** The bridge wrote its journal record before `merge --no-commit` and left it on a
+conflict, but the next apply only saw dirt and said `dirty_target`; a crash mid-merge reached the
+socket as `internal`. `#requireClean` now reads the journal for the exact four-field scope when the
+target is dirty: a record means `recovery_required`, its absence still means `dirty_target`. The
+apply mapper carries that as `409 conflict` / `git_recovery_required`. The other two mappers keep
+their `internal` arm — those are different situations, and the plan said so.
+
+**Two rulings worth keeping.** `publish` does not consult `lanes.left_at`: publishing records work
+already committed, the conflict set has no `lane_left`, and the memory adapter never read it — a
+Postgres-only refusal would be divergence, not safety. And the CP6.9 checkpoint here is the
+*server* one; the incoming-changes UI is out of scope and remains open in `nextsteps.md`.
+
+**The gate moved with the contract.** `cp6-gate.mjs` asserted the second apply was `dirty_target`;
+after C.9 that check printed **FAIL 13/14** (`actual 'recovery_required'`, `expected
+'dirty_target'`), and the expectation moved rather than the code. The bundle quotes the red and the
+green. `apply-recovery.test.ts` carried the same superseded expectation and was re-asserted —
+same inputs, stronger test.
+
+**What this does not prove.** The bridge's `409` wire assertion is **not observed here**: it binds a
+Unix socket and fails `EACCES`, like the 54 before it. The route suite's "second client" is a second
+token in one process, not a second machine; there is no Git host, so source cannot be fetched. No
+display paints a published snapshot. Concurrent publishers were not raced, the `on conflict do
+nothing` re-read branch was not reached in the live suite, and `conflictedPaths` have no server
+column — the local journal owns them. `merged` stays unreachable by design.
+
 ---
 
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**Two measurements are current, and neither is the other.** §6.41 is the newest **Windows** run
-(2026-10-30, `2d646580`, no `DATABASE_URL`): 1787 unit tests — 1659 pass, 51 fail, 0 cancelled,
-77 skipped. §6.40 is the newest **Linux** run (2026-10-29, `66d63f44`): 1787 — 1710 pass, 0 fail,
-77 skipped with no `DATABASE_URL`, and 1785 pass, 1 fail, 1 skip with Docker PostgreSQL 16, the
-failure being the known `migrations.test.ts` isolation one; 60/60 integration (last run 2026-10-29,
-before an extension-only commit); `tsc` clean in both forms; `biome check --formatter-enabled=false`
-clean. The two agree on the total and disagree only on the 51, which is the platform.
+**Two measurements are current, and neither is the other.** §6.47 is the newest **Windows** run
+(2026-10-31, `3558b64e`, no `DATABASE_URL`): 1922 unit tests — 1780 pass, 54 fail, 0 cancelled,
+88 skipped; with `DATABASE_URL`, the live snapshot adapter is 10/10 and the CP6 gate 14/14. §6.40 is
+the newest **Linux** run (2026-10-29, `66d63f44`): 1787 — 1710 pass, 0 fail, 77 skipped with no
+`DATABASE_URL`, and 1785 pass, 1 fail, 1 skip with Docker PostgreSQL 16, the failure being the known
+`migrations.test.ts` isolation one; 60/60 integration (last run 2026-10-29, before an extension-only
+commit); `tsc` clean in both forms; `biome check --formatter-enabled=false` clean. The Linux run
+predates this slice; the 54 Windows failures are still the socket/POSIX class, and the 10 new skips
+are the live adapter without a database.
 §6.39's 2026-10-28 Windows table is kept below because it is the wave's own record and the comparison
 is the point — the delta is in §6.40.
 

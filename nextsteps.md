@@ -1,10 +1,9 @@
 # Next steps — the roadmap, and what is actually done
 
 **Written:** 2026-10-26 · **Re-audited:** 2026-10-27 (§6.38 of `progress.md`) · **Updated:**
-2026-10-30, after CP5.7's detection half (§6.42), CP6.3–6.6 (§6.43–6.45) and the CP7 stream client
-landed · **Baseline for the newest numbers:** the `cp5.7-lane-manifest` head after `b565f47f`, measured
-per directory on Windows/Node 24 · **Branch:** `cp5.7-lane-manifest`; `e8.2-first-watched-run` is
-merged into `main` at `f51694cf` and pushed
+2026-10-31, after CP6.7–6.9 (§6.47) · **Baseline for the newest numbers:** the
+`cp5.7-lane-manifest` head at `3558b64e`, measured per directory on Windows/Node 24 · **Branch:**
+`cp5.7-lane-manifest`; `e8.2-first-watched-run` is merged into `main` at `f51694cf` and pushed
 **Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
 by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md` (**the plan for what
 comes next**) · `docs/evidence/` (one bundle per closed gate) ·
@@ -38,10 +37,11 @@ launch that consumes a ready lane-start handoff.
 | Measure | Value |
 |---|---|
 | Packages / apps | 7 / 3 |
-| API routes | **55** |
-| Migrations | **15** (RLS on every tenant table) |
-| Test files | **153** (142 in packages+apps, 11 in `tests/`) |
-| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, per directory, measured 2026-10-30 on `cp5.7-lane-manifest`** | **1860 — 1728 pass, 54 fail, 0 cancelled, 78 skip** |
+| API routes | **59** |
+| Migrations | **16** (RLS on every tenant table) |
+| Test files | **157** (146 in packages+apps, 11 in `tests/`) |
+| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, per directory, measured 2026-10-31 at `3558b64e`** | **1922 — 1780 pass, 54 fail, 0 cancelled, 88 skip** |
+| Unit suite — **prior measurement, Windows, Node `v24.19.0`, per directory, 2026-10-30** | **1860 — 1728 pass, 54 fail, 0 cancelled, 78 skip** |
 | Unit suite — **prior baseline, Windows, Node `v22.22.2`, single glob, `2d646580`** | **1787 — 1659 pass, 51 fail, 0 cancelled, 77 skip** |
 | The 54 failures | the 51 documented socket/POSIX failures **plus three new socket-dependent wire tests** for B.5 (`server.test.ts` ×2, `client.test.ts` ×1), which pass only on Linux |
 | Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1787 — 1710 pass, 0 fail, 77 skip** (2026-10-29, node `v26.7.0`); not re-run at this head |
@@ -52,7 +52,7 @@ launch that consumes a ready lane-start handoff.
 | Integration — **Linux CI** | 60 — 60 pass |
 | Editor-hosted smoke tests | **4 — pass under Xvfb in CI** |
 | CI | **green** — `40262947619`, `40263288036`; **not a required check**. The branch merged into `main` at `f51694cf`; the wave after that is on `cp5.7-lane-manifest` and has not been pushed |
-| ADRs / evidence bundles | 9 / **15** |
+| ADRs / evidence bundles | 9 / **16** |
 | MVP by scope | **~55%** — and **0% demonstrated end to end** |
 
 **The unit-suite rows are the same command on different platforms, and that is the point.** Earlier
@@ -298,8 +298,16 @@ observed**, and neither is selected by the product yet)
       `createSnapshot` / `applySnapshot` on the client, with a conflict returned as a result rather
       than an error envelope. **Written and typechecked; the three wire tests fail on Windows at
       `listen EACCES` and are unproven on this platform — CI/Linux is the arbiter**
-- [ ] CP6.7–6.9 the API routes, the publish/review/applied state transitions, and the live recovery
-      tests — an apply is local-only today; nothing tells the server a snapshot exists
+- [P] **CP6.7–6.9 the server learns a snapshot** — four routes under
+      `…/sessions/:sessionId/lanes/:laneId/snapshots` (publish `201`, list `200`, review/apply `200`,
+      conflicts `409` with `details.reason`, no group `501`); the composition root passes the shared
+      Postgres ports; the adapter's publish/dedupe/id-reuse/review/apply transitions are **live-proven
+      on PostgreSQL 16 (10/10)**; and a target left mid-merge answers `recovery_required`, which the
+      bridge now maps to `409` instead of `internal`. Gate: `scripts/cp6-gate.mjs` **14/14**;
+      evidence `docs/evidence/2026-10-31-cp6.7-6.9-snapshot-publish.md`. **Not proven:** a second
+      machine exchanging source (no Git host), the bridge socket mapping on Windows (`EACCES`; Linux
+      is the arbiter), a display for a published snapshot, and concurrent publishers. The CP6.9
+      incoming-changes UI is still open
 
 **CP7 — collaboration surface**
 - [ ] the memory review-queue UI
@@ -449,7 +457,7 @@ into the four seams that actually block it.
 |---|---|---|---|
 | **1** | **CP5.5** ∥ CP5.7 ∥ CP6.1–6.2 | a real provider, a surface, a worktree — they share no files | **landed, with four seams unplugged (§6.38)** |
 | **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **18/19 tasks landed**; **E.3 open and manual**, and nothing else blocks it: the replay, `accountPorts` and the seed's lane are landed and proven over HTTP (§6.40) |
-| **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | **CP6.3–6.6 landed; the reviewer scenario passes 14/14**; CP6.7–6.9 open; CP5.6's gate is still a live probe, not a test |
+| **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | **CP6.3–6.9 landed; the reviewer scenario passes 14/14 and the live adapter 10/10**; CP5.6's gate is still a live probe, not a test; CP6.9's UI is open |
 | **4** | CP7 | the collaboration loop, on real lanes and real Git | **the lane stream is client-complete and its gate is 7/7**; the memory review queue and notifications are open |
 | **5** | CP8 | hardening, two clients, release | a stranger can install it |
 
@@ -468,18 +476,19 @@ into the four seams that actually block it.
 3. **A real email provider.** The identity group's delivery port is a recorder, so a deployment with
    `NODE_ENV=production` and a key is refused at startup rather than promising a code it cannot send.
    Choosing the provider is a product decision, not a wiring task.
-4. **CP6.7–6.9 — the server learns a snapshot exists.** The local loop is complete: a snapshot, a
-   commit-to-commit diff, a three-way apply that commits nothing, and a journal a later process can
-   read. What is missing is the other end: nothing publishes a local snapshot to the API, so no
-   second machine can obtain one and the `published → reviewed → applied` transitions have no
-   producer. This is the largest remaining product gap before two people can move code.
+4. **CP6.9's incoming-changes surface (newly next).** The server now stores a published snapshot and
+   its transitions, but nothing paints one: no editor view shows that a peer's snapshot exists, what
+   the target lane still needs to apply, or the local journal record a restart left behind. The CP6.7
+   evidence bundle names this as the remaining gap in the slice; it needs a display, so E.3 comes
+   first.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
 every number with its platform), the approval gate at the process port (A.1, A.2, B.1), the API
 composition root and the schema path (D.0, D.1), CP5.5's honesty lane (X.1, X.2), the whole-branch
 review and the checkpoint A bundle, E8.2's launch, producer, seed, durable port, surface and identity
-tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2, E.2b, P.1), **CP6.3–6.6 and their bridge commands**, and
-**CP7's realtime lane stream end to end, including its gate**.
+tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2, E.2b, P.1), **CP6.3–6.9 (the Git loop, the snapshot
+publish/review/apply routes, and live recovery)**, and **CP7's realtime lane stream end to end,
+including its gate**.
 
 ---
 
