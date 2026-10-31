@@ -20,7 +20,7 @@ export interface BadgeProps {
 export const Badge = ({ tone = "neutral", children, className }: BadgeProps) => (
   <span
     className={cn(
-      "inline-flex items-center rounded-full px-2 py-[3px] text-[10.5px] font-medium uppercase tracking-[0.06em]",
+      "inline-flex items-center rounded-full px-2 py-[3px] text-[11px] font-medium uppercase tracking-[0.06em]",
       TONE[tone],
       className,
     )}

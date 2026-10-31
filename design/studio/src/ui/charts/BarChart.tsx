@@ -22,7 +22,7 @@ export function BarChart({ values, label, className }: BarChartProps) {
             style={{ height: `${Math.max(4, (value / max) * 100)}%` }} />
         ))}
       </ul>
-      <p className="mt-1 flex justify-between text-[10px] tabular-nums text-fg-4">
+      <p className="mt-1 flex justify-between text-[11px] tabular-nums text-fg-4">
         <span>{label}</span>
         <span>{values.at(-1)}</span>
       </p>

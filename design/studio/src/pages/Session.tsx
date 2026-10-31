@@ -132,9 +132,9 @@ export const Session = () => {
             </p>
           </div>
           <div className="shrink-0">
-            <p className="mb-1 text-right text-[10.5px] uppercase tracking-[0.06em] text-fg-4">codehaven.provider</p>
+            <p className="mb-1 text-right text-[11px] uppercase tracking-[0.06em] text-fg-4">codehaven.provider</p>
             <AiModelSelector models={PROVIDER_MODELS} defaultValue={{ model: "codex", effort: NO_EFFORT.id }} />
-            <p className="mt-1 text-right font-mono text-[10.5px] text-fg-4">
+            <p className="mt-1 text-right font-mono text-[11px] text-fg-4">
               {PROVIDER_MODELS.map((model) => model.id).join(" · ")}
             </p>
           </div>
@@ -161,7 +161,7 @@ export const Session = () => {
                   <span className={lane.state === "running" ? "text-[11px] text-success" : "text-[11px] text-warning"}>
                     {lane.state === "running" ? "Running" : "waiting"}
                   </span>
-                  <span className="ml-auto truncate font-mono text-[10.5px] text-fg-4">
+                  <span className="ml-auto truncate font-mono text-[11px] text-fg-4">
                     {lane.worktree} · {lane.commit}
                   </span>
                 </li>

@@ -277,7 +277,7 @@ export const SidebarSection = ({
 }) => (
   <section className="px-2 py-2">
     <div className="flex items-center justify-between px-1.5 py-1">
-      <h3 className="text-[10.5px] font-medium uppercase tracking-[0.07em] text-fg-4">{title}</h3>
+      <h3 className="text-[11px] font-medium uppercase tracking-[0.07em] text-fg-4">{title}</h3>
       {action}
     </div>
     <div className="mt-0.5 flex flex-col gap-px">{children}</div>
@@ -309,7 +309,7 @@ export const SidebarRow = ({
     {icon !== undefined && <span className="shrink-0 text-fg-4">{icon}</span>}
     <span className="truncate">{label}</span>
     {detail !== undefined && (
-      <span className="ml-auto shrink-0 text-[10.5px] text-fg-4">{detail}</span>
+      <span className="ml-auto shrink-0 text-[11px] text-fg-4">{detail}</span>
     )}
     {tone !== undefined && (
       <span
