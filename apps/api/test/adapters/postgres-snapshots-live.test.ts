@@ -10,9 +10,10 @@ import type {
   UserId,
   WorkspaceId,
 } from "@codehaven/contracts";
-import { Pool, type PoolClient } from "pg";
+import { Pool } from "pg";
 import { applyMigrations } from "../../../../packages/db/src/index.ts";
 import { createPostgresPorts, type PostgresPorts } from "../../src/adapters/postgres.ts";
+import { inWorkspace } from "../../src/adapters/postgres-context.ts";
 import { createPostgresSnapshotPort } from "../../src/adapters/postgres-snapshots.ts";
 
 /**
@@ -68,26 +69,6 @@ const admin = (): Pool => {
 };
 
 const ports = (): PostgresPorts => createPostgresPorts({ pool: db() });
-
-/** Run statements with the tenant context set, the way the adapter does. */
-const inWorkspace = async <T>(
-  workspaceId: WorkspaceId,
-  run: (client: PoolClient) => Promise<T>,
-): Promise<T> => {
-  const client = await db().connect();
-  try {
-    await client.query("begin");
-    await client.query("select set_config('codehaven.workspace_id', $1, true)", [workspaceId]);
-    const result = await run(client);
-    await client.query("commit");
-    return result;
-  } catch (error) {
-    await client.query("rollback");
-    throw error;
-  } finally {
-    client.release();
-  }
-};
 
 before(async () => {
   if (DATABASE_URL === undefined) {
@@ -414,7 +395,7 @@ test("review and apply are conditional transitions", { skip: SKIP_REASON }, asyn
 
   // Read the columns directly: the contract cannot see the reviewer, and a
   // transition that forgot to stamp it must fail here.
-  const row = await inWorkspace(scope.workspaceId, async (client) => {
+  const row = await inWorkspace(db(), scope.workspaceId, async (client) => {
     const result = await client.query<{ reviewed_by: string; state: string }>(
       "select reviewed_by, state from snapshots where id = $1",
       [snapshot.snapshotId],
@@ -457,7 +438,7 @@ test("review and apply are conditional transitions", { skip: SKIP_REASON }, asyn
   assert.equal(applied?.status, "recorded");
   assert.equal(applied?.status === "recorded" ? applied.snapshot.state : "", "conflicted");
 
-  const evidence = await inWorkspace(scope.workspaceId, async (client) => {
+  const evidence = await inWorkspace(db(), scope.workspaceId, async (client) => {
     const result = await client.query<{ applied_lane_id: string; applied_result: string }>(
       "select applied_lane_id, applied_result from snapshots where id = $1",
       [snapshot.snapshotId],
@@ -570,7 +551,7 @@ test("an ok apply records the applied state with its evidence", { skip: SKIP_REA
   assert.equal(applied?.status, "recorded");
   assert.equal(applied?.status === "recorded" ? applied.snapshot.state : "", "applied");
 
-  const evidence = await inWorkspace(scope.workspaceId, async (client) => {
+  const evidence = await inWorkspace(db(), scope.workspaceId, async (client) => {
     const result = await client.query<{ applied_lane_id: string; applied_result: string }>(
       "select applied_lane_id, applied_result from snapshots where id = $1",
       [snapshot.snapshotId],
@@ -589,4 +570,25 @@ test("a lane in another workspace cannot publish into this one", { skip: SKIP_RE
     metadata: publication(other, { workspaceId: scope.workspaceId }) as never,
   });
   assert.equal(result, undefined);
+});
+
+test("a published row cannot carry apply evidence", { skip: SKIP_REASON }, async () => {
+  const scope = await seed();
+  const port = createPostgresSnapshotPort(db());
+  const snapshot = publication(scope);
+  await port.publish({ metadata: snapshot as never });
+
+  // The CHECK is the table's second declaration of the state machine: an
+  // UPDATE that stamps apply evidence on a published row is refused by the
+  // database, not only by the adapter's conditional UPDATE. 23514 is
+  // `check_violation`.
+  await assert.rejects(
+    inWorkspace(db(), scope.workspaceId, async (client) => {
+      await client.query("update snapshots set applied_lane_id = $2 where id = $1", [
+        snapshot.snapshotId,
+        scope.targetLaneId,
+      ]);
+    }),
+    (error: unknown) => (error as { code?: string }).code === "23514",
+  );
 });

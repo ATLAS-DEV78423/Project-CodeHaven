@@ -728,7 +728,10 @@ test("snapshots stores the state machine with its evidence", () => {
   );
   assert.match(body, /unique \(lane_id, idempotency_key\)/);
   assert.match(body, /check \(char_length\(idempotency_key\) between 1 and 128\)/);
-  assert.match(body, /check \(state <> 'published' or \(reviewed_at is null and applied_at is null\)\)/);
+  assert.match(
+    body,
+    /check \(state <> 'published' or \(reviewed_at is null and applied_at is null and applied_lane_id is null and applied_result is null\)\)/,
+  );
   assert.match(body, /check \(state <> 'reviewed' or reviewed_at is not null\)/);
   assert.match(
     body,

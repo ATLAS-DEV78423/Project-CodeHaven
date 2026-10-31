@@ -16,6 +16,13 @@ import {
   worktreeRemovePayloadSchema,
   worktreeRemoveResultSchema,
 } from "../src/git.ts";
+import {
+  applyOutcomeAgrees,
+  snapshotApplyRecordPayloadSchema,
+  snapshotListResultSchema,
+  snapshotPublishPayloadSchema,
+  snapshotResultSchema,
+} from "../src/index.ts";
 
 const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 const SESSION = "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
@@ -388,14 +395,6 @@ test("a worktree record cannot name an apply target", () => {
     false,
   );
 });
-
-import {
-  applyOutcomeAgrees,
-  snapshotApplyRecordPayloadSchema,
-  snapshotListResultSchema,
-  snapshotPublishPayloadSchema,
-  snapshotResultSchema,
-} from "../src/index.ts";
 
 const PUBLISHED = {
   snapshotId: "7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",

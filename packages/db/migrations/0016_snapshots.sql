@@ -14,7 +14,7 @@
 --
 -- THE STATE MACHINE IS STRUCTURAL, NOT ADVICE
 --
---   published              reviewed_at and applied_at are null
+--   published              reviewed_at, applied_at, applied_lane_id and applied_result are null
 --   reviewed               reviewed_at is set
 --   applied / conflicted   applied_at, the target lane and a result are set
 --   merged                 reviewed, applied to a target lane, applied_result = 'ok'
@@ -70,7 +70,7 @@ create table snapshots (
   applied_lane_id uuid references lanes(id) on delete no action,
   applied_result text check (applied_result in ('ok', 'conflicted')),
   unique (lane_id, idempotency_key),
-  check (state <> 'published' or (reviewed_at is null and applied_at is null)),
+  check (state <> 'published' or (reviewed_at is null and applied_at is null and applied_lane_id is null and applied_result is null)),
   check (state <> 'reviewed' or reviewed_at is not null),
   check (state in ('published', 'reviewed') or reviewed_at is not null),
   check (state <> 'applied' or (applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'ok')),
