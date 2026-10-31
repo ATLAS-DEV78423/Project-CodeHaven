@@ -883,7 +883,13 @@ export type ActivityAppendResult =
   | { readonly status: "event-id-reused"; readonly event: StoredActivityEvent }
   | { readonly status: "session-sequence"; readonly expected: number };
 
-/** A queued delivery. `pending` is the only status a drain looks at. */
+/**
+ * A queued delivery.
+ *
+ * `pending` and `failed` are the two a drain looks at: a failure is a retry
+ * schedule, not a terminal state, so a row that failed is due again once its
+ * `availableAt` passes. `delivered` and `abandoned` are terminal.
+ */
 export type OutboxStatus = "pending" | "delivered" | "failed" | "abandoned";
 
 /** One outbox row, shaped like `outbox_events`. */
@@ -896,6 +902,15 @@ export type StoredOutboxEvent = {
   readonly availableAt: string;
   readonly deliveredAt?: string;
   readonly lastErrorCode?: string;
+  /**
+   * The lease a drain holds on this row, absent when nobody holds one.
+   *
+   * It is a timestamp rather than a `'claimed'` status because a status would
+   * need a reaper to un-stick it: a consumer that died mid-delivery would hold
+   * the row forever. A lease expires on its own, so the recovery path is time
+   * passing and no process has to notice the death.
+   */
+  readonly claimedUntil?: string;
   readonly createdAt: string;
 };
 
@@ -967,6 +982,38 @@ export type ActivityPort = {
     outboxId: string,
     errorCode: string,
     availableAt: string,
+  ) => Promise<boolean>;
+  /**
+   * Take a lease on up to `limit` rows that are due.
+   *
+   * `select … for update skip locked` is what lets two drains take disjoint
+   * batches: each row is locked as it is chosen, and a row another transaction
+   * holds is skipped rather than waited for. The lease then covers the window
+   * after this statement commits and before the row is marked — the window in
+   * which the row is owned by a process that might die.
+   *
+   * `status in ('pending', 'failed')` and `available_at <= now()` together are
+   * the retry: `markFailed` writes `'failed'`, so a drain that asked for
+   * `'pending'` alone would never see a failed row again and `available_at`
+   * would be a column nothing reads.
+   */
+  readonly claimPending: (
+    workspaceId: WorkspaceId,
+    limit: number,
+    leaseUntil: string,
+  ) => Promise<readonly StoredOutboxEvent[]>;
+  /**
+   * Give up on a row permanently.
+   *
+   * `attempts` has no ceiling in the table, and a consumer that keeps failing on
+   * one event would otherwise retry it every five seconds for the life of the
+   * process. `abandoned` is the state that ends that, and it exists in the CHECK
+   * since 0010 with no writer until now.
+   */
+  readonly markAbandoned: (
+    workspaceId: WorkspaceId,
+    outboxId: string,
+    errorCode: string,
   ) => Promise<boolean>;
 };
 

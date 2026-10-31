@@ -48,18 +48,19 @@ import { inWorkspace } from "./postgres-context.ts";
  * therefore asks the store: `payload = $7::jsonb` is jsonb's own equality, and
  * `is not distinct from` handles the nullable session and its number.
  *
- * THE OUTBOX HAS NO CLAIM PROTOCOL, ON PURPOSE (D6's fourth debt, named)
+ * THE OUTBOX CLAIM, AND WHY IT IS ONE STATEMENT
  *
- * `append` writes the queue row; `markDelivered` and `markFailed` move it. No
- * statement here *claims* a batch of pending rows, because with one process
- * there is nothing to claim against — a single drain sees every row. The moment
- * there is a second process, a plain `select ... where status = 'pending'`
- * would hand the same row to both and the queue would deliver an event twice.
- * The answer then is `select ... for update skip locked`, which lets two
- * drains take disjoint batches without blocking each other. That is a decision
- * for the process that needs it, not one to install ahead of a consumer that
- * does not exist; writing it now would be a claim protocol no test could
- * distinguish from the plain read.
+ * `append` writes the queue row; `claimPending` leases a batch; `markDelivered`,
+ * `markFailed` and `markAbandoned` move it. The claim is a single `update … where
+ * id in (select … for update skip locked)`, not a select followed by an update:
+ * a split would let a second drain take the same rows in between, and the queue
+ * would deliver an event twice. `skip locked` is inside the subquery because that
+ * is where the rows are chosen — the outer update then cannot re-choose them, and
+ * two drains take disjoint batches without blocking each other.
+ *
+ * The lease is a column, not a `'claimed'` status, because a status needs a
+ * reaper to un-stick it and a consumer that died mid-delivery would hold the row
+ * forever. `claimed_until` expires on its own (migration 0018).
  */
 
 type EventRow = {
@@ -110,11 +111,12 @@ type OutboxRow = {
   readonly available_at: Date;
   readonly delivered_at: Date | null;
   readonly last_error_code: string | null;
+  readonly claimed_until: Date | null;
   readonly created_at: Date;
 };
 
 const OUTBOX_COLUMNS = `id, workspace_id, event_id, status, attempts, available_at, delivered_at,
-       last_error_code, created_at`;
+       last_error_code, claimed_until, created_at`;
 
 const toStoredOutboxEvent = (row: OutboxRow): StoredOutboxEvent => ({
   outboxId: row.id,
@@ -125,6 +127,7 @@ const toStoredOutboxEvent = (row: OutboxRow): StoredOutboxEvent => ({
   availableAt: row.available_at.toISOString(),
   ...(row.delivered_at === null ? {} : { deliveredAt: row.delivered_at.toISOString() }),
   ...(row.last_error_code === null ? {} : { lastErrorCode: row.last_error_code }),
+  ...(row.claimed_until === null ? {} : { claimedUntil: row.claimed_until.toISOString() }),
   createdAt: row.created_at.toISOString(),
 });
 
@@ -306,11 +309,12 @@ values ($1, $2, $3, 'pending', 0, $4, $4)`,
     markDelivered: async (workspaceId, outboxId, at) => {
       // `status <> 'delivered'` keeps it idempotent: a second delivery of the
       // same row changes nothing and reports `false`, so a drain that retried
-      // after a dropped response learns it already succeeded.
+      // after a dropped response learns it already succeeded. The lease is
+      // cleared with the status: a finished row must not carry one.
       const result = await inWorkspace(pool, workspaceId, (client) =>
         client.query<{ id: string }>(
           `update outbox_events
-   set status = 'delivered', delivered_at = $3
+   set status = 'delivered', delivered_at = $3, claimed_until = null
  where workspace_id = $1 and id = $2 and status <> 'delivered'
  returning id`,
           [workspaceId, outboxId, at],
@@ -331,10 +335,58 @@ values ($1, $2, $3, 'pending', 0, $4, $4)`,
    set status = 'failed',
        attempts = attempts + 1,
        last_error_code = $3,
-       available_at = $4
+       available_at = $4,
+       claimed_until = null
  where workspace_id = $1 and id = $2 and status <> 'delivered'
  returning id`,
           [workspaceId, outboxId, errorCode, availableAt],
+        ),
+      );
+      return result.rowCount === 1;
+    },
+
+    claimPending: async (workspaceId, limit, leaseUntil) => {
+      // One statement, so the choice and the lease are atomic: a select followed
+      // by an update would let a second drain take the same rows in between.
+      // `for update skip locked` is inside the subquery because that is where
+      // the rows are chosen; the outer update then cannot re-choose them.
+      const result = await inWorkspace(pool, workspaceId, (client) =>
+        client.query<OutboxRow>(
+          `update outbox_events
+              set claimed_until = $3
+            where id in (
+              select id
+                from outbox_events
+               where workspace_id = $1
+                 and status in ('pending', 'failed')
+                 and available_at <= now()
+                 and (claimed_until is null or claimed_until <= now())
+               order by available_at, id
+               limit $2
+                 for update skip locked
+            )
+          returning ${OUTBOX_COLUMNS}`,
+          [workspaceId, limit, leaseUntil],
+        ),
+      );
+      return result.rows.map(toStoredOutboxEvent);
+    },
+
+    markAbandoned: async (workspaceId, outboxId, errorCode) => {
+      // Terminal, and the lease goes with it: a row nobody may claim again has
+      // no business holding one. `status <> 'delivered'` because an abandoned
+      // row keeps `delivered_at` null — the table's paired check would refuse
+      // the write anyway, and reporting `false` is the honest answer.
+      const result = await inWorkspace(pool, workspaceId, (client) =>
+        client.query<{ id: string }>(
+          `update outbox_events
+              set status = 'abandoned',
+                  attempts = attempts + 1,
+                  last_error_code = $3,
+                  claimed_until = null
+            where workspace_id = $1 and id = $2 and status <> 'delivered'
+          returning id`,
+          [workspaceId, outboxId, errorCode],
         ),
       );
       return result.rowCount === 1;
