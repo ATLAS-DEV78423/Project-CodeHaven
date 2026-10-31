@@ -116,6 +116,22 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
     engine that owns the session. A proposal is a workspace-level fact, so it takes only
     a `workspace_sequence`.
 
+14. **A test that proves the queue fills, not that the drain works.** Task 5b's test reads
+    back exactly one pending outbox row after `POST …/memories`, then asserts the row's
+    `findEvent` is type `memory.proposed`, that `memoryContentPayloadSchema` accepts its
+    payload, and that `sessionId` is undefined. That last assertion is the one that would
+    have caught a session-bound event, which the table's paired check would reject
+    anyway — but only at insert time, in a live test, not on a machine without a
+    database.
+
+15. **A worker touched a file outside its brief, and it was right to.** Task 5b's brief
+    listed five files; `tsc` named `tests/integration/context/no-source-egress.test.ts`
+    because it constructs `MemoryPorts`. The fix is correct and better than the minimum:
+    it shares ONE `activity` instance between `sessionPorts` and `memoryPorts`, because
+    two instances would publish the proposal into a queue the drain never reads — the
+    same silent empty list, one layer up. The deviation is recorded here rather than
+    smoothed over.
+
 ## Tasks
 
 | # | Task | State | Commit |
@@ -125,15 +141,16 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
 | 3 | `listOwners` — a membership read that did not exist | done | `d6ee2249` |
 | 4 | The claim protocol, and the dead backoff | done | `2b5cc7f1` |
 | 5 | The projection — one event, zero or more recipients | done | `bd50b101` |
-| 5b | The producer — a proposal reaches the queue | dispatched | — |
-| 6 | The consumer | pending (after 5b) | — |
+| 5b | The producer — a proposal reaches the queue | done | `671f3fd3` |
+| 6 | The consumer | dispatched | — |
 | 7 | The routes, and the isolation only a query can give | pending (after 6) | — |
 | 8 | The evidence bundle | pending | — |
 
 Also landed outside the task list: `9116edee` (the static per-command policy test),
 `2b2df28d` (Task 7 plan amendment), `d94e649f` (the two fixture corrections),
 `84f51b67` (the Task 6 context-helper amendment), `c3b6af1d` (Task 5b added to the
-plan).
+plan), `a64d7558` (owners once per drain), `ceb7b107` (Task 7 seeds through the
+producer).
 
 ## Gates run so far
 
@@ -142,6 +159,10 @@ plan).
 - `apps/api/test/adapters/postgres-ports-live.test.ts` — 35/35, 0 skipped.
 - `apps/api/test/adapters/postgres-outbox-live.test.ts` — 5/5, 0 skipped.
 - `apps/api/test/collaboration-activity.test.ts` — 13/13.
+- `apps/api/test/memory-routes.test.ts` — 14/14, including the new queue test.
+- `packages/memory-core/test/**` — 76/76.
+- `tests/integration/context/**` — 2/2.
+- `apps/api/test/memory-agent-start-live.test.ts` — 1/1, 0 skipped (live).
 - `apps/api/test/migrate.test.ts` — 5/5, 0 skipped.
 - `packages/db/test/{policies,migrations}.test.ts` — 42 tests, 38 pass, 4 fail
   (ruling 4). `notifications permits exactly append, read and acknowledge` passes.
