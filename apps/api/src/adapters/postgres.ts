@@ -21,6 +21,7 @@ import type {
   RepositoryLinkPort,
   SessionPort,
   SessionPorts,
+  SnapshotPort,
   StoredDevice,
   StoredMembership,
   TokenPort,
@@ -36,6 +37,7 @@ import { createPostgresMemoryPort } from "./postgres-memory-fabric.ts";
 import { createPostgresPlanPort } from "./postgres-plan.ts";
 import { createPostgresPresencePort } from "./postgres-presence.ts";
 import { createPostgresSessionPorts } from "./postgres-sessions.ts";
+import { createPostgresSnapshotPort } from "./postgres-snapshots.ts";
 import { createPostgresWorkspacePort } from "./postgres-workspaces.ts";
 
 /**
@@ -136,6 +138,8 @@ export type PostgresPorts = {
   readonly memory: MemoryPort;
   /** The durable lane-event log (ADR-0009, migration 0015). */
   readonly laneEvents: LaneEventPort;
+  /** The published-snapshot store (CP6.7, migration 0016). */
+  readonly snapshots: SnapshotPort;
   /** The control plane's six ports, shaped for `createApiServer`'s `sessionPorts`. */
   readonly collaboration: SessionPorts;
   /** The comment surface's six ports, shaped for `createApiServer`'s `commentPorts`. */
@@ -172,6 +176,7 @@ export const createPostgresPorts = (options: {
   const presence = createPostgresPresencePort({ pool, nextId });
   const memory = createPostgresMemoryPort({ pool, nextId });
   const laneEvents = createPostgresLaneEventPort(pool);
+  const snapshots = createPostgresSnapshotPort(pool);
 
   /**
    * The membership's removal time for one device, or `null`.
@@ -372,6 +377,7 @@ on conflict (id) do update set
     presence,
     memory,
     laneEvents,
+    snapshots,
     collaboration: {
       sessions: sessionPorts.sessions,
       lanes: sessionPorts.lanes,
