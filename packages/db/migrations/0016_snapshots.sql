@@ -17,7 +17,7 @@
 --   published              reviewed_at and applied_at are null
 --   reviewed               reviewed_at is set
 --   applied / conflicted   applied_at, the target lane and a result are set
---   merged                 reviewed and applied, with no extra column yet
+--   merged                 reviewed, applied and applied_result = 'ok'
 --
 -- The transitions themselves are conditional UPDATEs in the adapter
 -- (`where state = 'published'`, `where state = 'reviewed'`), so two concurrent
@@ -31,6 +31,12 @@
 -- `on delete cascade` from the lane means releasing a lane does not strand its
 -- published work; the session and workspace cascades keep the tenant scoping
 -- single-sourced.
+--
+-- `applied_lane_id` is the one reference that restricts instead: evidence of
+-- where a snapshot was applied must outlive the lane row, so a lane named in an
+-- applied or conflicted record cannot be hard-deleted. Lanes are soft-left
+-- (`left_at`) in this product, so this refuses only a hard delete that has no
+-- product path.
 
 create table snapshots (
   id uuid primary key,
@@ -50,13 +56,15 @@ create table snapshots (
   reviewed_at timestamptz,
   reviewed_by uuid references users(id) on delete set null,
   applied_at timestamptz,
-  applied_lane_id uuid references lanes(id) on delete set null,
+  applied_lane_id uuid references lanes(id) on delete restrict,
   applied_result text check (applied_result in ('ok', 'conflicted')),
   unique (lane_id, idempotency_key),
   check (state <> 'published' or (reviewed_at is null and applied_at is null)),
+  check (state <> 'reviewed' or reviewed_at is not null),
   check (state in ('published', 'reviewed') or reviewed_at is not null),
   check (state <> 'applied' or (applied_at is not null and applied_lane_id is not null and applied_result = 'ok')),
-  check (state <> 'conflicted' or (applied_at is not null and applied_lane_id is not null and applied_result = 'conflicted'))
+  check (state <> 'conflicted' or (applied_at is not null and applied_lane_id is not null and applied_result = 'conflicted')),
+  check (state <> 'merged' or (applied_at is not null and applied_result = 'ok'))
 );
 
 -- The only read is "this lane, newest first", which the unique constraint does
@@ -76,9 +84,11 @@ create policy snapshots_workspace_append on snapshots
   with check (workspace_id = nullif(current_setting('codehaven.workspace_id', true), '')::uuid);
 
 -- An UPDATE policy is the one place this table differs from append-only logs.
--- A state transition is the only update the adapter issues, and it is
--- conditional on the row's current state, so the policy cannot be used to
--- rewrite a commit or a ref: the adapter never sends those columns.
+-- RLS is row-scoped, not column-scoped: this policy confines an UPDATE to a row
+-- in the caller's workspace. It does not restrict which columns change. The
+-- discipline that keeps commits and refs immutable is the adapter's conditional
+-- UPDATE — it sets only `state` and that state's evidence columns, and matches
+-- `where state = …` — not this policy.
 create policy snapshots_workspace_transition on snapshots
   for update
   using (workspace_id = nullif(current_setting('codehaven.workspace_id', true), '')::uuid)
