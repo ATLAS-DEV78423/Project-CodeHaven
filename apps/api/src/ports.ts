@@ -3,6 +3,7 @@ import type {
   CommentAnchor,
   CommentId,
   DeviceId,
+  EventId,
   LaneEventConflict,
   LaneEventEnvelope,
   LaneEventRecord,
@@ -10,6 +11,8 @@ import type {
   LaneWorktreeMetadata,
   MemoryEvent,
   MemoryItem,
+  NotificationId,
+  NotificationKind,
   PlanStepId,
   PresenceLease,
   ProviderId,
@@ -956,6 +959,17 @@ export type ActivityPort = {
     workspaceId: WorkspaceId,
     sessionId: SessionId,
   ) => Promise<number>;
+  /**
+   * Every row in one status, in due order.
+   *
+   * A DIAGNOSTIC read, not the drain's. It filters on status alone and carries
+   * no `available_at` predicate, so a row `markFailed` rescheduled is listed
+   * while it is not yet due — which is exactly why a drain must not be built on
+   * it: the old `status = 'pending'` read never saw a failed row again, and the
+   * `status in ('pending', 'failed')` version would re-deliver one before its
+   * backoff had passed. `claimPending` is the consumer's read; this one is for
+   * tests, support and the audit of a queue.
+   */
   readonly listOutbox: (
     workspaceId: WorkspaceId,
     options?: { readonly status?: OutboxStatus },
@@ -1014,6 +1028,75 @@ export type ActivityPort = {
     workspaceId: WorkspaceId,
     outboxId: string,
     errorCode: string,
+  ) => Promise<boolean>;
+};
+
+/**
+ * One notification, shaped like the `notifications` row 0018 adds.
+ *
+ * `readAt` is absent while unread and is `string | undefined` here rather than
+ * `string | null`: the port speaks in optional facts, and the wire's
+ * required-nullable spelling is the route's conversion. An adapter that wrote
+ * `null` into this field would fail the contract's parse at the boundary, which
+ * is the loud failure wanted — an absent field is not a nullable one.
+ *
+ * `subjectId` names the thing to look at and carries none of its content, so a
+ * notification list that only checks the recipient cannot leak a memory's
+ * statement.
+ */
+export type StoredNotification = {
+  readonly notificationId: NotificationId;
+  readonly workspaceId: WorkspaceId;
+  readonly recipientId: UserId;
+  readonly kind: NotificationKind;
+  readonly eventId: EventId;
+  readonly subjectId: string;
+  readonly createdAt: string;
+  readonly readAt?: string;
+};
+
+/**
+ * The notification store.
+ *
+ * `append` is deduped by `(recipient_id, event_id)` and reports whether it
+ * wrote: a consumer that retries after a crash between the write and the queue
+ * mark must be able to run the same append again and have it be a no-op. That
+ * is why it returns `"written" | "duplicate"` rather than `void` — a caller that
+ * cannot tell the two apart cannot count what it delivered.
+ *
+ * Every read names a workspace, including the one that would not need to: 0018's
+ * select policy is the recipient predicate and nothing else, so a lookup by
+ * recipient alone would work. It is not offered, because the route that
+ * acknowledges a row names a workspace, and a call that ignores it can act on a
+ * row in another tenant — the recipient predicate stops you touching somebody
+ * else's row, not your own row through the wrong workspace's URL.
+ */
+export type NotificationPort = {
+  readonly append: (input: {
+    readonly notificationId: NotificationId;
+    readonly workspaceId: WorkspaceId;
+    readonly recipientId: UserId;
+    readonly kind: NotificationKind;
+    readonly eventId: EventId;
+    readonly subjectId: string;
+    readonly createdAt: string;
+  }) => Promise<"written" | "duplicate">;
+  readonly listForRecipient: (
+    workspaceId: WorkspaceId,
+    recipientId: UserId,
+    limit: number,
+  ) => Promise<readonly StoredNotification[]>;
+  readonly findForRecipient: (
+    workspaceId: WorkspaceId,
+    recipientId: UserId,
+    notificationId: NotificationId,
+  ) => Promise<StoredNotification | undefined>;
+  /** `false` when the row is absent, in another workspace, or not this recipient's. */
+  readonly markRead: (
+    workspaceId: WorkspaceId,
+    recipientId: UserId,
+    notificationId: NotificationId,
+    at: string,
   ) => Promise<boolean>;
 };
 
