@@ -13,6 +13,29 @@ import { snapshotMetadataSchema } from "./schemas.ts";
 /** A Git object id accepted by the local bridge. This repository uses SHA-1 refs. */
 export const gitCommitSchema = z.string().regex(/^[0-9a-f]{40}$/, "must be a lowercase Git commit");
 
+/**
+ * A remote this repository already has configured, by name.
+ *
+ * A URL never travels: a payload that could name a destination could point the
+ * bridge at any host, and a `--upload-pack=` style value would be an argument.
+ * The name is checked against `git remote` before it is used.
+ */
+export const gitRemoteNameSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "must be a configured remote name");
+
+/**
+ * The one ref a snapshot lives in, local or remote.
+ *
+ * Derived from the ids rather than carried, so two clients cannot disagree
+ * about where a snapshot is, and a payload cannot choose a ref outside the
+ * namespace.
+ */
+export const snapshotRefFor = (sessionId: string, laneId: string, snapshotId: string): string =>
+  `refs/cosession/${sessionId}/${laneId}/${snapshotId}`;
+
 const safeNameSchema = z
   .string()
   .min(1)
@@ -343,6 +366,38 @@ export const snapshotApplyRecordPayloadSchema = z
   })
   .refine(applyOutcomeAgrees, "a conflicted apply names the paths, an ok apply names none");
 
+/** What a caller must supply to send one snapshot to a configured remote. */
+export const snapshotPushPayloadSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  sessionId: sessionIdSchema,
+  laneId: laneIdSchema,
+  snapshotId: snapshotIdSchema,
+  commit: gitCommitSchema,
+  remote: gitRemoteNameSchema,
+});
+
+export const snapshotPushResultSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  sessionId: sessionIdSchema,
+  laneId: laneIdSchema,
+  snapshotId: snapshotIdSchema,
+  ref: z.string().min(1).max(255),
+  commit: gitCommitSchema,
+  remote: gitRemoteNameSchema,
+  resultCode: z.literal("ok"),
+});
+
+/** What a caller must supply to receive one snapshot from a configured remote. */
+export const snapshotFetchPayloadSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  sessionId: sessionIdSchema,
+  laneId: laneIdSchema,
+  snapshotId: snapshotIdSchema,
+  remote: gitRemoteNameSchema,
+});
+
+export const snapshotFetchResultSchema = snapshotPushResultSchema;
+
 export type GitCommit = z.infer<typeof gitCommitSchema>;
 export type GitResultCode = z.infer<typeof gitResultCodeSchema>;
 export type RecoveryJournalRecord = z.infer<typeof recoveryJournalRecordSchema>;
@@ -360,5 +415,9 @@ export type SnapshotCreatePayload = z.infer<typeof snapshotCreatePayloadSchema>;
 export type SnapshotCreateResult = z.infer<typeof snapshotCreateResultSchema>;
 export type SnapshotPublishPayload = z.infer<typeof snapshotPublishPayloadSchema>;
 export type SnapshotApplyRecordPayload = z.infer<typeof snapshotApplyRecordPayloadSchema>;
+export type SnapshotPushPayload = z.infer<typeof snapshotPushPayloadSchema>;
+export type SnapshotPushResult = z.infer<typeof snapshotPushResultSchema>;
+export type SnapshotFetchPayload = z.infer<typeof snapshotFetchPayloadSchema>;
+export type SnapshotFetchResult = z.infer<typeof snapshotFetchResultSchema>;
 export type ApplyPayload = z.infer<typeof applyPayloadSchema>;
 export type ApplyResult = z.infer<typeof applyResultSchema>;

@@ -5,10 +5,14 @@ import {
   applyResultSchema,
   gitDiffPayloadSchema,
   gitDiffResultSchema,
+  gitRemoteNameSchema,
   laneWorktreeMetadataSchema,
   recoveryJournalRecordSchema,
   snapshotCreatePayloadSchema,
   snapshotCreateResultSchema,
+  snapshotFetchPayloadSchema,
+  snapshotPushPayloadSchema,
+  snapshotRefFor,
   worktreeCreatePayloadSchema,
   worktreeCreateResultSchema,
   worktreeListPayloadSchema,
@@ -475,4 +479,52 @@ test("the one outcome predicate agrees with itself", () => {
   assert.equal(applyOutcomeAgrees({ resultCode: "ok", conflictedPaths: ["a"] }), false);
   assert.equal(applyOutcomeAgrees({ resultCode: "conflicted", conflictedPaths: ["a"] }), true);
   assert.equal(applyOutcomeAgrees({ resultCode: "conflicted", conflictedPaths: [] }), false);
+});
+
+const IDS = {
+  workspaceId: "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+  sessionId: "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+  laneId: "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+  snapshotId: "7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+  commit: "a".repeat(40),
+};
+
+test("a snapshot ref is derived from its ids and nothing else", () => {
+  assert.equal(
+    snapshotRefFor(IDS.sessionId, IDS.laneId, IDS.snapshotId),
+    `refs/cosession/${IDS.sessionId}/${IDS.laneId}/${IDS.snapshotId}`,
+  );
+});
+
+test("a remote is a configured name, not a URL", () => {
+  assert.equal(gitRemoteNameSchema.safeParse("origin").success, true);
+  assert.equal(gitRemoteNameSchema.safeParse("upstream-2").success, true);
+  // A URL, an absolute path, an option and an empty name are all refused.
+  assert.equal(gitRemoteNameSchema.safeParse("https://example.com/r.git").success, false);
+  assert.equal(gitRemoteNameSchema.safeParse("C:/repos/r.git").success, false);
+  assert.equal(gitRemoteNameSchema.safeParse("--upload-pack=evil").success, false);
+  assert.equal(gitRemoteNameSchema.safeParse("").success, false);
+});
+
+test("a push payload carries no path, no url and no ref", () => {
+  const payload = {
+    workspaceId: IDS.workspaceId,
+    sessionId: IDS.sessionId,
+    laneId: IDS.laneId,
+    snapshotId: IDS.snapshotId,
+    commit: IDS.commit,
+    remote: "origin",
+  };
+  assert.equal(snapshotPushPayloadSchema.safeParse(payload).success, true);
+  for (const extra of ["path", "url", "ref", "source"]) {
+    assert.equal(
+      snapshotPushPayloadSchema.safeParse({ ...payload, [extra]: "x" }).success,
+      false,
+      `${extra} must be refused`,
+    );
+  }
+  // The fetch payload names what to fetch, never the commit it expects back:
+  // the commit is the result, and the bridge parses ids at the frame boundary.
+  const { commit: _commit, ...fetchPayload } = payload;
+  assert.equal(snapshotFetchPayloadSchema.safeParse(fetchPayload).success, true);
 });
