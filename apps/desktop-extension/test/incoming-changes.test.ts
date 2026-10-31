@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { SnapshotMetadata } from "@codehaven/contracts";
+import type { LaneId, SnapshotId, SnapshotMetadata, UserId } from "@codehaven/contracts";
 import {
   deriveIncomingChanges,
   type IncomingChangeCommands,
@@ -8,10 +8,12 @@ import {
   type IncomingSnapshot,
 } from "../src/session/incoming-changes.ts";
 
-const MY_LANE = "11111111-1111-4111-8111-111111111111";
-const OTHER_LANE = "22222222-2222-4222-8222-222222222222";
-const VIEWER = "33333333-3333-4333-8333-333333333333";
-const AUTHOR = "44444444-4444-4444-8444-444444444444";
+// Branded, because the contract's ids are: a fixture that carries a plain
+// string is a fixture the server could never have sent.
+const MY_LANE = "11111111-1111-4111-8111-111111111111" as LaneId;
+const OTHER_LANE = "22222222-2222-4222-8222-222222222222" as LaneId;
+const VIEWER = "33333333-3333-4333-8333-333333333333" as UserId;
+const AUTHOR = "44444444-4444-4444-8444-444444444444" as UserId;
 const COMMANDS: IncomingChangeCommands = {
   review: "codehaven.reviewSnapshot",
   apply: "codehaven.applySnapshot",
@@ -175,7 +177,7 @@ test("the newest snapshot is first, and the empty sentence is exactly one senten
     { snapshot: snapshot({ createdAt: "2026-10-31T09:00:00.000Z" }) },
     {
       snapshot: snapshot({
-        snapshotId: "99999999-9999-4999-8999-999999999999",
+        snapshotId: "99999999-9999-4999-8999-999999999999" as SnapshotId,
         createdAt: "2026-10-31T11:00:00.000Z",
       }),
     },
@@ -238,7 +240,7 @@ test("the next action is the first one that applies, in the plan's order", () =>
   const published: IncomingSnapshot = { snapshot: snapshot() };
   const ready: IncomingSnapshot = {
     snapshot: snapshot({
-      snapshotId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      snapshotId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" as SnapshotId,
       state: "reviewed",
       reviewedBy: AUTHOR,
     }),
@@ -246,7 +248,7 @@ test("the next action is the first one that applies, in the plan's order", () =>
   };
   const conflictedHere: IncomingSnapshot = {
     snapshot: snapshot({
-      snapshotId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      snapshotId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" as SnapshotId,
       state: "conflicted",
       appliedLaneId: MY_LANE,
       appliedResult: "conflicted",
@@ -254,7 +256,7 @@ test("the next action is the first one that applies, in the plan's order", () =>
   };
   const appliedHere: IncomingSnapshot = {
     snapshot: snapshot({
-      snapshotId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      snapshotId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" as SnapshotId,
       state: "applied",
       appliedLaneId: MY_LANE,
       appliedResult: "ok",
@@ -299,7 +301,9 @@ test("an unknown lane is named by its id, never by nothing", () => {
     laneId: MY_LANE,
     viewerId: VIEWER,
     lanes: LANES,
-    snapshots: [{ snapshot: snapshot({ laneId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" }) }],
+    snapshots: [
+      { snapshot: snapshot({ laneId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" as LaneId }) },
+    ],
     commands: COMMANDS,
   });
   assert.equal(presentation.rows[0]?.label.startsWith("dddddddd · "), true);
