@@ -6,7 +6,7 @@ import { IdeShell, SidebarRow, SidebarSection } from "../layouts/IdeShell.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 
-/** The four values `codehaven.provider` can hold. `generic` has no adapter behind it. */
+/** The four values `codehaven.provider` can hold. `generic` has no adapter behind it, so it is listed and not offered. */
 const PROVIDERS = ["opencode", "codex", "claude-code", "generic"] as const;
 type Provider = (typeof PROVIDERS)[number];
 const PROVIDER_NOTE: Record<Provider, string> = {
@@ -18,6 +18,8 @@ const PROVIDER_NOTE: Record<Provider, string> = {
 const NO_EFFORT = { id: "default", label: "Default", hint: "The provider's own default. This surface passes no effort flag." };
 const PROVIDER_MODELS: ModelOption[] = PROVIDERS.map((id) => ({
   id, name: id, description: PROVIDER_NOTE[id], efforts: [NO_EFFORT], defaultEffort: NO_EFFORT.id,
+  // Selecting `generic` would set a provider no adapter can start. Shown, disabled, explained.
+  disabled: id === "generic",
 }));
 
 type EventKind = "agent" | "event" | "human";
@@ -179,7 +181,7 @@ export const Session = () => {
                 remembers nothing, so there is no always-allow.
               </p>
               <div className="mt-3">
-                <AiToolApproval calls={[LAUNCH]} className="[&_label]:hidden" />
+                <AiToolApproval calls={[LAUNCH]} showAlwaysAllow={false} />
               </div>
             </section>
 

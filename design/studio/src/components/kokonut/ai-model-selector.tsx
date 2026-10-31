@@ -13,6 +13,11 @@ export interface ModelOption {
   readonly description?: string;
   readonly efforts: EffortLevel[]; // lowest first
   readonly defaultEffort?: string;
+  /**
+   * Shown but not selectable. Added for a value the setting can hold but nothing
+   * can run: listing it is honest, offering it as a choice is not.
+   */
+  readonly disabled?: boolean;
 }
 export interface ModelSelection { readonly model: string; readonly effort: string }
 export interface AIModelSelectorProps {
@@ -97,7 +102,7 @@ const EffortTrack = ({ levels, value, onChange, labelId }: {
 export default function AIModelSelector({
   models = DEMO_MODELS, value: valueProp, defaultValue, onChange, defaultOpen = false, className,
 }: AIModelSelectorProps) {
-  const first = models[0];
+  const first = models.find((item) => item.disabled !== true) ?? models[0];
   const [inner, setInner] = useState<ModelSelection>(defaultValue ?? { model: first.id, effort: first.defaultEffort ?? first.efforts[0].id });
   const value = valueProp ?? inner;
   const model = models.find((item) => item.id === value.model) ?? first;
@@ -152,15 +157,24 @@ export default function AIModelSelector({
                 <div aria-label="Model" role="radiogroup">
                   {models.map((option) => {
                     const selected = option.id === model.id;
+                    const disabled = option.disabled === true;
                     return (
                       <button
                         key={option.id}
                         type="button"
                         role="radio"
                         aria-checked={selected}
+                        aria-disabled={disabled}
+                        disabled={disabled}
                         tabIndex={selected ? 0 : -1}
-                        className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors duration-150 hover:bg-white/5 focus-visible:bg-white/5"
-                        onClick={() => commit({ model: option.id, effort: carryEffort(model, option, value.effort) })}
+                        className={cn(
+                          "flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors duration-150 focus-visible:bg-white/5",
+                          disabled ? "cursor-not-allowed opacity-55" : "hover:bg-white/5",
+                        )}
+                        onClick={() => {
+                          if (disabled) return;
+                          commit({ model: option.id, effort: carryEffort(model, option, value.effort) });
+                        }}
                       >
                         <span className="min-w-0 flex-1">
                           <span className="block text-sm text-fg">{option.name}</span>

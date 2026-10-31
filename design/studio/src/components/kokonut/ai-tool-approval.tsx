@@ -27,6 +27,13 @@ export interface AIToolApprovalProps {
   readonly calls: ToolCall[];
   readonly onRespond?: (id: string, approved: boolean, always: boolean) => void;
   readonly className?: string;
+  /**
+   * Whether to offer "Always allow {tool}". Added because some gates have no
+   * memory to remember a standing approval — a launch gate asks once per launch,
+   * and a checkbox there would promise a persistence the caller does not have.
+   * Defaults to true, which is the upstream behaviour.
+   */
+  readonly showAlwaysAllow?: boolean;
 }
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
@@ -114,9 +121,10 @@ const HoldToAllow = ({ onConfirm }: { readonly onConfirm: () => void }) => {
 interface ApprovalCardProps {
   readonly call: ToolCall;
   readonly onRespond: (approved: boolean, always: boolean) => void;
+  readonly showAlwaysAllow: boolean;
 }
 
-const ApprovalCard = ({ call, onRespond }: ApprovalCardProps) => {
+const ApprovalCard = ({ call, onRespond, showAlwaysAllow }: ApprovalCardProps) => {
   const [always, setAlways] = useState(false);
   const titleId = useId();
   const alwaysId = useId();
@@ -144,10 +152,12 @@ const ApprovalCard = ({ call, onRespond }: ApprovalCardProps) => {
       {call.reason !== undefined && <p className="mt-2 text-xs leading-relaxed text-fg-3">{call.reason}</p>}
 
       <div className="mt-3 flex items-center gap-2">
-        <label className="flex items-center gap-1.5 text-xs text-fg-3" htmlFor={alwaysId}>
-          <input id={alwaysId} type="checkbox" checked={always} onChange={(event) => setAlways(event.target.checked)} className="size-3.5 accent-violet-500" />
-          Always allow {call.tool}
-        </label>
+        {showAlwaysAllow && (
+          <label className="flex items-center gap-1.5 text-xs text-fg-3" htmlFor={alwaysId}>
+            <input id={alwaysId} type="checkbox" checked={always} onChange={(event) => setAlways(event.target.checked)} className="size-3.5 accent-violet-500" />
+            Always allow {call.tool}
+          </label>
+        )}
         <div className="ml-auto flex items-center gap-1.5">
           <button type="button" onClick={() => onRespond(false, always)} className="ring-focus h-8 rounded-lg px-2.5 text-sm text-fg-2 transition-colors hover:bg-white/5 hover:text-fg">
             Deny
@@ -165,7 +175,7 @@ const ApprovalCard = ({ call, onRespond }: ApprovalCardProps) => {
   );
 };
 
-export default function AIToolApproval({ calls: callsProp, onRespond, className }: AIToolApprovalProps) {
+export default function AIToolApproval({ calls: callsProp, onRespond, className, showAlwaysAllow = true }: AIToolApprovalProps) {
   const [calls, setCalls] = useState(callsProp ?? DEMO_CALLS);
   const pending = calls.filter((call) => call.state === "approval-requested");
   const current = pending[0];
@@ -189,7 +199,7 @@ export default function AIToolApproval({ calls: callsProp, onRespond, className 
                 {pending.length > 1 && (
                   <p className="px-2.5 pb-1.5 text-xs tabular-nums text-fg-3">1 of {pending.length} waiting</p>
                 )}
-                <ApprovalCard call={current} onRespond={(approved, always) => respond(current.id, approved, always)} />
+                <ApprovalCard call={current} onRespond={(approved, always) => respond(current.id, approved, always)} showAlwaysAllow={showAlwaysAllow} />
               </motion.div>
             )}
           </AnimatePresence>
