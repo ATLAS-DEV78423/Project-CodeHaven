@@ -19,8 +19,9 @@
 The checkboxes below are the **plan** of a checkpoint, not its status. This table is the status, and it
 is kept short on purpose: the evidence lives in `docs/evidence/` (one bundle per closed gate), the
 detail lives in [`progress.md`](../progress.md) §1 and §6, and the checklists live in
-[`nextsteps.md`](../nextsteps.md). **Last reconciled 2026-10-28** against `progress.md` §1 — before
-that this table had said "CP3–CP8 not started" for four checkpoints that had already closed.
+[`nextsteps.md`](../nextsteps.md). **Last reconciled 2026-10-31** against `progress.md` §1 and
+`nextsteps.md` §3.1 — before that this table had said "CP3–CP8 not started" for four checkpoints that
+had already closed.
 
 | Checkpoint | State | Notes |
 |---|---|---|
@@ -30,17 +31,18 @@ that this table had said "CP3–CP8 not started" for four checkpoints that had a
 | CP2 — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command, and the port surface runs against a real PostgreSQL 16 as a non-superuser. Evidence: `docs/evidence/2026-10-24-cp2-exit-gate.md`. The realtime clause was split by ADR-0003. |
 | CP3 — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 met 2026-10-24** | Nine tables with policies (0010–0012), twenty-two routes, Postgres adapters for every table, two servers over one database. Evidence: `docs/evidence/2026-10-24-cp3-exit-gate.md`. The outbox still has no consumer, by decision (ADR-0005). |
 | CP4 — local code index and context assembly | **code-complete 2026-10-25; preview gate closed** | `packages/index-core` scans safely, indexes incrementally against Git HEAD, and retrieves with four explainable reasons; the hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire. Evidence: `docs/evidence/2026-10-24-wave-f-cp4-index.md`, `docs/evidence/2026-10-25-cp4-preview.md`. |
-| CP5 — local agent bridge and provider adapters | **in progress — nothing launches from the product** | The adapter contract, the fake provider, the OpenCode adapter, the ACP facts and the exact launch approval are proven; the approval gate moved to the process port and `confirm` is required (2026-10-28). **`launchLaneAgent` still has no production caller** — E8.2 task B.2. CP5.6 (Codex, Claude) and CP5.8 (transcripts) are open. |
-| CP6 — Git worktrees, snapshot transport, apply, conflict UX | **in progress — CP6.1, CP6.2 done** | Worktree lifecycle, recovery journaling, metadata persistence and the first production caller exist, and the Windows path defect that broke provisioning is fixed (2026-10-28). CP6.3–6.9 (snapshot, diff, three-way apply, conflict recovery) are open, and the roadmap's stop condition says they must not be improvised. |
-| CP7 — shared memory, overlap, notifications, polish | **fabric complete; surface not started** | The memory log, the rebuilt projection, five routes behind `createRoleMemoryPolicy` and a two-server test showing an approved memory reaching another client's package are done (`docs/evidence/2026-10-24-wave-e-memory-persistence.md`). The review queue, overlap warnings and notifications are open. |
+| CP5 — local agent bridge and provider adapters | **in progress — one provider runs; two are written and never observed** | The adapter contract, the fake provider, the OpenCode adapter and the ACP facts are proven; the approval gate sits at the process port with `confirm` required, and `launchLaneAgent` now has a production caller (E8.2 B.2). A lane selects its provider (`codehaven.provider`) and asks `detect()` before the join. **No Codex or Claude model call has been made from this tree**, so every matrix row is "documented"; CP5.8 (transcripts) is open. The live probes are the only thing that turns those rows into "observed". |
+| CP6 — Git worktrees, snapshot transport, apply, conflict UX | **in progress — CP6.1–6.2 done; the local and server halves landed** | Worktree lifecycle, create-only snapshot refs, the publish/review/apply routes on PostgreSQL, a three-way apply that commits nothing, and a recovery journal read only while a merge is on disk are landed — the server transitions live-proven (`docs/evidence/2026-10-31-cp6.7-6.9-snapshot-publish.md`). **No Git host adapter exists**, so CP6.3's push/fetch transport and CP6.4's cross-machine fetch are open, as are the three-way merge preview, CP6.5's fault injection, and CP6.9's incoming-changes UI. The exit gate is unmet. |
+| CP7 — shared memory, overlap, notifications, polish | **fabric and the realtime lane stream complete; surface partly** | The memory log, the rebuilt projection, the role policy, a two-server test showing an approved memory reaching another client's package (`docs/evidence/2026-10-24-wave-e-memory-persistence.md`) and the lane stream end to end with its gate (`docs/evidence/2026-10-30-cp7-realtime-stream.md`) are done. The review queue and notifications are open, and they are also the outbox's first consumer; edit/archive have event shapes but no route; the overlap warnings, advisory leases and accessibility pass have no surface. |
 | CP8 — end-to-end hardening and beta | **not started** | — |
 
 **E8.2 — the first watched run** is the slice in flight and is not a checkpoint on this ladder: it is
-what makes the loop demonstrable, and the whole roadmap is waiting on it. Ten of its nineteen tasks are
-done (checkpoint 0 and the CP5.5 honesty lane closed; the approval gate and the API composition root
-landed); the launch from the ready handoff and the event producer are open. Plan:
+what makes the loop demonstrable, and the whole roadmap is waiting on it. **18 of its nineteen tasks
+are done** — the launch, the producer, the seed, the durable lane-event port, the surface and the
+identity group all landed, and are merged into `main` at `f51694cf`. **E.3, a person watching a run, is
+the only one open, and it is manual**; nothing on the code side blocks it. Plan:
 `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`. State:
-`progress.md` §1 and §9.
+`progress.md` §1 and §9, `docs/evidence/2026-10-28-e8.2e-surface.md` (the runbook).
 
 In flight on top of CP1, two pure-domain slices that sit outside this ladder:
 
