@@ -227,9 +227,32 @@ the outbox's first consumer, closing the debt ADR-0005 names; edit and archive v
 shapes exist today; anchor re-resolution against a real checkout; exact-path overlap warnings and
 expiring advisory leases in the lane UI; the accessibility, theme and narrow-panel pass.
 
-**Gate.** The CP7 exit criteria: memory explicit and stale-aware, overlap advisory rather than a lock,
-notifications that do not leak content or steal focus, and every surface passing the accessibility and
-theme checks.
+**Landed (2026-10-31), slice S6 — the outbox's first consumer and the notifications data half.**
+`docs/evidence/2026-10-31-s6-outbox-drain.md`. What closed: `outbox_events` finally has **both ends** —
+`POST …/memory` enqueues a `memory.proposed` event (the producer did not exist; nothing in the tree
+wrote the queue, so the consumer would have drained a queue nothing fills), and
+`GET …/notifications` claims under a lease, projects the event to the owners who must approve it, and
+writes one row per recipient; `POST …/notifications/:id/read` acknowledges one. ADR-0005's debt is
+paid: the transaction lives in the port, the rule in the domain, and migration 0018's three per-command
+policies are proven live under a role with neither `rolsuper` nor `rolbypassrls`. Delivery is triggered
+by a read, because RLS gives no way to enumerate tenants and ADR-0002 forbids the three ways out — a
+latency, not a loss. Per-recipient isolation was measured at the policy level (`workspace_id` alone
+returns zero rows; A updating B's row is rowCount 0) and over HTTP.
+
+What did **not** land: **nothing paints a notification** — the review-queue UI is display work and is
+open; **`memory.approved` notifies nobody**, because the approved payload names the approver and not the
+proposer; the drain's best-effort wrapper and the 30 s lease under a failing `markFailed` are written
+down and untested; no second process was ever run. Edit and archive verbs, anchor re-resolution,
+overlap warnings and advisory leases, and the accessibility/theme pass are untouched by this slice.
+
+**Gate.** Still the CP7 exit criteria, and S6 closed one and a half of the four:
+
+- memory explicit and stale-aware — **closed** (S4);
+- notifications that do not leak content or steal focus — **half**: the data half is proven (a row is
+  visible only to its recipient, and an acknowledgement is audited as a kind, never as content), and
+  the other half is **unproven because the surface does not exist**;
+- overlap advisory rather than a lock — **open**;
+- every surface passing the accessibility and theme checks — **open**.
 
 ### S7 — The beta ring
 

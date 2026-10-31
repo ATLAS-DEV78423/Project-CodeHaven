@@ -317,9 +317,16 @@ observed**, and neither is selected by the product yet)
 
 **CP7 — collaboration surface**
 - [ ] the memory review-queue UI
-- [ ] CP7.5 the outbox consumer (`for update skip locked` is named in `postgres-activity.ts`, not
-      installed — decision 15)
-- [ ] notifications
+- [P] CP7.5 the outbox consumer — **installed, and the queue has a producer.** `for update skip locked`
+      is in `postgres-activity.ts` (the `claimPending` lease, migration 0018's `claimed_until`), and
+      `POST …/memory` is what fills the queue: without it the consumer drained nothing (decision 15 is
+      closed, not deferred). Proven live under a role with neither `rolsuper` nor `rolbypassrls`, plus
+      a lock-holder that shows a held row is skipped rather than waited for —
+      `docs/evidence/2026-10-31-s6-outbox-drain.md`
+- [P] notifications — **the data half; nothing paints one.** `memory.proposed` projects to the owners
+      who must approve it, one row per recipient, deduplicated on `(recipient, event)`; the list drains
+      on read and a row is visible only to its recipient. `memory.approved` notifies nobody, and no
+      surface reads these rows yet
 
 **E8.2 — the loop** (18 of the 19 plan tasks landed; **E.3 is the only one open, and it is manual** —
 see `progress.md` §6.40)
@@ -464,7 +471,7 @@ into the four seams that actually block it.
 | **1** | **CP5.5** ∥ CP5.7 ∥ CP6.1–6.2 | a real provider, a surface, a worktree — they share no files | **landed, with four seams unplugged (§6.38)** |
 | **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **18/19 tasks landed**; **E.3 open and manual**, and nothing else blocks it: the replay, `accountPorts` and the seed's lane are landed and proven over HTTP (§6.40) |
 | **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | **CP6.3–6.9 landed; the reviewer scenario passes 14/14 and the live adapter 12/12**; CP5.6's gate is still a live probe, not a test; CP6.9's UI is open |
-| **4** | CP7 | the collaboration loop, on real lanes and real Git | **the lane stream is client-complete and its gate is 7/7**; the memory review queue and notifications are open |
+| **4** | CP7 | the collaboration loop, on real lanes and real Git | **the lane stream is client-complete and its gate is 7/7**; **the outbox consumer is installed and the queue has a producer, and notifications have their data half** (`2026-10-31-s6-outbox-drain.md`); the review-queue **UI** is open, so nothing paints a notification |
 | **5** | CP8 | hardening, two clients, release | a stranger can install it |
 
 **The first four things to do next — as of 2026-10-30, in this order**

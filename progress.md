@@ -3032,9 +3032,74 @@ tested surface). Nothing was fault-injected: a process killed mid-push is S4. Th
 same narrower race. And **no person has watched any of it** — E.3 is still open, and the product is
 still 0% demonstrated.
 
+### 6.50 The queue had no producer, and the test that proved the chain was a mutation
+
+**Written:** 2026-10-31, after §6.49. **Commits:** `892744aa` (the contract), `40021bc7` (migration
+0018), `9116edee` (the static per-command policy test), `d6ee2249` (`listOwners`), `2b5cc7f1` (the
+claim lease), `74cd3e6b` (the lock-holder), `bd50b101` (the projection), `671f3fd3` (the producer),
+`000cc45c` (the consumer), `805d1b4d` (the two routes). **Measured at `0dec8439` on Windows 11, node
+`v22.22.2`:** contracts 299/299, collaboration-domain 301/301, memory-core 76/76, agent-core 71/71,
+context-core 44/44, index-core 83/83; `apps/api` **588/588 with 0 skipped** under `DATABASE_URL` and
+162/162 for the live adapters; `tsc --build` exit 0, `tsc -p tsconfig.test.json` exit 0, `biome check
+--formatter-enabled=false .` exit 0 over 380 files. Full bundle:
+`docs/evidence/2026-10-31-s6-outbox-drain.md`.
+
+**The slice's premise was false, and it was put to the person rather than patched.** S6 planned an
+outbox consumer and two routes over `outbox_events`. Nothing writes that table: `memory.proposed` goes
+to `memory_events`, `memory.proposed` is not in `coordinationEventSchema`, and the only writer of the
+outbox is `ActivityPort.append`, whose only caller is a service **no route calls** — the activity
+surface is `GET` only. Two tasks would have built a consumer over a queue nothing fills, with tests
+seeding the queue by hand: green tests over a dead feature. Three ways out were offered; the person
+chose to build the producer. `POST …/memory` now enqueues, memory first, and the residual gap is
+written down — a retry mints a fresh `eventId`, so it is a second proposal rather than a repair.
+
+**`ON CONFLICT` and `RETURNING` are both reads, which is why the consumer sets two GUCs.** An insert
+that carries either clause fails `42501` under tenant-only context — *even when no conflicting row
+exists*, because the clause makes Postgres project the inserted row through the SELECT policy, and that
+policy is per-recipient. An earlier draft of the ruling blamed the arbiter; a probe corrected it. The
+two failure modes are mirror images: a read under the wrong context is silent (zero rows), a write-back
+under the wrong context is loud (`42501`).
+
+**Two tests that could not see what they claimed.** The contention test asserted that two concurrent
+claims take disjoint batches; forced to a one-connection pool it still passed, with timestamps showing
+the claims running strictly one after the other — it proved disjointness, not contention. It was
+replaced by a lock-holder in a second transaction, under a timeout, because the failure it catches is a
+hang. And the route suite was verified by **mutation**: with the drain deleted from the list route,
+three of four tests fail and the cross-workspace refusal still passes — correct, because that one is a
+`403` before delivery. A suite where all four passed would have shown the drain was never the delivery.
+
+**Three counts in this slice's own ledger were subsets wearing a total's clothes.** "The four
+`packages/db` failures" was a count over two files; the package has five, the fifth in a file that gate
+never ran. "`tests/integration/context/**` 2/2" is not the integration suite, which is 48/62. And the
+desktop extension was never measured here at all — it is 389/406. All three failures are the documented
+Windows classes (`spawn psql ENOENT`, `EACCES` on a Unix socket, `EPERM` on POSIX modes), and none
+touches S6's code; what they change is how much a count in the ledger is worth when it does not name its
+glob.
+
+**What this does not prove.** Nothing paints a notification — the review-queue UI is open, so CP7's
+notifications are the data half only. `memory.approved` notifies nobody, because the approved payload
+names the approver and not the proposer. Delivery is triggered by a read, because RLS gives no way to
+enumerate tenants and ADR-0002 forbids the three ways out — a latency, not a loss, and unmeasured
+because nothing runs long enough. No second process was ever started; the claim protocol is two
+concurrent calls over one pool plus a lock-holder. The route's best-effort `try`/`catch` around the
+drain has no test that makes it throw, and `markFailed` inside the consumer's own `catch` is itself a
+write that can fail — the rows behind it then wait out a 30 s lease. The per-person narrowing is the
+query's, not the table's: a future read that forgets `recipient_id` is a silent leak no policy catches,
+and route test 2 is a guard rather than a constraint.
+
 ## 7. Verification
 
 ### 7.1 What has been run
+
+**Current as of 2026-10-31 (S6): §6.50 and `docs/evidence/2026-10-31-s6-outbox-drain.md`.** Its numbers
+are **per suite, not combined**: contracts 299/299, collaboration-domain 301/301, memory-core 76/76,
+agent-core 71/71, context-core 44/44, index-core 83/83, `packages/db` 53 (48 pass, 5 `spawn psql
+ENOENT`), `apps/api` 588/588 with **0 skipped** under `DATABASE_URL` (162/162 for the live adapters),
+desktop extension 406 (389 pass, 17 socket `EACCES`), local bridge 123 (83 pass, 38 socket/POSIX), and
+`tests/integration` 62 (48 pass, 14 socket `EACCES`). The combined glob
+`"packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` **did not complete in 15 minutes** on this
+machine and was stopped, so no combined total is quoted — adding per-suite counts taken from different
+runs is the defect the rest of this section records.
 
 **Two measurements are current, and neither is the other.** §6.48 is the newest **Windows** run
 (2026-10-31, `1a1a6b82`, no `DATABASE_URL`): 1927 unit tests — 1783 pass, 54 fail, 0 cancelled,
