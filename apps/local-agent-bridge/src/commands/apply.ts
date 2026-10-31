@@ -187,14 +187,32 @@ export class GitApplyManager {
   }
 
   /**
+   * Whether the target worktree has a merge on disk.
+   *
+   * `rev-parse -q --verify MERGE_HEAD` exits 0 when a merge is in progress and
+   * 1 when there is none; any other non-zero answer means Git could not be
+   * asked, which is not the same as "no".
+   */
+  async #mergeInProgress(target: string): Promise<boolean> {
+    const result = await this.#runner(["rev-parse", "-q", "--verify", "MERGE_HEAD"], target);
+    if (result.code === 0) return true;
+    if (result.code === 1) return false;
+    throw new GitApplyError("git_failed");
+  }
+
+  /**
    * A dirty target is refused, and the reason decides the code.
    *
-   * An unfinished record for THIS snapshot means an earlier process died
-   * between `merge --no-commit` and its cleanup: the target is mid-merge and
-   * only a person can finish it. `recovery_required` says that, and the surface
-   * can offer resolve/repair. A dirty target with no such record is the
-   * caller's own uncommitted work, and `dirty_target` says that instead —
-   * merging over it would discard work nobody asked to discard.
+   * A record names a MERGE, not dirt. It is written before `merge --no-commit`
+   * and removed when the merge settles, so a record whose merge is no longer on
+   * disk is stale — a process died before the merge ran, or a person resolved
+   * the conflict or aborted it — and it is removed rather than trusted.
+   * `recovery_required` sends a person to repair a repository, so it is
+   * answered only while a merge actually exists for this target. An unfinished
+   * record whose merge IS on disk means the target is mid-merge and only a
+   * person can finish it. Dirt with no merge on disk is the caller's own
+   * uncommitted work, and `dirty_target` says so — merging over it would
+   * discard work nobody asked to discard.
    */
   async #requireClean(
     target: string,
@@ -210,9 +228,15 @@ export class GitApplyManager {
       target,
     );
     if (status.code !== 0) throw new GitApplyError("git_failed");
-    if (status.stdout === "") return;
     const record = await this.#journal.findApply(scope);
-    throw new GitApplyError(record === undefined ? "dirty_target" : "recovery_required");
+    const merging = record !== undefined && (await this.#mergeInProgress(target));
+    if (record !== undefined && !merging) {
+      // Stale: it names a merge that is not on disk, so the next merge is safe.
+      await this.#journal.remove(record);
+    }
+    if (merging) throw new GitApplyError("recovery_required");
+    if (status.stdout === "") return;
+    throw new GitApplyError("dirty_target");
   }
 
   async #conflictedPaths(target: string): Promise<ApplyResult["conflictedPaths"]> {

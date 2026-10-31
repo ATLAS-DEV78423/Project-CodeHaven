@@ -325,3 +325,89 @@ test("a process killed before it can clean up leaves a record a later process re
     { code: "recovery_required" },
   );
 });
+
+test("a record left before the merge started is stale, and the clean apply clears it", async (t) => {
+  const { root, base } = repository(t);
+  const source = await lane(root, SOURCE, base, "lane-source");
+  const target = await lane(root, TARGET, base, "lane-target");
+  writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
+  const snapshot = await snapshotOf(root, base);
+
+  // The record a process writes before `merge --no-commit` runs. If that
+  // process dies here, the tree is clean and no merge exists: the record is
+  // the only trace, and it must not make every later check say "recover".
+  const journal = new GitRecoveryJournal(path.join(root, ".git", "codehaven", "recovery"));
+  await journal.record({
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: SOURCE,
+    targetLaneId: TARGET,
+    branch: `codehaven/${SESSION}/${TARGET}`,
+    baseCommit: base,
+    snapshotCommit: snapshot.metadata.commit,
+    localPath: target.path,
+    operation: "apply",
+    stage: "apply_merge",
+    resultCode: "recovery_required",
+  });
+
+  const result = await createGitApplyManager({ root }).apply(
+    applyInput(base, snapshot.metadata.commit),
+  );
+  assert.equal(result.resultCode, "ok");
+  assert.equal(
+    await journal.findApply({
+      workspaceId: WORKSPACE,
+      sessionId: SESSION,
+      targetLaneId: TARGET,
+      snapshotCommit: snapshot.metadata.commit,
+    }),
+    undefined,
+  );
+
+  // Conclude the staged merge, then leave ordinary dirt. The record is gone,
+  // so the next refusal names the dirt rather than a merge nobody can find.
+  git(["merge", "--abort"], target.path);
+  writeFileSync(path.join(target.path, "dirty.txt"), "uncommitted\n");
+  await assert.rejects(
+    createGitApplyManager({ root }).apply(applyInput(base, snapshot.metadata.commit)),
+    { code: "dirty_target" },
+  );
+});
+
+test("a record whose merge was abandoned is stale", async (t) => {
+  const { root, base } = repository(t);
+  const source = await lane(root, SOURCE, base, "lane-source");
+  const target = await lane(root, TARGET, base, "lane-target");
+  writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
+  const snapshot = await snapshotOf(root, base);
+  writeFileSync(path.join(target.path, "README.md"), "base\ntarget\n");
+  git(["add", "README.md"], target.path);
+  commit(target.path, "target work");
+
+  // The first apply conflicts, writing its record and leaving MERGE_HEAD.
+  const first = await createGitApplyManager({ root }).apply(
+    applyInput(base, snapshot.metadata.commit),
+  );
+  assert.equal(first.resultCode, "conflicted");
+
+  // A person abandons the merge rather than resolving it, and leaves their own
+  // uncommitted work. The record outlives the merge it named.
+  git(["merge", "--abort"], target.path);
+  writeFileSync(path.join(target.path, "dirty.txt"), "uncommitted\n");
+
+  await assert.rejects(
+    createGitApplyManager({ root }).apply(applyInput(base, snapshot.metadata.commit)),
+    { code: "dirty_target" },
+  );
+  const journal = new GitRecoveryJournal(path.join(root, ".git", "codehaven", "recovery"));
+  assert.equal(
+    await journal.findApply({
+      workspaceId: WORKSPACE,
+      sessionId: SESSION,
+      targetLaneId: TARGET,
+      snapshotCommit: snapshot.metadata.commit,
+    }),
+    undefined,
+  );
+});
