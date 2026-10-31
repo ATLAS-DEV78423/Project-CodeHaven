@@ -275,6 +275,7 @@ const PUBLIC_NAMES = [
   "memoryClaimInputSchema",
   "memoryClaimSchema",
   "memoryCodeSchema",
+  "memoryContentPayloadSchema",
   "memoryEntityIdSchema",
   "memoryEntityKindSchema",
   "memoryEntityRefSchema",

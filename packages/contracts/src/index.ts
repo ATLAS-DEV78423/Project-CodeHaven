@@ -344,6 +344,7 @@ export type {
 } from "./memory-events.ts";
 export {
   MEMORY_EVENT_SCHEMA_VERSION,
+  memoryContentPayloadSchema,
   memoryEventSchema,
   memoryEventTypeSchema,
 } from "./memory-events.ts";
