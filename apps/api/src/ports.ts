@@ -1407,6 +1407,27 @@ export type SnapshotApplyRecordInput = {
   readonly conflictedPaths: readonly string[];
 };
 
+export type SnapshotResolveResult =
+  | { readonly status: "resolved" | "duplicate"; readonly snapshot: SnapshotMetadata }
+  | { readonly status: "conflict"; readonly reason: SnapshotConflict }
+  | undefined;
+
+/**
+ * Settling a conflict a snapshot left in the target lane.
+ *
+ * No result code and no paths: the resolution is one fact. The conditional
+ * write matches only `state = 'conflicted'` with `resolved_at is null`, so a
+ * second resolution is a `duplicate` rather than a second timestamp — the first
+ * person to say it is settled is the record, and a retry reads that record back.
+ */
+export type SnapshotResolveInput = {
+  readonly workspaceId: WorkspaceId;
+  readonly sessionId: SessionId;
+  readonly sourceLaneId: LaneId;
+  readonly snapshotId: SnapshotId;
+  readonly targetLaneId: LaneId;
+};
+
 /**
  * The published-snapshot store.
  *
@@ -1438,6 +1459,7 @@ export type SnapshotPort = {
     readonly reviewerId: UserId;
   }) => Promise<SnapshotReviewResult>;
   readonly recordApply: (input: SnapshotApplyRecordInput) => Promise<SnapshotApplyRecordResult>;
+  readonly resolve: (input: SnapshotResolveInput) => Promise<SnapshotResolveResult>;
 };
 
 /**

@@ -239,6 +239,7 @@ const publication = (scope: Scope, overrides: Record<string, unknown> = {}) => (
   reviewedBy: null,
   appliedLaneId: null,
   appliedResult: null,
+  resolvedAt: null,
   ...overrides,
 });
 
@@ -647,4 +648,111 @@ test("a published row cannot carry apply evidence", { skip: SKIP_REASON }, async
     }),
     (error: unknown) => (error as { code?: string }).code === "23514",
   );
+});
+
+test("a conflict is settled once, and the timestamp is the record", {
+  skip: SKIP_REASON,
+}, async () => {
+  // 0017 adds `resolved_at` because a conflicted row used to be terminal: the
+  // person resolved the files, committed, and the row went on claiming a
+  // conflict nothing could clear. This is that transition against real SQL.
+  const scope = await seed();
+  const port = createPostgresSnapshotPort(db());
+  const snapshot = publication(scope);
+  await port.publish({ metadata: snapshot as never });
+  await port.review({
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    laneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    reviewerId: scope.reviewerId,
+  });
+  const applied = await port.recordApply({
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    sourceLaneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    targetLaneId: scope.targetLaneId,
+    resultCode: "conflicted",
+    conflictedPaths: ["src/a.ts"],
+  });
+  assert.equal(applied?.status, "recorded");
+  assert.equal(applied?.status === "recorded" ? applied.snapshot.resolvedAt : "set", null);
+
+  const resolved = await port.resolve({
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    sourceLaneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    targetLaneId: scope.targetLaneId,
+  });
+  assert.equal(resolved?.status, "resolved");
+  const first = resolved?.status === "resolved" ? resolved.snapshot.resolvedAt : null;
+  assert.ok(first !== null);
+  // The state is unchanged; the resolution is the second fact about it.
+  assert.equal(resolved?.status === "resolved" ? resolved.snapshot.state : "", "conflicted");
+
+  // A retry reads the record back rather than restamping it: `resolved_at is
+  // null` is in the WHERE clause, so the second UPDATE matches nothing and the
+  // answer is the row the first caller wrote.
+  const retry = await port.resolve({
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    sourceLaneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    targetLaneId: scope.targetLaneId,
+  });
+  assert.equal(retry?.status, "duplicate");
+  assert.equal(retry?.status === "duplicate" ? retry.snapshot.resolvedAt : "moved", first);
+});
+
+test("the database refuses a resolution on a row that never conflicted", {
+  skip: SKIP_REASON,
+}, async () => {
+  // The CHECK is the second declaration: a hand-written UPDATE that stamps a
+  // resolution on an applied row must fail loudly, not leave a row whose
+  // evidence contradicts its state. Asserting the constraint fires is the only
+  // way to know the migration is doing anything.
+  const scope = await seed();
+  const port = createPostgresSnapshotPort(db());
+  const snapshot = publication(scope);
+  await port.publish({ metadata: snapshot as never });
+  await port.review({
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    laneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    reviewerId: scope.reviewerId,
+  });
+  await port.recordApply({
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    sourceLaneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    targetLaneId: scope.targetLaneId,
+    resultCode: "ok",
+    conflictedPaths: [],
+  });
+
+  const client = await db().connect();
+  try {
+    // The context first, or row-level security hides the row and the UPDATE
+    // matches nothing — which would make this test pass for the worst reason:
+    // no constraint fires because no row was touched.
+    await client.query("begin");
+    await client.query("select set_config('codehaven.workspace_id', $1, true)", [
+      scope.workspaceId,
+    ]);
+    await assert.rejects(
+      client.query(
+        `update snapshots set resolved_at = now()
+          where workspace_id = $1 and id = $2`,
+        [scope.workspaceId, snapshot.snapshotId],
+      ),
+      /snapshots_resolved_only_after_conflict/,
+    );
+    await client.query("rollback");
+  } finally {
+    client.release();
+  }
 });

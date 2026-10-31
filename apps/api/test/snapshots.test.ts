@@ -345,3 +345,145 @@ test("list clamps to SNAPSHOT_PAGE_LIMIT", async () => {
   assert.equal(result.ok, true);
   assert.equal(result.ok ? result.value.length : 0, SNAPSHOT_PAGE_LIMIT);
 });
+
+/** Publish, review, then apply with a conflict: the only row a resolution applies to. */
+const conflicted = async (service: Awaited<ReturnType<typeof setup>>["service"]) => {
+  await publish(service);
+  const snapshotId = publishBody().snapshotId as SnapshotId;
+  await service.review({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    snapshotId,
+  });
+  const applied = await service.recordApply({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId,
+    body: { targetLaneId: TARGET, resultCode: "conflicted", conflictedPaths: ["src/a.ts"] },
+  });
+  assert.equal(applied.ok, true);
+  return snapshotId;
+};
+
+test("the target lane settles a conflict, and the audit carries ids only", async () => {
+  const { service, auditPort } = await setup();
+  const snapshotId = await conflicted(service);
+
+  const resolved = await service.resolve({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId,
+    body: { targetLaneId: TARGET },
+  });
+  assert.equal(resolved.ok, true);
+  // The state does not move: `conflicted` already answers "nothing left to do",
+  // and the resolution is the timestamp that says the person did it.
+  assert.equal(resolved.ok ? resolved.value.state : "", "conflicted");
+  assert.ok(resolved.ok && resolved.value.resolvedAt !== null);
+
+  const written = auditPort.events.at(-1);
+  assert.equal(written?.action, "snapshot.resolve");
+  assert.equal(written?.targetType, "snapshot");
+  assert.deepEqual(written?.metadata, { state: "conflicted", targetLaneId: TARGET });
+});
+
+test("a second resolution is a duplicate and does not move the timestamp", async () => {
+  const { service, auditPort } = await setup();
+  const snapshotId = await conflicted(service);
+  const first = await service.resolve({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId,
+    body: { targetLaneId: TARGET },
+  });
+  assert.ok(first.ok);
+  const before = auditPort.events.length;
+
+  const retry = await service.resolve({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId,
+    body: { targetLaneId: TARGET },
+  });
+  assert.equal(retry.ok, true);
+  // The first person to say it is settled is the record; a retry reads it back
+  // rather than restamping, and a restamp would be a second audit event.
+  assert.equal(
+    retry.ok ? retry.value.resolvedAt : "moved",
+    first.ok ? first.value.resolvedAt : "different",
+  );
+  assert.equal(auditPort.events.length, before);
+});
+
+test("a snapshot that never conflicted cannot be resolved", async () => {
+  const { service } = await setup();
+  await publish(service);
+  const snapshotId = publishBody().snapshotId as SnapshotId;
+  await service.review({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    snapshotId,
+  });
+  await service.recordApply({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId,
+    body: { targetLaneId: TARGET, resultCode: "ok", conflictedPaths: [] },
+  });
+
+  const resolved = await service.resolve({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId,
+    body: { targetLaneId: TARGET },
+  });
+  assert.deepEqual(resolved, { ok: false, reason: "conflict", conflict: "not_conflicted" });
+});
+
+test("only the target lane's actor resolves a conflict", async () => {
+  const { service } = await setup();
+  const snapshotId = await conflicted(service);
+
+  const wrong = await service.resolve({
+    actorUserId: EDITOR,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId,
+    body: { targetLaneId: TARGET },
+  });
+  assert.deepEqual(wrong, { ok: false, reason: "forbidden" });
+});
+
+test("a resolution naming another lane is refused, not recorded", async () => {
+  const { service } = await setup();
+  const snapshotId = await conflicted(service);
+
+  // `TARGET` is where the merge landed. A lane that never held the conflict
+  // cannot settle it, and the refusal is the store's, not a service guess.
+  const elsewhere = await service.resolve({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId,
+    body: { targetLaneId: LANE },
+  });
+  assert.deepEqual(elsewhere, { ok: false, reason: "invalid" });
+});

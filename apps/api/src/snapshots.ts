@@ -11,6 +11,7 @@ import {
   snapshotApplyRecordPayloadSchema,
   snapshotIdSchema,
   snapshotPublishPayloadSchema,
+  snapshotResolvePayloadSchema,
   type WorkspaceId,
 } from "@codehaven/contracts";
 import type { AuditRecorder } from "./audit.ts";
@@ -21,6 +22,7 @@ import type {
   SessionPort,
   SnapshotApplyRecordResult,
   SnapshotPort,
+  SnapshotResolveResult,
   SnapshotReviewResult,
   SnapshotStoreResult,
 } from "./ports.ts";
@@ -83,6 +85,8 @@ export type RecordSnapshotApplyInput = ServiceActor & {
   readonly body: unknown;
 };
 
+export type ResolveSnapshotInput = RecordSnapshotApplyInput;
+
 export type SnapshotService = {
   readonly publish: (input: PublishSnapshotInput) => Promise<SnapshotOutcome<SnapshotMetadata>>;
   readonly list: (
@@ -91,6 +95,9 @@ export type SnapshotService = {
   readonly review: (input: ReviewSnapshotInput) => Promise<SnapshotOutcome<SnapshotMetadata>>;
   readonly recordApply: (
     input: RecordSnapshotApplyInput,
+  ) => Promise<SnapshotOutcome<SnapshotMetadata>>;
+  readonly resolve: (
+    input: ResolveSnapshotInput,
   ) => Promise<SnapshotOutcome<SnapshotMetadata>>;
 };
 
@@ -145,7 +152,7 @@ export const sameSnapshotPublication = (left: SnapshotMetadata, right: SnapshotM
  * carries its reason, and everything else is a value.
  */
 const settle = (
-  result: SnapshotStoreResult | SnapshotReviewResult | SnapshotApplyRecordResult,
+  result: SnapshotStoreResult | SnapshotReviewResult | SnapshotApplyRecordResult | SnapshotResolveResult,
 ): SnapshotOutcome<SnapshotMetadata> => {
   if (result === undefined) {
     return refuse("not_found");
@@ -227,6 +234,7 @@ export const createSnapshotService = (options: SnapshotServiceOptions): Snapshot
         reviewedBy: null,
         appliedLaneId: null,
         appliedResult: null,
+        resolvedAt: null,
       },
     });
     return settle(stored);
@@ -362,5 +370,74 @@ export const createSnapshotService = (options: SnapshotServiceOptions): Snapshot
     return settle(result);
   };
 
-  return { publish, list, review, recordApply };
+  /**
+   * Settles a conflict a snapshot left in the target lane.
+   *
+   * Authorized exactly as `recordApply` is, and by the same capability: saying a
+   * conflict is settled is a statement about a worktree, so the lane that owns
+   * the worktree is the only one that may make it. Reusing `snapshot.apply`
+   * rather than minting a capability is deliberate — a role that may apply a
+   * snapshot is the role that may finish applying it, and a separate verb would
+   * be a second permission to keep in step with the first.
+   */
+  const resolve = async (input: ResolveSnapshotInput): Promise<SnapshotOutcome<SnapshotMetadata>> => {
+    if (!(await allowed(input, "snapshot.apply"))) {
+      return refuse("forbidden");
+    }
+    if (
+      invalidIds(input.sessionId, input.sourceLaneId) ||
+      !snapshotIdSchema.safeParse(input.snapshotId).success
+    ) {
+      return refuse("invalid");
+    }
+    const parsed = snapshotResolvePayloadSchema.safeParse(input.body);
+    if (!parsed.success) {
+      return refuse("invalid");
+    }
+    // A snapshot never applies to its own lane, so no conflict can exist there
+    // for that lane to settle. Refused as `invalid` for the same reason
+    // `recordApply` refuses it: the request is incoherent, not unauthorized.
+    if (parsed.data.targetLaneId === input.sourceLaneId) {
+      return refuse("invalid");
+    }
+    if (
+      (await openScope({
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        laneId: input.sourceLaneId,
+      })) === undefined
+    ) {
+      return refuse("not_found");
+    }
+    const target = await lanes.findLane(input.workspaceId, parsed.data.targetLaneId);
+    if (target === undefined || target.sessionId !== input.sessionId) {
+      return refuse("not_found");
+    }
+    if (target.actorId !== input.actorUserId) {
+      return refuse("forbidden");
+    }
+
+    const result = await snapshots.resolve({
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      sourceLaneId: input.sourceLaneId,
+      snapshotId: input.snapshotId,
+      targetLaneId: parsed.data.targetLaneId,
+    });
+    if (result !== undefined && result.status === "resolved") {
+      await audit.record({
+        workspaceId: input.workspaceId,
+        actorUserId: input.actorUserId,
+        action: "snapshot.resolve",
+        targetType: "snapshot",
+        targetId: input.snapshotId,
+        // Ids only, like every other snapshot record: the paths a conflict named
+        // stay in the worktree that owns them.
+        metadata: { state: result.snapshot.state, targetLaneId: parsed.data.targetLaneId },
+      });
+    }
+    return settle(result);
+  };
+
+  return { publish, list, review, recordApply, resolve };
 };

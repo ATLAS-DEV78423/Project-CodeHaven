@@ -222,6 +222,7 @@ export {
   snapshotPushPayloadSchema,
   snapshotPushResultSchema,
   snapshotRefFor,
+  snapshotResolvePayloadSchema,
   snapshotResultSchema,
   worktreeLabelSchema,
   worktreeStateSchema,

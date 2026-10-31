@@ -98,6 +98,17 @@ export const snapshotMetadataSchema = z.strictObject({
   reviewedBy: userIdSchema.nullable(),
   appliedLaneId: laneIdSchema.nullable(),
   appliedResult: z.enum(["ok", "conflicted"]).nullable(),
+  /**
+   * When the person settled the conflict this snapshot left in the target lane.
+   *
+   * Null on every row that never conflicted, and null on a conflicted row until
+   * someone says it is settled. A resolution is a record, not a state: `merged`
+   * already means a *clean* apply in `0016`, and the state answers "what can be
+   * done next" — after a resolution the answer is "nothing", which `conflicted`
+   * already says. This field answers the different question "was it settled, and
+   * when", so the surface can stop asking a person to resolve what they resolved.
+   */
+  resolvedAt: isoTimestampSchema.nullable(),
 });
 
 export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>;

@@ -10,6 +10,8 @@ import type {
   SnapshotApplyRecordInput,
   SnapshotApplyRecordResult,
   SnapshotPort,
+  SnapshotResolveInput,
+  SnapshotResolveResult,
   SnapshotReviewResult,
   SnapshotStoreResult,
 } from "../ports.ts";
@@ -43,9 +45,12 @@ export type MemorySnapshotPort = SnapshotPort & {
 export const createMemorySnapshotPort = (options: {
   readonly lanes: MemoryLanePort;
   /**
-   * Accepted for construction parity with the Postgres adapter, which stamps
-   * `published_at`/`reviewed_at`/`applied_at`; the wire metadata carries no such
-   * timestamps, so this adapter has nothing to stamp and never calls it.
+   * Stamps `resolvedAt` on a conflict the person settled.
+   *
+   * This adapter carries no `reviewed_at`/`applied_at` because the wire metadata
+   * has no such fields — but `resolvedAt` is on the wire, so a resolution needs
+   * a real clock here and the service's tests can assert a timestamp rather than
+   * `null`. That is the one thing this adapter asks of its caller.
    */
   readonly now: () => Date;
 }): MemorySnapshotPort => {
@@ -194,5 +199,31 @@ export const createMemorySnapshotPort = (options: {
     return { status: "recorded", snapshot: applied };
   };
 
-  return { publish, find, list, review, recordApply, rows };
+  const resolve = async (input: SnapshotResolveInput): Promise<SnapshotResolveResult> => {
+    const index = rows.findIndex(
+      (row) =>
+        row.workspaceId === input.workspaceId &&
+        row.laneId === input.sourceLaneId &&
+        row.snapshotId === input.snapshotId,
+    );
+    if (!laneInScope(input.workspaceId, input.sourceLaneId, input.sessionId) || index < 0) {
+      return undefined;
+    }
+    const current = rows[index] as SnapshotMetadata;
+    if (current.state === "conflicted" && current.resolvedAt !== null) {
+      // Only the lane the merge landed in can settle it; a second lane naming
+      // the same snapshot is a conflict rather than a duplicate.
+      return current.appliedLaneId === input.targetLaneId
+        ? { status: "duplicate", snapshot: current }
+        : { status: "conflict", reason: "already_applied" };
+    }
+    if (current.state !== "conflicted") {
+      return { status: "conflict", reason: "not_conflicted" };
+    }
+    const resolved: SnapshotMetadata = { ...current, resolvedAt: options.now().toISOString() };
+    rows[index] = resolved;
+    return { status: "resolved", snapshot: resolved };
+  };
+
+  return { publish, find, list, review, recordApply, resolve, rows };
 };

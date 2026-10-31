@@ -24,7 +24,8 @@ export type AuditAction =
   | "session.participant.add"
   | "session.participant.remove"
   | "snapshot.review"
-  | "snapshot.apply";
+  | "snapshot.apply"
+  | "snapshot.resolve";
 
 /**
  * What an event is about. The id is absent when the action has no target row.

@@ -1285,7 +1285,7 @@ const WORKSPACE_SESSION_LANE_EVENTS_TAIL = new RegExp(
  * `/snapshots/<id>/review` also matches the collection prefix.
  */
 const WORKSPACE_SESSION_LANE_SNAPSHOT_ACTION_TAIL = new RegExp(
-  `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/snapshots/(${UUID_SEGMENT})/(review|apply)$`,
+  `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/snapshots/(${UUID_SEGMENT})/(review|apply|resolve)$`,
 );
 const WORKSPACE_SESSION_LANE_SNAPSHOTS_TAIL = new RegExp(
   `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/snapshots$`,
@@ -3916,6 +3916,41 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           return;
         }
         const result = await caller.service.recordApply({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId: caller.sessionId,
+          sourceLaneId: caller.laneId,
+          snapshotId,
+          body: body.value,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            snapshotError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        sendJson(response, 200, snapshotResultSchema.parse({ snapshot: result.value }));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots/:snapshotId/resolve": {
+        const caller = await snapshotCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const snapshotId = snapshotIdOf(matched);
+        if (snapshotId === undefined) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.resolve({
           actorUserId: caller.actorUserId,
           workspaceId: caller.workspaceId,
           sessionId: caller.sessionId,

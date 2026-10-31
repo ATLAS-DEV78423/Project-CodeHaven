@@ -98,6 +98,7 @@ type Api = {
   readonly snapshotsUrl: string;
   readonly reviewUrl: (snapshotId: string) => string;
   readonly applyUrl: (snapshotId: string) => string;
+  readonly resolveUrl: (snapshotId: string) => string;
   readonly signInAs: (
     userId: UserId,
     role: WorkspaceRole,
@@ -228,6 +229,7 @@ const startApi = async (
     snapshotsUrl: laneBase,
     reviewUrl: (snapshotId) => `${laneBase}/${snapshotId}/review`,
     applyUrl: (snapshotId) => `${laneBase}/${snapshotId}/apply`,
+    resolveUrl: (snapshotId) => `${laneBase}/${snapshotId}/resolve`,
     signInAs,
   };
 };
@@ -366,6 +368,48 @@ test("an incoherent apply outcome is refused before the store", async (t) => {
   );
   assert.equal(bad.status, 400);
   assert.equal(asObject(bad.body).code, "invalid_request");
+});
+
+test("a conflict is settled over the wire, and settling it twice is not a second event", async (t) => {
+  const api = await startApi(t);
+  const author = await api.signInAs(EDITOR, "editor");
+  const owner = await api.signInAs(OWNER, "owner");
+  const published = await post(api.snapshotsUrl, body(author.deviceId), author.token);
+  const snapshotId = asObject(asObject(published.body).snapshot).snapshotId as string;
+  await post(api.reviewUrl(snapshotId), {}, owner.token);
+  await post(
+    api.applyUrl(snapshotId),
+    { targetLaneId: TARGET, resultCode: "conflicted", conflictedPaths: ["docs/gate.txt"] },
+    owner.token,
+  );
+
+  // Only the lane the merge landed in may say it is settled.
+  const refused = await post(api.resolveUrl(snapshotId), { targetLaneId: TARGET }, author.token);
+  assert.equal(refused.status, 403);
+
+  const resolved = await post(api.resolveUrl(snapshotId), { targetLaneId: TARGET }, owner.token);
+  assert.equal(resolved.status, 200);
+  const row = asObject(asObject(resolved.body).snapshot);
+  // The state stays `conflicted`; the resolution is the timestamp beside it.
+  assert.equal(row.state, "conflicted");
+  assert.equal(typeof row.resolvedAt, "string");
+
+  const retry = await post(api.resolveUrl(snapshotId), { targetLaneId: TARGET }, owner.token);
+  assert.equal(retry.status, 200);
+  assert.equal(asObject(asObject(retry.body).snapshot).resolvedAt, row.resolvedAt);
+});
+
+test("a resolution of a snapshot that never conflicted is a conflict, not a 500", async (t) => {
+  const api = await startApi(t);
+  const author = await api.signInAs(EDITOR, "editor");
+  const owner = await api.signInAs(OWNER, "owner");
+  const published = await post(api.snapshotsUrl, body(author.deviceId), author.token);
+  const snapshotId = asObject(asObject(published.body).snapshot).snapshotId as string;
+  await post(api.reviewUrl(snapshotId), {}, owner.token);
+
+  const wrong = await post(api.resolveUrl(snapshotId), { targetLaneId: TARGET }, owner.token);
+  assert.equal(wrong.status, 409);
+  assert.deepEqual(asObject(asObject(wrong.body).details), { reason: "not_conflicted" });
 });
 
 // ---------------------------------------------------------------------------

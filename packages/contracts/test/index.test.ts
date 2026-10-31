@@ -309,6 +309,7 @@ const PUBLIC_NAMES = [
   "snapshotListResultSchema",
   "snapshotMetadataSchema",
   "snapshotPublishPayloadSchema",
+  "snapshotResolvePayloadSchema",
   "snapshotPushPayloadSchema",
   "snapshotPushResultSchema",
   "snapshotRefFor",

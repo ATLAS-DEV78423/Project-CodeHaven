@@ -11,6 +11,7 @@ import type { Pool, PoolClient } from "pg";
 import type {
   SnapshotApplyRecordResult,
   SnapshotPort,
+  SnapshotResolveResult,
   SnapshotReviewResult,
   SnapshotStoreResult,
 } from "../ports.ts";
@@ -62,11 +63,12 @@ type SnapshotRow = {
   readonly reviewed_by: string | null;
   readonly applied_lane_id: string | null;
   readonly applied_result: string | null;
+  readonly resolved_at: Date | null;
 };
 
 const COLUMNS = `id, workspace_id, session_id, lane_id, base_commit, commit_sha, tree_sha,
   ref, author_id, device_id, idempotency_key, state, created_at,
-  reviewed_by, applied_lane_id, applied_result`;
+  reviewed_by, applied_lane_id, applied_result, resolved_at`;
 
 const toMetadata = (row: SnapshotRow): SnapshotMetadata => ({
   snapshotId: row.id as SnapshotId,
@@ -88,6 +90,7 @@ const toMetadata = (row: SnapshotRow): SnapshotMetadata => ({
   reviewedBy: (row.reviewed_by as UserId | null) ?? null,
   appliedLaneId: (row.applied_lane_id as LaneId | null) ?? null,
   appliedResult: (row.applied_result as "ok" | "conflicted" | null) ?? null,
+  resolvedAt: row.resolved_at?.toISOString() ?? null,
 });
 
 /**
@@ -319,5 +322,46 @@ export const createPostgresSnapshotPort = (pool: Pool): SnapshotPort => ({
           : { status: "conflict", reason: "already_applied" };
       }
       return { status: "conflict", reason: "not_reviewed" };
+    }),
+
+  resolve: (input) =>
+    inWorkspace(pool, input.workspaceId, async (client): Promise<SnapshotResolveResult> => {
+      const resolved = await client.query<SnapshotRow>(
+        `update snapshots
+            set resolved_at = now()
+          where workspace_id = $1 and session_id = $4 and lane_id = $2 and id = $3
+            and state = 'conflicted'
+            and applied_lane_id = $5
+            and resolved_at is null
+          returning ${COLUMNS}`,
+        [
+          input.workspaceId,
+          input.sourceLaneId,
+          input.snapshotId,
+          input.sessionId,
+          input.targetLaneId,
+        ],
+      );
+      const row = resolved.rows[0];
+      if (row !== undefined) {
+        return { status: "resolved", snapshot: toMetadata(row) };
+      }
+      const current = await readRow(client, {
+        workspaceId: input.workspaceId,
+        laneId: input.sourceLaneId,
+        snapshotId: input.snapshotId,
+      });
+      if (current === undefined || current.session_id !== input.sessionId) {
+        return undefined;
+      }
+      // A resolution by the lane that owns the conflict is the retry; the same
+      // snapshot resolved by a *different* lane is a conflict, not a duplicate,
+      // because only the lane the merge landed in can settle it.
+      if (current.state === "conflicted" && current.resolved_at !== null) {
+        return current.applied_lane_id === input.targetLaneId
+          ? { status: "duplicate", snapshot: toMetadata(current) }
+          : { status: "conflict", reason: "already_applied" };
+      }
+      return { status: "conflict", reason: "not_conflicted" };
     }),
 });

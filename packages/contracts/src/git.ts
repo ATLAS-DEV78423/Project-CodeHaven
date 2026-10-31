@@ -373,6 +373,7 @@ export const snapshotConflictSchema = z.enum([
   "already_reviewed",
   "not_reviewed",
   "already_applied",
+  "not_conflicted",
 ]);
 export type SnapshotConflict = z.infer<typeof snapshotConflictSchema>;
 
@@ -393,6 +394,10 @@ export const snapshotPublishPayloadSchema = snapshotMetadataSchema.omit({
   reviewedBy: true,
   appliedLaneId: true,
   appliedResult: true,
+  // Same rule, and the same trap: a publish body that could name its own
+  // resolution would let a publisher claim a conflict was settled in a lane it
+  // never touched.
+  resolvedAt: true,
 });
 
 /** The stored snapshot, after any transition. */
@@ -419,6 +424,19 @@ export const snapshotApplyRecordPayloadSchema = z
     conflictedPaths: z.array(repoRelativePathSchema).max(4096),
   })
   .refine(applyOutcomeAgrees, "a conflicted apply names the paths, an ok apply names none");
+
+/**
+ * What a caller supplies to say a conflict has been settled.
+ *
+ * Only the target lane: the person who resolved the files is the person who owns
+ * the worktree they were resolved in, and naming it is what lets the server check
+ * that without trusting the source lane. There is no result code and no path —
+ * the resolution is a fact ("it is settled"), and the paths it named are already
+ * the worktree's business, not the server's.
+ */
+export const snapshotResolvePayloadSchema = z.strictObject({
+  targetLaneId: laneIdSchema,
+});
 
 /** What a caller must supply to send one snapshot to a configured remote. */
 export const snapshotPushPayloadSchema = z.strictObject({
