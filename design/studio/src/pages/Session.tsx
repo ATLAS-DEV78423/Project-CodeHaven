@@ -1,20 +1,82 @@
-import {
-  CheckCircle2,
-  CircleDashed,
-  GitBranch,
-  MessageSquare,
-  Terminal,
-} from "lucide-react";
+import { CheckCircle2, CircleDashed, GitBranch, ShieldCheck, Terminal } from "lucide-react";
+import AiAgentLanes, { type AgentLane, type AgentStep, type ToolKind } from "../components/kokonut/ai-agent-lanes.tsx";
+import AiModelSelector, { type ModelOption } from "../components/kokonut/ai-model-selector.tsx";
+import AiToolApproval, { type ToolCall } from "../components/kokonut/ai-tool-approval.tsx";
 import { IdeShell, SidebarRow, SidebarSection } from "../layouts/IdeShell.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { cn } from "../lib/cn.ts";
 
-const LANES = [
-  { name: "backend-api", state: "running" as const, provider: "codex", selected: true },
-  { name: "ui-surface", state: "running" as const, provider: "claude", selected: false },
-  { name: "docs-pass", state: "waiting" as const, provider: "opencode", selected: false },
+/** The four values `codehaven.provider` can hold. `generic` has no adapter behind it. */
+const PROVIDERS = ["opencode", "codex", "claude-code", "generic"] as const;
+type Provider = (typeof PROVIDERS)[number];
+const PROVIDER_NOTE: Record<Provider, string> = {
+  opencode: "The default. OpenCode runs the lane.",
+  codex: "Codex runs the lane.",
+  "claude-code": "Claude Code runs the lane.",
+  generic: "No adapter runs this id — a lane that declares it never starts.",
+};
+const NO_EFFORT = { id: "default", label: "Default", hint: "The provider's own default. This surface passes no effort flag." };
+const PROVIDER_MODELS: ModelOption[] = PROVIDERS.map((id) => ({
+  id, name: id, description: PROVIDER_NOTE[id], efforts: [NO_EFFORT], defaultEffort: NO_EFFORT.id,
+}));
+
+type EventKind = "agent" | "event" | "human";
+interface LaneEvent { readonly at: number; readonly kind: EventKind; readonly title: string; readonly body: string }
+interface Lane {
+  readonly id: string; readonly name: string; readonly provider: Provider; readonly state: "running" | "waiting";
+  readonly worktree: string; readonly commit: string; readonly events: readonly LaneEvent[];
+}
+
+const LANES: readonly Lane[] = [
+  {
+    id: "backend-api", name: "backend-api", provider: "codex", state: "running",
+    worktree: "~/Project-CodeHaven-ui/backend-api", commit: "0e705524",
+    events: [
+      { at: 0, kind: "agent", title: "Lane started", body: "codex launched in the worktree." },
+      { at: 3, kind: "event", title: "Snapshot published", body: "3 files changed · +188 −41 · one conflict in contracts/index.ts." },
+      { at: 6, kind: "human", title: "Comment on engine.ts", body: "Grace Hopper: does the advisory lock cover the retry?" },
+      { at: 9, kind: "event", title: "Review requested", body: "A reviewer must accept the conflict resolution before it applies." },
+      { at: 12, kind: "agent", title: "Ready for review", body: "The snapshot waits behind the gate." },
+    ],
+  },
+  {
+    id: "ui-surface", name: "ui-surface", provider: "claude-code", state: "running",
+    worktree: "~/Project-CodeHaven-ui/ui-surface", commit: "299fbaaf",
+    events: [
+      { at: 1, kind: "agent", title: "Lane started", body: "claude-code launched in the worktree." },
+      { at: 4, kind: "event", title: "Two surfaces touched", body: "Session.tsx and Dashboard.tsx." },
+      { at: 8, kind: "agent", title: "Committed", body: "299fbaaf on ui/surface." },
+    ],
+  },
+  {
+    id: "docs-pass", name: "docs-pass", provider: "opencode", state: "waiting",
+    worktree: "~/Project-CodeHaven-ui/docs-pass", commit: "no commit yet", events: [],
+  },
 ];
+
+const TOOL: Record<EventKind, ToolKind> = { agent: "write", event: "think", human: "read" };
+
+/** Our events become steps measured in seconds from the run's start. */
+const toAgentLane = (lane: Lane): AgentLane => {
+  const steps: AgentStep[] = lane.events.map((event, index) => ({
+    tool: TOOL[event.kind], label: event.title, start: event.at,
+    end: lane.events[index + 1]?.at ?? event.at + 3,
+    result: index === lane.events.length - 1 ? `${lane.worktree} · ${lane.commit}` : event.body,
+  }));
+  return {
+    id: lane.id, name: lane.name, steps,
+    summary: lane.state === "waiting" ? "not started — waiting for a slot" : "3 files changed · one conflict in contracts/index.ts",
+  };
+};
+
+const LAUNCH: ToolCall = {
+  id: "launch-backend-api",
+  tool: "launch",
+  title: "Start the lane",
+  input: ["executable  codex", "argv", "  exec", "  --full-auto", "  --cd ~/Project-CodeHaven-ui/backend-api", "cwd         ~/Project-CodeHaven-ui/backend-api"].join("\n"),
+  reason: "Nothing has run yet. Allowing starts this exact command once; denying leaves the worktree untouched.",
+  state: "approval-requested",
+};
 
 const sidebar = (
   <>
@@ -24,12 +86,8 @@ const sidebar = (
     <SidebarSection title="Lanes">
       {LANES.map((lane) => (
         <SidebarRow
-          key={lane.name}
-          label={lane.name}
-          detail={lane.provider}
-          icon={<GitBranch size={13} />}
-          selected={lane.selected}
-          tone={lane.state === "running" ? "success" : "warning"}
+          key={lane.id} label={lane.name} detail={lane.provider} icon={<GitBranch size={13} />}
+          selected={lane.id === "backend-api"} tone={lane.state === "running" ? "success" : "warning"}
         />
       ))}
     </SidebarSection>
@@ -41,150 +99,101 @@ const sidebar = (
   </>
 );
 
-const EVENT = [
-  {
-    time: "17:49:02",
-    kind: "agent" as const,
-    title: "Lane started",
-    body: "codex launched in worktree Project-CodeHaven-ui at 0e705524.",
-  },
-  {
-    time: "17:49:19",
-    kind: "event" as const,
-    title: "Snapshot published",
-    body: "3 files changed · +188 −41 · one conflict in contracts/index.ts.",
-  },
-  {
-    time: "17:50:41",
-    kind: "human" as const,
-    title: "Comment on engine.ts",
-    body: "Grace Hopper: does the advisory lock cover the retry?",
-  },
-  {
-    time: "17:51:08",
-    kind: "event" as const,
-    title: "Review requested",
-    body: "A reviewer must accept the conflict resolution before it applies.",
-  },
-];
-
-const DOT = {
-  agent: "bg-violet-500/15 text-violet-300",
-  event: "bg-white/6 text-fg-3",
-  human: "bg-success/12 text-success",
-};
-
-export const Session = () => (
-  <IdeShell
-    breadcrumb={["codehaven", "acme-api", "session", "ship-the-snapshot-route"]}
-    activity="agents"
-    sidebar={sidebar}
-    tabs={[
-      { id: "lane", label: "backend-api" },
-      { id: "plan", label: "Plan" },
-      { id: "comments", label: "Comments" },
-    ]}
-    activeTab="lane"
-    statusLeft="Lane running · backend-api · codex"
-    statusRight={
-      <>
-        <span>3 events</span>
-        <span>2 online</span>
-      </>
-    }
-  >
-    <div className="mx-auto w-full max-w-[900px] px-5 py-6 sm:px-7">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <h1 className="truncate text-[20px] font-semibold tracking-[-0.02em] text-fg">
-              backend-api
-            </h1>
-            <Badge tone="success">Running</Badge>
-            <Badge>codex</Badge>
+export const Session = () => {
+  const lead = LANES[0];
+  return (
+    <IdeShell
+      breadcrumb={["codehaven", "acme-api", "session", "ship-the-snapshot-route"]}
+      activity="agents"
+      sidebar={sidebar}
+      tabs={[
+        { id: "lane", label: "backend-api" },
+        { id: "plan", label: "Plan" },
+        { id: "comments", label: "Comments" },
+      ]}
+      activeTab="lane"
+      statusLeft={`Lane running · ${lead.name} · ${lead.provider}`}
+      statusRight={<><span>3 lanes</span><span>2 online</span></>}
+    >
+      <div className="mx-auto w-full max-w-[980px] px-5 py-6 sm:px-7">
+        <header className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="truncate text-[20px] font-semibold tracking-[-0.02em] text-fg">{lead.name}</h1>
+              <Badge tone="success">Running</Badge>
+            </div>
+            <p className="mt-1.5 flex items-center gap-1.5 font-mono text-[11.5px] text-fg-4">
+              <Terminal aria-hidden size={12} />
+              {lead.worktree} · {lead.commit}
+            </p>
           </div>
-          <p className="mt-1.5 flex items-center gap-1.5 font-mono text-[11.5px] text-fg-4">
-            <Terminal aria-hidden size={12} />
-            ~/Project-CodeHaven-ui · 0e705524
-          </p>
-        </div>
-        <div className="flex shrink-0 gap-2">
-          <Button size="md" variant="secondary">
-            Leave lane
-          </Button>
-          <Button size="md">Publish snapshot</Button>
-        </div>
-      </header>
+          <div className="shrink-0">
+            <p className="mb-1 text-right text-[10.5px] uppercase tracking-[0.06em] text-fg-4">codehaven.provider</p>
+            <AiModelSelector models={PROVIDER_MODELS} defaultValue={{ model: "codex", effort: NO_EFFORT.id }} />
+            <p className="mt-1 text-right font-mono text-[10.5px] text-fg-4">
+              {PROVIDER_MODELS.map((model) => model.id).join(" · ")}
+            </p>
+          </div>
+        </header>
 
-      <section className="mt-6 rounded-[16px] border border-line bg-ink-850">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <h2 className="text-[13px] font-semibold text-fg">Timeline</h2>
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-fg-4">
-            <span className="h-[5px] w-[5px] rounded-full bg-violet-500" />
-            live
-          </span>
-        </div>
-        <ol className="divide-y divide-line/60">
-          {EVENT.map((item) => (
-            <li key={item.time} className="flex gap-3 px-4 py-3.5">
-              <span
-                aria-hidden
-                className={cn(
-                  "mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full text-[10px]",
-                  DOT[item.kind],
-                )}
-              >
-                {item.kind === "human" ? (
-                  <MessageSquare size={12} />
-                ) : item.kind === "agent" ? (
-                  <Terminal size={12} />
-                ) : (
-                  <GitBranch size={12} />
-                )}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-baseline justify-between gap-3">
-                  <p className="text-[12.5px] font-medium text-fg">{item.title}</p>
-                  <time className="shrink-0 font-mono text-[10.5px] text-fg-4">{item.time}</time>
-                </div>
-                <p className="mt-1 text-[12px] leading-relaxed text-fg-3">{item.body}</p>
+        <div className="mt-5 grid gap-3 lg:grid-cols-[minmax(0,1fr)_330px]">
+          <section className="rounded-[16px] border border-line bg-ink-850">
+            <div className="flex items-center justify-between border-b border-line px-4 py-3">
+              <h2 className="text-[13px] font-semibold text-fg">Lanes</h2>
+              <span className="text-[11px] text-fg-4">2 running, 1 waiting</span>
+            </div>
+            <div className="p-4">
+              <AiAgentLanes
+                task="Ship the snapshot route"
+                lanes={LANES.map(toAgentLane)}
+                answer="The snapshot is published and waiting: read the diff before anything reaches the target."
+              />
+            </div>
+            <ul className="divide-y divide-line/60 border-t border-line">
+              {LANES.map((lane) => (
+                <li key={lane.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5">
+                  <span className="min-w-0 truncate text-[12.5px] font-medium text-fg">{lane.name}</span>
+                  <span className="font-mono text-[11px] text-fg-3">{lane.provider}</span>
+                  <span className={lane.state === "running" ? "text-[11px] text-success" : "text-[11px] text-warning"}>
+                    {lane.state === "running" ? "Running" : "waiting"}
+                  </span>
+                  <span className="ml-auto truncate font-mono text-[10.5px] text-fg-4">
+                    {lane.worktree} · {lane.commit}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <div className="flex flex-col gap-3">
+            <section role="dialog" aria-modal="true" aria-labelledby="launch-gate"
+              className="rounded-[16px] border border-line bg-ink-850 p-4">
+              <h2 id="launch-gate" className="flex items-center gap-2 text-[13px] font-semibold text-fg">
+                <ShieldCheck aria-hidden size={14} className="text-fg-4" />
+                Approve the launch
+              </h2>
+              <p className="mt-1.5 text-[12px] leading-relaxed text-fg-3">
+                Two answers only — approve this command, or cancel it. The bridge asks once per launch and
+                remembers nothing, so there is no always-allow.
+              </p>
+              <div className="mt-3">
+                <AiToolApproval calls={[LAUNCH]} className="[&_label]:hidden" />
               </div>
-            </li>
-          ))}
-        </ol>
-      </section>
+            </section>
 
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <section className="rounded-[16px] border border-violet-500/25 bg-violet-500/[0.06] p-4">
-          <h2 className="text-[13px] font-semibold text-fg">Incoming change</h2>
-          <p className="mt-1.5 text-[12px] leading-relaxed text-fg-3">
-            A peer published a snapshot for this lane. Nothing applies until you review it.
-          </p>
-          <div className="mt-3 flex gap-2">
-            <Button size="md" variant="secondary">
-              Review diff
-            </Button>
+            <section className="rounded-[16px] border border-violet-500/25 bg-violet-500/[0.06] p-4">
+              <h2 className="text-[13px] font-semibold text-fg">Incoming change</h2>
+              <p className="mt-1.5 text-[12px] leading-relaxed text-fg-3">
+                A peer published a snapshot for this lane. Nothing reaches the target until a reviewer
+                reads the diff.
+              </p>
+              <div className="mt-3">
+                <Button size="md" variant="secondary">Review diff</Button>
+              </div>
+            </section>
           </div>
-        </section>
-
-        <section className="rounded-[16px] border border-line bg-ink-850 p-4">
-          <h2 className="text-[13px] font-semibold text-fg">Plan</h2>
-          <ul className="mt-2.5 flex flex-col gap-2 text-[12px]">
-            <li className="flex items-center gap-2 text-fg-2">
-              <CheckCircle2 aria-hidden size={13} className="text-success" />
-              Publish a snapshot
-            </li>
-            <li className="flex items-center gap-2 text-fg-3">
-              <CircleDashed aria-hidden size={13} className="text-fg-4" />
-              Review the conflict
-            </li>
-            <li className="flex items-center gap-2 text-fg-4">
-              <CircleDashed aria-hidden size={13} />
-              Apply to the target
-            </li>
-          </ul>
-        </section>
+        </div>
       </div>
-    </div>
-  </IdeShell>
-);
+    </IdeShell>
+  );
+};
