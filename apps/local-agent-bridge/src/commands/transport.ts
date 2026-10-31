@@ -53,7 +53,10 @@ export interface TransportManagerOptions {
  * the destination first and refuse a different commit there, instead of letting
  * Git's fast-forward rule decide — a ref that already names an ancestor would
  * otherwise be moved silently, which is the one thing the roadmap's stop
- * condition forbids.
+ * condition forbids. The lease on the push is the enforcement and the
+ * `ls-remote` pre-check is the diagnosis: Git itself refuses a ref that appeared
+ * after the read, and the pre-check turns the common case into `stale_ref`
+ * rather than an opaque Git failure.
  */
 export class GitTransportManager {
   readonly #root: string;
@@ -79,7 +82,13 @@ export class GitTransportManager {
       throw new GitTransportError("stale_ref");
     }
     if (remote === undefined) {
-      const pushed = await this.#runner(["push", payload.remote, `${payload.commit}:${ref}`], root);
+      // The empty lease makes the push a compare-and-swap: Git refuses it if
+      // the remote ref exists at all, so a writer that arrived between the
+      // `ls-remote` and here cannot be fast-forwarded over.
+      const pushed = await this.#runner(
+        ["push", `--force-with-lease=${ref}:`, payload.remote, `${payload.commit}:${ref}`],
+        root,
+      );
       if (pushed.code !== 0) throw new GitTransportError("git_failed");
     }
     return parseContract(snapshotPushResultSchema, {

@@ -132,6 +132,7 @@ test("a remote ref that already names another commit is refused, not overwritten
     (error: unknown) => error instanceof GitTransportError && error.code === "stale_ref",
   );
   assert.equal(git(["rev-parse", REF], remote).trim(), first.base);
+  assert.equal(git(["rev-parse", REF], first.root).trim(), snapshot.metadata.commit);
 });
 
 test("a fetch that would move a local ref is refused, not overwritten", async (t) => {
