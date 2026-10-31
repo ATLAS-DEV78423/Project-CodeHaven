@@ -118,3 +118,26 @@ sentence and a wrong one.
 - **No Windows↔Linux equivalence claim.** I only ran on Windows 11 with Git for Windows. The diff
   path itself is platform-independent (`git diff` over two commit objects), but I did not run it on
   Linux.
+
+## Addendum — re-run after Task 1 landed
+
+The first section's "not green" paragraph describes the tree mid-edit. Task 1 landed
+(`13a5248f`, bridge `snapshot.ts:283-287` now stamps the three nulls) and HEAD moved to
+`5e8c8151`; the observation is left above as the record of what was seen, and superseded here.
+
+Re-run at `5e8c8151`:
+
+| Command | Result |
+|---|---|
+| `node --test apps/local-agent-bridge/test/diff.test.ts` | 2 tests, **2 pass, 0 fail** — unchanged by Task 1's commits. |
+| `node --test "apps/local-agent-bridge/test/**/*.test.ts"` | 110 tests, **71 pass, 37 fail, 2 skipped**, and `ContractValidationError` appears **0** times in the whole run. |
+
+The 37 remaining failures are the Windows baseline and nothing else: 40 `EACCES` occurrences (the
+`bridge.sock` listens in `server.test.ts`, plus `session-file.test.ts`), 10 `EPERM` (symlinks), 2
+POSIX-mode assertions, and 6 strict-equality mismatches in the timing-sensitive process/signal tests
+(`agent-process.test.ts`, and the stop-deadline tests). `worktree.test.ts` alone is 10/12, the two
+being `EPERM` on `symlinkSync` and the `mode & 0o777` journal assertion. No test that imports
+`diffLane` fails.
+
+The failure *count* wobbles between runs (37 and 38 seen for the same tree); compare failing test
+names, not counts, if this is ever used as a gate.
