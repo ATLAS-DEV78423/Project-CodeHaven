@@ -30,7 +30,11 @@ import {
   repositoryBranchSchema,
   repositoryCommitSchema,
   type SessionId,
+  type SnapshotId,
   sessionIdSchema,
+  snapshotIdSchema,
+  snapshotListResultSchema,
+  snapshotResultSchema,
   type UserId,
   userIdSchema,
   uuidSchema,
@@ -86,6 +90,7 @@ import type {
   PresencePorts,
   RepositoryLinkPort,
   SessionPorts,
+  SnapshotPorts,
   StoredActivityEvent,
   StoredLane,
   StoredPlanStep,
@@ -99,6 +104,7 @@ import type {
 import { createRateLimiter, type RateLimitConfig } from "./ratelimit.ts";
 import { mintRealtimeTicket, verifyRealtimeTicket } from "./realtime.ts";
 import { createRealtimeStream, type RealtimeStreamConfig } from "./realtime-stream.ts";
+import { createSnapshotService, type SnapshotRejection } from "./snapshots.ts";
 
 /** Requests are three small JSON fields; anything larger is not a client. */
 const MAX_BODY_BYTES = 64 * 1024;
@@ -221,6 +227,18 @@ const PRESENCE_NOT_A_PARTICIPANT_MESSAGE = "the actor is not a participant of th
 const LANE_EVENT_UNSUPPORTED_MESSAGE = "lane events are not available on this server";
 const LANE_EVENT_INVALID_MESSAGE = "the lane event request is not valid";
 const LANE_EVENT_CONFLICT_MESSAGE = "the event conflicts with the lane log";
+
+/**
+ * The snapshot messages (CP6.7).
+ *
+ * A conflict carries one message and a `details.reason`, like the lane log: the
+ * reason is the machine-readable part and a client branches on it rather than
+ * on prose. A refused snapshot keeps the generic message — the value that
+ * failed is never echoed.
+ */
+const SNAPSHOT_UNSUPPORTED_MESSAGE = "snapshots are not available on this server";
+const SNAPSHOT_INVALID_MESSAGE = "the snapshot request is not valid";
+const SNAPSHOT_CONFLICT_MESSAGE = "the snapshot request conflicts with its recorded state";
 
 /**
  * The memory messages.
@@ -356,6 +374,13 @@ export type ApiServerOptions = {
    * different ordering from the coordination activity log — not a view over it.
    */
   readonly laneEventPorts?: LaneEventPorts;
+  /**
+   * The published-snapshot surface (CP6.7).
+   *
+   * Optional like the others: a deployment without migration 0016 answers
+   * `unsupported` rather than accepting a snapshot it cannot store.
+   */
+  readonly snapshotPorts?: SnapshotPorts;
   /**
    * The memory surface.
    *
@@ -809,6 +834,12 @@ const laneIdOf = (matched: MatchedRoute): LaneId | undefined => {
   return parsed?.success === true ? (parsed.data as LaneId) : undefined;
 };
 
+const snapshotIdOf = (matched: MatchedRoute): SnapshotId | undefined => {
+  const raw = matched.params?.snapshotId;
+  const parsed = raw === undefined ? undefined : snapshotIdSchema.safeParse(raw);
+  return parsed?.success === true ? parsed.data : undefined;
+};
+
 const participantIdOf = (matched: MatchedRoute): UserId | undefined => {
   const raw = matched.params?.userId;
   const parsed = raw === undefined ? undefined : userIdSchema.safeParse(raw);
@@ -1249,6 +1280,18 @@ const WORKSPACE_SESSION_LANE_EVENTS_TAIL = new RegExp(
 );
 
 /**
+ * The snapshot routes. Two tails: a collection (`GET`, `POST`) and one action on
+ * a snapshot (`review`, `apply`). The action tail is tried first, because
+ * `/snapshots/<id>/review` also matches the collection prefix.
+ */
+const WORKSPACE_SESSION_LANE_SNAPSHOT_ACTION_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/snapshots/(${UUID_SEGMENT})/(review|apply)$`,
+);
+const WORKSPACE_SESSION_LANE_SNAPSHOTS_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/snapshots$`,
+);
+
+/**
  * The plan routes, longest tail first for the same reason as the lane ones:
  * `/plan/dependencies/remove` must not be read as `/plan/dependencies`.
  */
@@ -1321,7 +1364,7 @@ const WORKSPACE_SESSION_COMMENT_RESOLVE_TAIL = new RegExp(
 type MatchedRoute = {
   readonly key: string;
   readonly id?: string;
-  readonly params?: Readonly<Record<string, string>>;
+  readonly params?: Readonly<{ readonly [name: string]: string; readonly snapshotId?: string }>;
 };
 
 /**
@@ -1497,6 +1540,32 @@ const laneEventError = (reason: LaneEventRejection | "conflict", conflict?: stri
       return apiError(
         "conflict",
         LANE_EVENT_CONFLICT_MESSAGE,
+        conflict === undefined ? undefined : { reason: conflict },
+      );
+  }
+};
+
+/**
+ * A snapshot refusal, as a wire error.
+ *
+ * A conflict is `409` with `details.reason` — the contract's closed set — so a
+ * client can branch without matching prose. There is deliberately no
+ * `snapshotDto`: the four cases answer through `snapshotResultSchema` and
+ * `snapshotListResultSchema`, which are the wire shape, and a second mapping
+ * beside them would be a second implementation that can drift.
+ */
+const snapshotError = (reason: SnapshotRejection | "conflict", conflict?: string): ApiError => {
+  switch (reason) {
+    case "forbidden":
+      return apiError("forbidden", FORBIDDEN_MESSAGE);
+    case "not_found":
+      return apiError("not_found", NOT_FOUND_MESSAGE);
+    case "invalid":
+      return apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE);
+    case "conflict":
+      return apiError(
+        "conflict",
+        SNAPSHOT_CONFLICT_MESSAGE,
         conflict === undefined ? undefined : { reason: conflict },
       );
   }
@@ -2150,6 +2219,38 @@ const matchRoute = (method: string, path: string): MatchedRoute => {
       };
     }
 
+    const snapshotAction = WORKSPACE_SESSION_LANE_SNAPSHOT_ACTION_TAIL.exec(tail);
+    if (
+      snapshotAction?.[1] !== undefined &&
+      snapshotAction[2] !== undefined &&
+      snapshotAction[3] !== undefined &&
+      snapshotAction[4] !== undefined &&
+      snapshotAction[5] !== undefined
+    ) {
+      return {
+        key: `${method} /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots/:snapshotId/${snapshotAction[5]}`,
+        id: snapshotAction[1],
+        params: {
+          sessionId: snapshotAction[2],
+          laneId: snapshotAction[3],
+          snapshotId: snapshotAction[4],
+        },
+      };
+    }
+
+    const snapshots = WORKSPACE_SESSION_LANE_SNAPSHOTS_TAIL.exec(tail);
+    if (
+      snapshots?.[1] !== undefined &&
+      snapshots[2] !== undefined &&
+      snapshots[3] !== undefined
+    ) {
+      return {
+        key: `${method} /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots`,
+        id: snapshots[1],
+        params: { sessionId: snapshots[2], laneId: snapshots[3] },
+      };
+    }
+
     const participant = WORKSPACE_SESSION_PARTICIPANT_TAIL.exec(tail);
     if (
       participant?.[1] !== undefined &&
@@ -2296,6 +2397,18 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           sessions: laneEventPorts.sessions,
           lanes: laneEventPorts.lanes,
           memberships: laneEventPorts.memberships,
+        });
+
+  const snapshotPorts = options.snapshotPorts;
+  const snapshotServices =
+    snapshotPorts === undefined
+      ? undefined
+      : createSnapshotService({
+          snapshots: snapshotPorts.snapshots,
+          sessions: snapshotPorts.sessions,
+          lanes: snapshotPorts.lanes,
+          memberships: snapshotPorts.memberships,
+          audit: createAuditRecorder({ port: snapshotPorts.audit, now, nextId }),
         });
 
   const memoryPorts = options.memoryPorts;
@@ -2501,6 +2614,52 @@ export const createApiServer = (options: ApiServerOptions): Server => {
       ok: true,
       service: laneEventServices,
       actorUserId: auth.actor.userId,
+      workspaceId,
+      sessionId,
+      laneId,
+    };
+  };
+
+  /**
+   * The preamble the snapshot routes share.
+   *
+   * Authenticates and resolves all three path ids; it does NOT authorize. The
+   * service authorizes against the caller's live membership and proves the
+   * session and lane belong to the workspace and to each other.
+   */
+  const snapshotCaller = async (
+    request: IncomingMessage,
+    matched: MatchedRoute,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly service: NonNullable<typeof snapshotServices>;
+        readonly actorUserId: UserId;
+        readonly deviceId: DeviceId;
+        readonly workspaceId: WorkspaceId;
+        readonly sessionId: SessionId;
+        readonly laneId: LaneId;
+      }
+    | { readonly ok: false; readonly response: ApiError }
+  > => {
+    if (snapshotServices === undefined) {
+      return { ok: false, response: apiError("unsupported", SNAPSHOT_UNSUPPORTED_MESSAGE) };
+    }
+    const auth = await authenticate(request, { tokens });
+    if (!auth.ok) {
+      return { ok: false, response: auth.response };
+    }
+    const workspaceId = workspaceIdOf(matched.id);
+    const sessionId = sessionIdOf(matched);
+    const laneId = laneIdOf(matched);
+    if (workspaceId === undefined || sessionId === undefined || laneId === undefined) {
+      return { ok: false, response: apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE) };
+    }
+    return {
+      ok: true,
+      service: snapshotServices,
+      actorUserId: auth.actor.userId,
+      deviceId: auth.deviceId,
       workspaceId,
       sessionId,
       laneId,
@@ -3650,6 +3809,134 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           latest: result.value.latest,
           caughtUp: result.value.caughtUp,
         });
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots": {
+        const caller = await snapshotCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.publish({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          deviceId: caller.deviceId,
+          sessionId: caller.sessionId,
+          laneId: caller.laneId,
+          snapshot: body.value,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            snapshotError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        // `201` for a first store and for an idempotent retry: the body is the
+        // stored row either way, exactly as the lane-event append does.
+        sendJson(response, 201, snapshotResultSchema.parse({ snapshot: result.value }));
+        return;
+      }
+
+      case "GET /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots": {
+        const caller = await snapshotCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const limit = parseCursor(queryOf(request).get("limit"), 50);
+        if (limit === undefined) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.list({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId: caller.sessionId,
+          laneId: caller.laneId,
+          limit,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            snapshotError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        // The service owns the clamp (`SNAPSHOT_PAGE_LIMIT`), and its test
+        // proves it with 101 stored rows; a second slice here would be a
+        // second implementation that can silently differ.
+        sendJson(response, 200, snapshotListResultSchema.parse({ snapshots: result.value }));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots/:snapshotId/review": {
+        const caller = await snapshotCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const snapshotId = snapshotIdOf(matched);
+        if (snapshotId === undefined) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.review({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId: caller.sessionId,
+          laneId: caller.laneId,
+          snapshotId,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            snapshotError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        sendJson(response, 200, snapshotResultSchema.parse({ snapshot: result.value }));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots/:snapshotId/apply": {
+        const caller = await snapshotCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const snapshotId = snapshotIdOf(matched);
+        if (snapshotId === undefined) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.recordApply({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId: caller.sessionId,
+          sourceLaneId: caller.laneId,
+          snapshotId,
+          body: body.value,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            snapshotError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        sendJson(response, 200, snapshotResultSchema.parse({ snapshot: result.value }));
         return;
       }
 
