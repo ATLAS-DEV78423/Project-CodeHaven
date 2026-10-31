@@ -27,11 +27,13 @@ import { inWorkspace } from "./postgres-context.ts";
  * zero rows and then reads the row back to name why — `already_reviewed` (a
  * different reviewer) or `duplicate` (the same reviewer), `not_reviewed`,
  * `already_applied` (a different target or result) or `duplicate` (the same
- * both). That read is not a second decision: the update already decided, and
- * the read explains it. The reviewed and applied columns are read because the
- * wire shape cannot carry them: `reviewed_by`, `applied_lane_id` and
- * `applied_result` are how this adapter distinguishes a retry from a conflict,
- * exactly as the memory adapter's private maps do.
+ * both). A row whose `session_id` is not the caller's is out of scope and the
+ * answer is `undefined`, not a conflict. That read is not a second decision:
+ * the update already decided, and the read explains it. The reviewed and
+ * applied columns are read because the wire shape cannot carry them:
+ * `reviewed_by`, `applied_lane_id` and `applied_result` are how this adapter
+ * distinguishes a retry from a conflict, exactly as the memory adapter's
+ * private maps do.
  *
  * WHY THE PUBLISH READS BEFORE IT WRITES
  *

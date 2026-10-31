@@ -292,7 +292,8 @@ test("list is this lane's page, newest first, bounded by the limit", { skip: SKI
     await port.publish({ metadata: snapshot as never });
   }
   const otherLane = publication(scope, { laneId: scope.targetLaneId });
-  await port.publish({ metadata: otherLane as never });
+  const stored = await port.publish({ metadata: otherLane as never });
+  assert.equal(stored?.status, "stored");
 
   const page = await port.list({
     workspaceId: scope.workspaceId,
@@ -492,12 +493,13 @@ test("an apply naming another session is not found", { skip: SKIP_REASON }, asyn
   const port = createPostgresSnapshotPort(db());
   const snapshot = publication(scope);
   await port.publish({ metadata: snapshot as never });
-  await port.review({
+  const reviewed = await port.review({
     workspaceId: scope.workspaceId,
     laneId: scope.laneId,
     snapshotId: snapshot.snapshotId,
     reviewerId: scope.reviewerId,
   });
+  assert.equal(reviewed?.status, "reviewed");
 
   const wrongSession = await port.recordApply({
     workspaceId: scope.workspaceId,
