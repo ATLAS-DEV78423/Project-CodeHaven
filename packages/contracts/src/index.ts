@@ -236,6 +236,7 @@ export type {
   DeviceId,
   EventId,
   LaneId,
+  NotificationId,
   PlanStepId,
   SessionId,
   SnapshotId,
@@ -249,6 +250,7 @@ export {
   eventIdSchema,
   hasControlCharacter,
   laneIdSchema,
+  notificationIdSchema,
   planStepIdSchema,
   repoRelativePathSchema,
   sessionIdSchema,
@@ -349,6 +351,19 @@ export {
 // wire, it is the interface the projection consults and the role matrix
 // implements. It lives in this package because both sides already depend on it.
 export type { MemoryPolicy } from "./memory-policy.ts";
+export type {
+  Notification,
+  NotificationKind,
+  NotificationListResult,
+  NotificationReadResult,
+} from "./notifications.ts";
+export {
+  NOTIFICATION_PAGE_LIMIT,
+  notificationKindSchema,
+  notificationListResultSchema,
+  notificationReadResultSchema,
+  notificationSchema,
+} from "./notifications.ts";
 export type { PresenceLease, PresencePublish } from "./presence.ts";
 export {
   PRESENCE_MAX_LEASES,

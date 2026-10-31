@@ -12,6 +12,7 @@ export const laneIdSchema = uuidSchema.brand<"LaneId">();
 export const planStepIdSchema = uuidSchema.brand<"PlanStepId">();
 export const eventIdSchema = uuidSchema.brand<"EventId">();
 export const snapshotIdSchema = uuidSchema.brand<"SnapshotId">();
+export const notificationIdSchema = uuidSchema.brand<"NotificationId">();
 // An agent is not a user: the memory fabric keeps the two apart so an agent
 // can never be mistaken for the human who owns it.
 export const agentIdSchema = uuidSchema.brand<"AgentId">();
@@ -26,6 +27,7 @@ export type LaneId = z.infer<typeof laneIdSchema>;
 export type PlanStepId = z.infer<typeof planStepIdSchema>;
 export type EventId = z.infer<typeof eventIdSchema>;
 export type SnapshotId = z.infer<typeof snapshotIdSchema>;
+export type NotificationId = z.infer<typeof notificationIdSchema>;
 export type AgentId = z.infer<typeof agentIdSchema>;
 export type SystemActorId = z.infer<typeof systemActorIdSchema>;
 
