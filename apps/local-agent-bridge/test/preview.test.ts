@@ -11,7 +11,7 @@ import {
   workspaceIdSchema,
 } from "@codehaven/contracts";
 import { createGitApplyManager } from "../src/commands/apply.ts";
-import { createGitWorktreeManager } from "../src/commands/worktree.ts";
+import { createGitRunner, createGitWorktreeManager, type GitRunner } from "../src/commands/worktree.ts";
 
 const WORKSPACE = workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
 const SESSION = sessionIdSchema.parse("4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
@@ -190,4 +190,35 @@ test("a preview says the base is stale instead of promising a clean merge", asyn
   await assert.rejects(manager.apply(previewInput(base, snapshotCommit)), {
     code: "stale_base",
   });
+});
+
+test("a preview killed after merge-tree leaves no merge in progress", async (t) => {
+  // The claim is "a preview writes nothing", and a comment is not a proof. The
+  // fault is induced where it is deterministic on this platform: a runner that
+  // performs the real `merge-tree` and then throws, which is the observable
+  // shape of the process dying between the work and the answer.
+  const { root, base } = repository(t);
+  const source = await lane(root, SOURCE, base, "lane-source");
+  const target = await lane(root, TARGET, base, "lane-target");
+
+  writeFileSync(path.join(source.path, "f.txt"), "a\nAUTHOR\nc\n");
+  commit(source.path, "author");
+  writeFileSync(path.join(target.path, "f.txt"), "a\nREVIEWER\nc\n");
+  commit(target.path, "reviewer");
+  const targetHead = git(["rev-parse", "HEAD"], target.path).trim();
+
+  const real = createGitRunner();
+  const dying: GitRunner = async (args, cwd) => {
+    const result = await real(args, cwd);
+    if (args[0] === "merge-tree") throw new Error("simulated termination after merge-tree");
+    return result;
+  };
+
+  await assert.rejects(
+    createGitApplyManager({ root, runner: dying }).preview(
+      previewInput(base, git(["rev-parse", "HEAD"], source.path).trim()),
+    ),
+    /simulated termination/,
+  );
+  assertLaneUntouched(target.path, targetHead, "");
 });
