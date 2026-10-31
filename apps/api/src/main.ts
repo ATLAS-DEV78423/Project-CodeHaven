@@ -8,6 +8,7 @@ import { createRecordingEmailPort } from "./credentials/email.ts";
 import { DevelopmentSeedRefused, seedDevelopment } from "./dev-seed.ts";
 import { identityPortsOf } from "./identity.ts";
 import { migrateDatabase } from "./migrate.ts";
+import { createNotificationService } from "./notifications.ts";
 import { createApiServer } from "./server.ts";
 
 /**
@@ -240,6 +241,16 @@ export const startApi = async (
   // One instance of each shared port: `membershipWrites` and `audit` are the
   // same rows seen by the invitation and workspace surfaces, and a second copy
   // would read them through a different pool.
+  //
+  // The notification consumer is built here, not inside `createApiServer`,
+  // because its `activity` must be the SAME instance the memory route publishes
+  // through: two instances would drain a queue nobody fills, and the list would
+  // be empty for a reason no test of the drain could see.
+  const notificationService = createNotificationService({
+    notifications: ports.notifications,
+    activity: ports.activity,
+    memberships: ports.memberships,
+  });
   const server = createApiServer({
     ports: { devices: ports.devices, memberships: ports.memberships },
     invitationPorts: {
@@ -277,6 +288,10 @@ export const startApi = async (
     commentPorts: ports.commentPorts,
     presencePorts: ports.presencePorts,
     memoryPorts: { memory: ports.memory, memberships: ports.memberships, activity: ports.activity },
+    // The consumer over the queue the memory route fills, and the audit trail an
+    // acknowledgement lands in. `service` is the instance built above, so the
+    // drain and the producer share one activity port.
+    notificationPorts: { service: notificationService, audit: ports.audit },
     // Absent means the auth routes answer `unsupported`, which is the server's
     // own rule: an account with no credential store, or a code with no key,
     // must not half-register.

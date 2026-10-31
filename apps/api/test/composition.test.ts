@@ -166,3 +166,27 @@ test("the composition root wires the snapshot group from the shared ports", asyn
   assert.match(block, /memberships:\s*ports\.memberships\b/);
   assert.match(block, /audit:\s*ports\.audit\b/);
 });
+
+test("the composition root builds the consumer over the ports the producer writes through", async () => {
+  const source = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
+  // The consumer is built outside `createApiServer` so its `activity` is the
+  // SAME instance the memory route publishes through. Two instances would drain
+  // a queue nobody fills, and every list would be empty for a reason no test of
+  // the drain could see — so the assertion is on the identity of the ports, not
+  // on the sentence beside them.
+  const start = source.indexOf("const notificationService = createNotificationService({");
+  assert.ok(start !== -1, "the composition root builds the notification consumer");
+  const call = source.slice(start, source.indexOf("});", start));
+  assert.match(call, /notifications:\s*ports\.notifications\b/);
+  assert.match(call, /activity:\s*ports\.activity\b/);
+  assert.match(call, /memberships:\s*ports\.memberships\b/);
+
+  const serverStart = source.indexOf("const server = createApiServer({");
+  assert.ok(serverStart !== -1, "the composition root builds the server");
+  const serverCall = source.slice(serverStart, source.indexOf("});", serverStart));
+  const group = /notificationPorts:\s*\{([^}]*)\}/.exec(serverCall);
+  assert.ok(group !== null, "the composition root passes a notificationPorts group");
+  const block = group[1] ?? "";
+  assert.match(block, /service:\s*notificationService\b/);
+  assert.match(block, /audit:\s*ports\.audit\b/);
+});

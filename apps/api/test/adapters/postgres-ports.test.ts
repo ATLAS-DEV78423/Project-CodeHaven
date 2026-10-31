@@ -946,6 +946,7 @@ test("one entry point exposes every port, sharing one pool", async () => {
     "membershipWrites",
     "memberships",
     "memory",
+    "notifications",
     "plan",
     "presence",
     "presencePorts",

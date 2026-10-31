@@ -24,6 +24,11 @@ import {
   memoryIdSchema,
   memoryKindSchema,
   memoryScopeSchema,
+  NOTIFICATION_PAGE_LIMIT,
+  type NotificationId,
+  notificationIdSchema,
+  notificationListResultSchema,
+  notificationReadResultSchema,
   type PlanStepId,
   type PresenceLease,
   planStepIdSchema,
@@ -76,6 +81,7 @@ import { type ApiError, apiError, unauthorized } from "./errors.ts";
 import { type CreatedInvitation, createInvitationService } from "./invitations.ts";
 import { createLaneEventService, type LaneEventRejection } from "./lane-events.ts";
 import { authenticate } from "./middleware/authenticate.ts";
+import { DRAIN_LIMIT, type NotificationService } from "./notifications.ts";
 import type {
   AccountPorts,
   AuditPort,
@@ -93,6 +99,7 @@ import type {
   SnapshotPorts,
   StoredActivityEvent,
   StoredLane,
+  StoredNotification,
   StoredPlanStep,
   StoredRepositoryLink,
   StoredSession,
@@ -127,6 +134,24 @@ export type InvitationPorts = {
   readonly membershipWrites: MembershipWritePort;
   readonly audit: AuditPort;
   readonly repositoryLinks: RepositoryLinkPort;
+};
+
+/**
+ * The notification surface: the built consumer and the trail it writes to.
+ *
+ * The service is built by the composition root rather than here, because the
+ * drain and the memory route's producer must share ONE activity port — a
+ * second instance would publish a proposal into a queue the drain never reads,
+ * which is an empty list that looks like "no news" rather than a wiring bug.
+ * Building it beside the port group is how that sharing is made visible.
+ *
+ * `audit` is required for the same reason it is required in the other groups:
+ * an acknowledgement that is not recorded is an access decision that did not
+ * happen. Omit the group and both routes answer `unsupported`.
+ */
+export type NotificationPorts = {
+  readonly service: NotificationService;
+  readonly audit: AuditPort;
 };
 
 /**
@@ -251,6 +276,12 @@ const MEMORY_UNSUPPORTED_MESSAGE = "memory is not available on this server";
 const MEMORY_INVALID_MESSAGE = "the memory request is not valid";
 const ACTIVITY_ID_REUSED_MESSAGE = "the event id is already used by a different event";
 const ACTIVITY_SEQUENCE_MESSAGE = "the event sequence is not the next one in this session";
+
+/**
+ * What a server without migration 0018 answers, rather than accepting an
+ * acknowledgement it cannot store.
+ */
+const NOTIFICATION_UNSUPPORTED_MESSAGE = "notifications are not available on this server";
 
 /**
  * The one message a server with no realtime secret produces.
@@ -390,6 +421,15 @@ export type ApiServerOptions = {
    * degraded one.
    */
   readonly memoryPorts?: MemoryPorts;
+  /**
+   * The notification surface.
+   *
+   * Optional like the others: a deployment without migration 0018 answers
+   * `unsupported` rather than accepting an acknowledgement it cannot store.
+   * The service is built by the composition root (see `NotificationPorts`), so
+   * the drain and the memory route's producer share one activity port.
+   */
+  readonly notificationPorts?: NotificationPorts;
   /**
    * The bounded progressive delay a refused credential sign-in sleeps.
    *
@@ -931,6 +971,15 @@ const memoryIdOf = (value: string | undefined): MemoryId | undefined => {
   return parsed.success ? parsed.data : undefined;
 };
 
+/** A notification id, from the acknowledgement's path segment. */
+const notificationIdOf = (value: string | undefined): NotificationId | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const parsed = notificationIdSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
+
 /** The cap on `removedMemoryIds`: a preview is a screen, not a store. */
 const MAX_REMOVED_MEMORY_IDS = 200;
 
@@ -1304,6 +1353,22 @@ const WORKSPACE_ACTIVITY_TAIL = new RegExp(`^(${UUID_SEGMENT})/activity$`);
  * and the same route answers both.
  */
 const WORKSPACE_PRESENCE_TAIL = new RegExp(`^(${UUID_SEGMENT})/presence$`);
+
+/**
+ * The notification routes.
+ *
+ * One tail for both: the collection and the one acknowledgement address the
+ * same workspace, and the optional group keeps `/notifications/:id/read` from
+ * being read as a notification whose id is the literal string "read".
+ *
+ * The workspace is in the path rather than taken from the caller's device row,
+ * for the reason every other workspace route gives — and here it is also what
+ * makes an acknowledgement name a tenant, so a row outside it is `not_found`
+ * rather than a row to write through the wrong URL.
+ */
+const WORKSPACE_NOTIFICATION_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/notifications(?:/(${UUID_SEGMENT})/read)?$`,
+);
 
 /**
  * The memory routes.
@@ -1956,6 +2021,31 @@ const memoryDto = (item: MemoryItem): JsonObject => ({
 });
 
 /**
+ * A notification as the wire carries it.
+ *
+ * `readAt` is `undefined` on the port and `null` on the wire, and the
+ * conversion is here rather than in the adapter because the two are different
+ * statements: the port says "this row has no read time", the contract says
+ * "unread is a known state". `notificationSchema` is a strict object with the
+ * field required-nullable, so an absent one would fail to parse rather than
+ * ship a field the client has to guess at.
+ *
+ * Nothing else is projected: a notification carries the id of the thing to look
+ * at, never its content, and the route that authorizes a read of that content
+ * is a different route.
+ */
+const notificationDto = (row: StoredNotification): JsonObject => ({
+  notificationId: row.notificationId,
+  workspaceId: row.workspaceId,
+  recipientId: row.recipientId,
+  kind: row.kind,
+  eventId: row.eventId,
+  subjectId: row.subjectId,
+  createdAt: row.createdAt,
+  readAt: row.readAt ?? null,
+});
+
+/**
  * A memory refusal, as a wire error.
  *
  * `store_refused` splits by what the refusal means to a caller: a reused event id
@@ -2140,6 +2230,20 @@ const matchRoute = (method: string, path: string): MatchedRoute => {
     const presenceTail = WORKSPACE_PRESENCE_TAIL.exec(tail);
     if (presenceTail?.[1] !== undefined) {
       return { key: `${method} /v1/workspaces/:id/presence`, id: presenceTail[1] };
+    }
+
+    const notifications = WORKSPACE_NOTIFICATION_TAIL.exec(tail);
+    if (notifications?.[1] !== undefined) {
+      // The acknowledgement is the only member with a second id, and it is the
+      // one the switch names — a collection key here would make `/read` fall
+      // through to the collection case and answer a list to a POST.
+      return notifications[2] === undefined
+        ? { key: `${method} /v1/workspaces/:id/notifications`, id: notifications[1] }
+        : {
+            key: `${method} /v1/workspaces/:id/notifications/:notificationId/read`,
+            id: notifications[1],
+            params: { notificationId: notifications[2] },
+          };
     }
 
     const memoryAgentStart = WORKSPACE_MEMORY_AGENT_START_TAIL.exec(tail);
@@ -2410,6 +2514,19 @@ export const createApiServer = (options: ApiServerOptions): Server => {
   const memoryPorts = options.memoryPorts;
   const memoryServices =
     memoryPorts === undefined ? undefined : createCollaborationMemoryService(memoryPorts);
+
+  // The consumer arrives built, because its `activity` must be the SAME
+  // instance the memory route publishes through — two instances would drain a
+  // queue nobody fills. The recorder beside it is built here, from the port the
+  // group carries, so every audit row goes through one `nextId`.
+  const notificationPorts = options.notificationPorts;
+  const notificationServices =
+    notificationPorts === undefined
+      ? undefined
+      : {
+          service: notificationPorts.service,
+          audit: createAuditRecorder({ port: notificationPorts.audit, now, nextId }),
+        };
 
   // The stream needs the log to read and the membership store to re-check. It
   // also needs the signing key, because the only credential it accepts is a
@@ -2697,6 +2814,66 @@ export const createApiServer = (options: ApiServerOptions): Server => {
       };
     }
     return { ok: true, service: memoryServices, actorUserId: auth.actor.userId, workspaceId };
+  };
+
+  /**
+   * The preamble both notification routes share.
+   *
+   * It DOES authorize, unlike the callers above, and the action is
+   * `activity.read` against `kind: "activity"`. That is not a shortcut: a
+   * notification is delivered from this workspace's activity log, so the
+   * question is "may this person read this workspace's activity", which is
+   * membership. There is deliberately no `notification.read` action and no
+   * `notification` resource kind — `authorize` validates the kind against the
+   * contracts' `AUTHORIZABLE_RESOURCE_KINDS`, so a new one is a contracts
+   * change with a wider blast radius than this route needs.
+   *
+   * The per-person narrowing is not the matrix's job and must not be pushed
+   * into it: it is the recipient predicate in the query and in the table's
+   * policies. `authorize` answers "may you read here", the store answers "is
+   * this yours", and the second route test is what holds the second half.
+   */
+  const notificationCaller = async (
+    request: IncomingMessage,
+    matched: MatchedRoute,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly service: NonNullable<typeof notificationServices>["service"];
+        readonly audit: NonNullable<typeof notificationServices>["audit"];
+        readonly actorUserId: UserId;
+        readonly workspaceId: WorkspaceId;
+      }
+    | { readonly ok: false; readonly response: ApiError }
+  > => {
+    if (notificationServices === undefined) {
+      return {
+        ok: false,
+        response: apiError("unsupported", NOTIFICATION_UNSUPPORTED_MESSAGE),
+      };
+    }
+    const auth = await authenticate(request, { tokens });
+    if (!auth.ok) {
+      return { ok: false, response: auth.response };
+    }
+    const workspaceId = workspaceIdOf(matched.id);
+    if (workspaceId === undefined) {
+      return {
+        ok: false,
+        response: apiError("invalid_request", "the workspace id is not valid"),
+      };
+    }
+    const decision = authorize(auth.actor, "activity.read", { kind: "activity", workspaceId });
+    if (!decision.allowed) {
+      return { ok: false, response: apiError("forbidden", FORBIDDEN_MESSAGE) };
+    }
+    return {
+      ok: true,
+      service: notificationServices.service,
+      audit: notificationServices.audit,
+      actorUserId: auth.actor.userId,
+      workspaceId,
+    };
   };
 
   const accountPorts = options.accountPorts;
@@ -4425,6 +4602,79 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           return;
         }
         sendJson(response, 200, { presence: result.value.map(presenceDto) });
+        return;
+      }
+
+      case "GET /v1/workspaces/:id/notifications": {
+        const caller = await notificationCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        // The drain is the delivery, and it is best-effort by design: the
+        // person asked for their list, and a failed delivery is already
+        // recorded on the queue row as `last_error_code` — which is more
+        // durable than a 500. `drain` swallows per-row failures itself, but
+        // `claimPending` and `listOwners` can still throw, and a queue problem
+        // must not cost the caller the list they asked for.
+        try {
+          await caller.service.drain({ workspaceId: caller.workspaceId, limit: DRAIN_LIMIT });
+        } catch {
+          // Deliberately not surfaced. The row's `last_error_code` is where a
+          // failure is diagnosed; this response is not a log.
+        }
+        const result = await caller.service.list({
+          recipientId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          limit: NOTIFICATION_PAGE_LIMIT,
+        });
+        sendJson(
+          response,
+          200,
+          notificationListResultSchema.parse({ notifications: result.map(notificationDto) }),
+        );
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/notifications/:notificationId/read": {
+        const caller = await notificationCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const notificationId = notificationIdOf(matched.params?.notificationId);
+        if (notificationId === undefined) {
+          sendError(response, apiError("invalid_request", "the notification id is not valid"));
+          return;
+        }
+        const result = await caller.service.markRead({
+          workspaceId: caller.workspaceId,
+          recipientId: caller.actorUserId,
+          notificationId,
+        });
+        if (!result.ok) {
+          // Absent, another person's, and another workspace's are one answer:
+          // a caller must not be able to tell a row that is not theirs from a
+          // row that does not exist, because the difference is information
+          // about somebody else's list.
+          sendError(response, apiError("not_found", NOT_FOUND_MESSAGE));
+          return;
+        }
+        // `{ kind }` and nothing else. The subject id would name a record the
+        // caller may already know, and the statement would put a memory's
+        // content into a table whose retention nobody chose for it.
+        await caller.audit.record({
+          workspaceId: caller.workspaceId,
+          actorUserId: caller.actorUserId,
+          action: "notification.read",
+          targetType: "notification",
+          metadata: { kind: result.value.kind },
+        });
+        sendJson(
+          response,
+          200,
+          notificationReadResultSchema.parse({ notification: notificationDto(result.value) }),
+        );
         return;
       }
 

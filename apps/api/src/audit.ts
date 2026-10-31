@@ -25,7 +25,8 @@ export type AuditAction =
   | "session.participant.remove"
   | "snapshot.review"
   | "snapshot.apply"
-  | "snapshot.resolve";
+  | "snapshot.resolve"
+  | "notification.read";
 
 /**
  * What an event is about. The id is absent when the action has no target row.
@@ -43,7 +44,8 @@ export type AuditTargetType =
   | "repository"
   | "session"
   | "participant"
-  | "snapshot";
+  | "snapshot"
+  | "notification";
 
 export type AuditInput = {
   readonly workspaceId: WorkspaceId;
