@@ -168,6 +168,20 @@ const createFakeClient = (
       ok: true,
       value: { events: [], nextCursor: 0, latest: 0, caughtUp: true },
     }),
+    // The agent-start flow never reads, reviews or applies a snapshot; the stubs
+    // exist so the fake satisfies the client the shell is handed.
+    readSnapshots: async () => ({
+      ok: true,
+      value: [],
+    }),
+    reviewSnapshot: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
+    recordSnapshotApply: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
     mintRealtimeTicket: async () => ({
       ok: false,
       failure: { kind: "unsupported", message: "unused" },

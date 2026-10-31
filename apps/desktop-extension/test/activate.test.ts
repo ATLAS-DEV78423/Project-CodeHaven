@@ -533,6 +533,14 @@ const createFakeApi = (
       ok: true,
       value: { events: [], nextCursor: 0, latest: 0, caughtUp: true },
     }),
+    // The surface does not read, review or apply a snapshot in these flows; the
+    // stubs exist so the fake satisfies the client the shell is handed.
+    readSnapshots: async () => ({ ok: true, value: [] }),
+    reviewSnapshot: async () => ({ ok: false, failure: { kind: "invalid", message: "unused" } }),
+    recordSnapshotApply: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
     // The realtime channel: a ticket is minted immediately before each connect,
     // and the stream is the deployment's answer, not the client's.
     mintRealtimeTicket: async () => {
