@@ -412,6 +412,27 @@ test("activity_events allows append and read but never update or delete", () => 
   );
 });
 
+test("notifications permits exactly append, read and acknowledge", () => {
+  // One policy per permitted command, for the reason `audit_events` records.
+  // Three things make this table different from the tenant tables and each is a
+  // way to get it wrong: `for all` would let any member of the workspace rewrite
+  // another person's row; a missing `update` policy would make the acknowledge
+  // route fail with a policy violation rather than a 404; and a `delete` policy
+  // would let a recipient destroy the record that they were told.
+  //
+  // The static shape is asserted here because the live check — `pg_policy` over
+  // a migrated database — only runs where a Postgres is available, and a
+  // migration rewritten to `for all` must fail on a machine with no database.
+  const commands = policiesOn("notifications")
+    .map((policy) => policy.command)
+    .sort();
+  assert.deepEqual(
+    commands,
+    ["insert", "select", "update"],
+    "notifications must permit exactly select, insert and update",
+  );
+});
+
 test("the tenant policies gate writes as well as reads", () => {
   // `using` filters reads; `with check` refuses writes that would land a row in
   // another workspace. Both together make this a tenant boundary rather than a
