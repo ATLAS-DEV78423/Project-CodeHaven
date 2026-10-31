@@ -67,6 +67,8 @@ test("a published snapshot offers review, and names the lane it came from", () =
   assert.deepEqual(row?.verbs, ["review"]);
   assert.equal(row?.label.startsWith("theirs"), true);
   assert.equal(row?.blocked, undefined);
+  // Nobody previewed this row, so it carries no sentence about a merge.
+  assert.equal(row?.preview, undefined);
 });
 
 test("a snapshot the person wrote is not offered for self-review", () => {
@@ -307,4 +309,127 @@ test("an unknown lane is named by its id, never by nothing", () => {
     commands: COMMANDS,
   });
   assert.equal(presentation.rows[0]?.label.startsWith("dddddddd · "), true);
+});
+
+test("a reviewed snapshot with conflicts says how many before anyone applies", () => {
+  const [row] = derive([
+    {
+      snapshot: snapshot({ state: "reviewed", reviewedBy: AUTHOR }),
+      diff: {
+        kind: "computed",
+        fileCount: 2,
+        insertions: 2,
+        deletions: 0,
+        changedPaths: ["a.ts", "b.ts"],
+      },
+      preview: {
+        kind: "preview",
+        conflictedPaths: ["a.ts", "b.ts"],
+        targetDirty: false,
+        resultCode: "conflicted",
+      },
+    },
+  ]).rows;
+  assert.equal(row?.preview, "2 files would conflict: a.ts, b.ts");
+  // A previewed conflict is not a refusal: applying is how the person resolves it.
+  assert.deepEqual(row?.verbs, ["apply"]);
+});
+
+test("a clean preview says there is nothing to resolve", () => {
+  const [row] = derive([
+    {
+      snapshot: snapshot({ state: "reviewed", reviewedBy: AUTHOR }),
+      diff: {
+        kind: "computed",
+        fileCount: 1,
+        insertions: 1,
+        deletions: 0,
+        changedPaths: ["a.ts"],
+      },
+      preview: {
+        kind: "preview",
+        conflictedPaths: [],
+        targetDirty: false,
+        resultCode: "clean",
+      },
+    },
+  ]).rows;
+  assert.equal(row?.preview, "No conflicts");
+});
+
+test("a preview on a dirty lane says what it ignores", () => {
+  const [row] = derive([
+    {
+      snapshot: snapshot({ state: "reviewed", reviewedBy: AUTHOR }),
+      diff: {
+        kind: "computed",
+        fileCount: 1,
+        insertions: 1,
+        deletions: 0,
+        changedPaths: ["a.ts"],
+      },
+      preview: {
+        kind: "preview",
+        conflictedPaths: [],
+        targetDirty: true,
+        resultCode: "clean",
+      },
+    },
+  ]).rows;
+  // A preview computed against HEAD while the lane holds uncommitted work
+  // describes a merge that will not happen; the sentence has to say so.
+  assert.equal(
+    row?.preview,
+    "No conflicts; your uncommitted changes are not included",
+  );
+});
+
+test("a long conflict list is bounded the way a tooltip is", () => {
+  const paths = Array.from({ length: 12 }, (_, index) => `src/file-${index + 1}.ts`);
+  const [row] = derive([
+    {
+      snapshot: snapshot({ state: "reviewed", reviewedBy: AUTHOR }),
+      diff: {
+        kind: "computed",
+        fileCount: paths.length,
+        insertions: 12,
+        deletions: 0,
+        changedPaths: paths,
+      },
+      preview: {
+        kind: "preview",
+        conflictedPaths: paths,
+        targetDirty: false,
+        resultCode: "conflicted",
+      },
+    },
+  ]).rows;
+  assert.equal(row?.preview, `12 files would conflict: ${paths.slice(0, 5).join(", ")} and 7 more`);
+});
+
+test("a stale base is said in words and apply is withheld, not disabled", () => {
+  const [row] = derive([
+    {
+      snapshot: snapshot({ state: "reviewed", reviewedBy: AUTHOR }),
+      diff: {
+        kind: "computed",
+        fileCount: 1,
+        insertions: 1,
+        deletions: 0,
+        changedPaths: ["a.ts"],
+      },
+      preview: {
+        kind: "preview",
+        conflictedPaths: [],
+        targetDirty: false,
+        resultCode: "stale_base",
+      },
+    },
+  ]).rows;
+  const sentence = "This snapshot's base is not in your lane; applying it would be refused";
+  assert.equal(row?.preview, sentence);
+  assert.equal(row?.blocked, sentence);
+  // Absent from `verbs`, not present with a disabled flag: there is no such flag.
+  assert.deepEqual(row?.verbs, []);
+  assert.equal(row?.description, "Reviewed — cannot apply here");
 });

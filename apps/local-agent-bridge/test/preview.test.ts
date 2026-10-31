@@ -145,3 +145,49 @@ test("a dirty lane is previewed, not refused, and its work is left alone", async
   assert.equal(preview.targetDirty, true);
   assertLaneUntouched(target.path, targetHead, "?? uncommitted.txt\n");
 });
+
+test("a preview says the base is stale instead of promising a clean merge", async (t) => {
+  const { root, base } = repository(t);
+  const source = await lane(root, SOURCE, base, "lane-source");
+  writeFileSync(path.join(source.path, "f.txt"), "a\nAUTHOR\nc\n");
+  commit(source.path, "author");
+  const snapshotCommit = git(["rev-parse", "HEAD"], source.path).trim();
+
+  // The base moved: main's base commit is rewritten to a new hash with the same
+  // tree, and the target lane is created from the rewritten commit. The
+  // snapshot's recorded base is no longer in the target's history, so the
+  // preview must say so rather than computing a merge apply would refuse.
+  git(
+    [
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "user.name=Test",
+      "commit",
+      "--amend",
+      "-m",
+      "base rewritten",
+    ],
+    root,
+  );
+  const moved = git(["rev-parse", "HEAD"], root).trim();
+  assert.notEqual(moved, base);
+  const target = await lane(root, TARGET, moved, "lane-target");
+  const targetHead = git(["rev-parse", "HEAD"], target.path).trim();
+
+  const manager = createGitApplyManager({ root });
+  const preview = await manager.preview(previewInput(base, snapshotCommit));
+
+  assert.equal(preview.resultCode, "stale_base");
+  assert.deepEqual(preview.conflictedPaths, []);
+  assert.equal(preview.targetDirty, false);
+  // The tree is the target's own head tree: real, readable, and not a merge.
+  assert.equal(preview.treeOid, git(["rev-parse", "HEAD^{tree}"], target.path).trim());
+  assertLaneUntouched(target.path, targetHead, "");
+
+  // The point of the test: the same payload really is refused by apply, so a
+  // preview and an apply agree about what would happen.
+  await assert.rejects(manager.apply(previewInput(base, snapshotCommit)), {
+    code: "stale_base",
+  });
+});

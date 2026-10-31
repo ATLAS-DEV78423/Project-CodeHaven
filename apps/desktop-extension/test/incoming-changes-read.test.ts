@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { LaneId, SnapshotMetadata, UserId } from "@codehaven/contracts";
+import type {
+  GitDiffPayload,
+  GitDiffResult,
+  GitMergePreviewPayload,
+  GitMergePreviewResult,
+  LaneId,
+  SnapshotMetadata,
+  UserId,
+} from "@codehaven/contracts";
 import { BridgeError } from "../src/bridge-client/errors.ts";
 import type { IncomingChangeCommands, IncomingLane } from "../src/session/incoming-changes.ts";
 import { readIncomingChanges } from "../src/session/incoming-changes-read.ts";
@@ -29,6 +37,45 @@ const LANES: readonly IncomingLane[] = [
   { laneId: MY_LANE, label: "mine", actorId: VIEWER },
   { laneId: OTHER_LANE, label: "theirs", actorId: AUTHOR },
 ];
+
+/**
+ * A preview these tests must never be asked for.
+ *
+ * The tests that supply it also supply a bridge whose diff was not computed (a
+ * missing commit, an applied snapshot), and the read asks for a preview only
+ * after a computed diff. Throwing proves the read does not spend the round trip.
+ */
+const unusedPreview = async (): Promise<never> => {
+  throw new TypeError("a preview must not be asked for without a computed diff");
+};
+
+/** A diff this machine read: two files, both of which the previews below conflict on. */
+const computedDiff = async (input: GitDiffPayload): Promise<GitDiffResult> => ({
+  workspaceId: input.workspaceId,
+  sessionId: input.sessionId,
+  laneId: input.laneId,
+  baseCommit: input.baseCommit,
+  changedPaths: ["a.ts", "b.ts"],
+  fileCount: 2,
+  insertions: 2,
+  deletions: 0,
+  binaryFiles: 0,
+  resultCode: "ok",
+});
+
+/** A clean preview of the payload it is given; tests override the outcome. */
+const previewResult = (input: GitMergePreviewPayload): GitMergePreviewResult => ({
+  workspaceId: input.workspaceId,
+  sessionId: input.sessionId,
+  sourceLaneId: input.sourceLaneId,
+  targetLaneId: input.targetLaneId,
+  baseCommit: input.baseCommit,
+  snapshotCommit: input.snapshotCommit,
+  treeOid: "c".repeat(40),
+  conflictedPaths: [],
+  targetDirty: false,
+  resultCode: "clean",
+});
 
 const snapshot = (over: Partial<SnapshotMetadata> = {}): SnapshotMetadata =>
   ({
@@ -61,6 +108,16 @@ const base = {
   lanes: LANES,
   commands: COMMANDS,
 } as const;
+
+/** One reviewed snapshot in the other lane, with a diff this machine could read. */
+const reviewedPage = {
+  readSnapshots: async () => ({
+    // `as const` because this object is not contextually typed: a plain `true`
+    // widens to `boolean` and stops matching `ApiResult`'s success branch.
+    ok: true as const,
+    value: [snapshot({ state: "reviewed", reviewedBy: AUTHOR })],
+  }),
+};
 
 test("every other lane is read, and the person's own lane is not", async () => {
   const asked: string[] = [];
@@ -99,6 +156,7 @@ test("a reviewed snapshot is diffed by commit, and a missing commit blocks apply
           gitCode: "git_missing",
         });
       },
+      gitMergePreview: unusedPreview,
     },
   });
   assert.equal(result.ok, true);
@@ -143,6 +201,7 @@ test("an applied snapshot is not diffed: the work already landed", async () => {
         asked += 1;
         throw new BridgeError("internal", "x");
       },
+      gitMergePreview: unusedPreview,
     },
   });
   assert.equal(asked, 0);
@@ -182,6 +241,7 @@ test("a refusal that is not git_missing is the repository's failure, and a bug i
           gitCode: "git_failed",
         });
       },
+      gitMergePreview: unusedPreview,
     },
   });
   const row = failed.ok ? failed.value.rows[0] : undefined;
@@ -204,8 +264,118 @@ test("a refusal that is not git_missing is the repository's failure, and a bug i
         gitDiff: async () => {
           throw new TypeError("a bug, not a refusal");
         },
+        gitMergePreview: unusedPreview,
       },
     }),
     TypeError,
   );
+});
+
+test("a reviewed snapshot's preview reaches the row, and names both lanes", async () => {
+  const previews: GitMergePreviewPayload[] = [];
+  const result = await readIncomingChanges({
+    ...base,
+    client: reviewedPage,
+    bridge: {
+      gitDiff: computedDiff,
+      gitMergePreview: async (input) => {
+        previews.push(input);
+        return {
+          ...previewResult(input),
+          conflictedPaths: ["a.ts", "b.ts"],
+          resultCode: "conflicted",
+        };
+      },
+    },
+  });
+  assert.deepEqual(previews, [
+    {
+      workspaceId: base.workspaceId,
+      sessionId: base.sessionId,
+      sourceLaneId: OTHER_LANE,
+      targetLaneId: MY_LANE,
+      baseCommit: "a".repeat(40),
+      snapshotCommit: "b".repeat(40),
+    },
+  ]);
+  const row = result.ok ? result.value.rows[0] : undefined;
+  assert.equal(row?.preview, "2 files would conflict: a.ts, b.ts");
+  // A previewed conflict still offers apply: resolving it is the person's work.
+  assert.deepEqual(row?.verbs, ["apply"]);
+});
+
+test("a failed preview costs the sentence, not the list", async () => {
+  const result = await readIncomingChanges({
+    ...base,
+    client: reviewedPage,
+    bridge: {
+      gitDiff: computedDiff,
+      gitMergePreview: async () => {
+        throw new BridgeError("internal", "the preview failed");
+      },
+    },
+  });
+  // The row is still painted, still offers apply, and simply says nothing about
+  // a merge: a missing courtesy must not cost the person the whole list.
+  assert.equal(result.ok, true);
+  const row = result.ok ? result.value.rows[0] : undefined;
+  assert.equal(row?.preview, undefined);
+  assert.deepEqual(row?.verbs, ["apply"]);
+  assert.equal(row?.blocked, undefined);
+
+  // A non-bridge error is still a bug, exactly as it is in `diffOf`.
+  await assert.rejects(
+    readIncomingChanges({
+      ...base,
+      client: reviewedPage,
+      bridge: {
+        gitDiff: computedDiff,
+        gitMergePreview: async () => {
+          throw new TypeError("a bug, not a refusal");
+        },
+      },
+    }),
+    TypeError,
+  );
+});
+
+test("a published snapshot is not previewed: it cannot be applied yet", async () => {
+  let previews = 0;
+  const result = await readIncomingChanges({
+    ...base,
+    client: {
+      readSnapshots: async () => ({ ok: true, value: [snapshot()] }),
+    },
+    bridge: {
+      gitDiff: computedDiff,
+      gitMergePreview: async () => {
+        previews += 1;
+        throw new BridgeError("internal", "a published row must not be previewed");
+      },
+    },
+  });
+  assert.equal(previews, 0);
+  const row = result.ok ? result.value.rows[0] : undefined;
+  assert.equal(row?.preview, undefined);
+  assert.deepEqual(row?.verbs, ["review"]);
+});
+
+test("a stale-base preview withholds apply and paints the refusal", async () => {
+  const result = await readIncomingChanges({
+    ...base,
+    client: reviewedPage,
+    bridge: {
+      gitDiff: computedDiff,
+      gitMergePreview: async (input) => ({
+        ...previewResult(input),
+        resultCode: "stale_base",
+      }),
+    },
+  });
+  const sentence = "This snapshot's base is not in your lane; applying it would be refused";
+  const row = result.ok ? result.value.rows[0] : undefined;
+  assert.equal(row?.preview, sentence);
+  assert.equal(row?.blocked, sentence);
+  // Absent from `verbs`, not present-and-disabled.
+  assert.deepEqual(row?.verbs, []);
 });

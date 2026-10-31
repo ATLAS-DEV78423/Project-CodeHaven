@@ -312,8 +312,15 @@ export const applyResultSchema = z
  * conflict the person is trying to see. It is reported so the surface can say the
  * preview describes committed HEAD only.
  *
- * `resultCode` is `"clean" | "conflicted"` and never `"ok"`, deliberately: nothing
- * was applied, so a word that reads like success would be a lie.
+ * `resultCode` is `"clean" | "conflicted" | "stale_base"` and never `"ok"`,
+ * deliberately: nothing was applied, so a word that reads like success would be
+ * a lie.
+ *
+ * `"stale_base"` is the third outcome because `apply` refuses a base that is no
+ * longer an ancestor before it merges anything. A preview that answered
+ * `"clean"` for that payload would promise a merge `apply` then refuses, which
+ * is worse than no preview at all — so the preview runs the same ancestry check
+ * and says the same word.
  */
 export const gitMergePreviewResultSchema = z
   .strictObject({
@@ -326,11 +333,14 @@ export const gitMergePreviewResultSchema = z
     treeOid: gitCommitSchema,
     conflictedPaths: z.array(repoRelativePathSchema).max(4096),
     targetDirty: z.boolean(),
-    resultCode: z.enum(["clean", "conflicted"]),
+    resultCode: z.enum(["clean", "conflicted", "stale_base"]),
   })
   .refine(
-    (preview) => (preview.resultCode === "conflicted") === preview.conflictedPaths.length > 0,
-    "a conflicted preview names the paths, a clean one names none",
+    (preview) =>
+      (preview.resultCode === "conflicted") === (preview.conflictedPaths.length > 0) &&
+      (preview.resultCode === "stale_base") ===
+        (preview.conflictedPaths.length === 0 && preview.resultCode !== "clean"),
+    "a conflicted preview names the paths; a clean or stale-base preview names none",
   );
 
 /** What a caller must supply to compute a merge without performing it. */

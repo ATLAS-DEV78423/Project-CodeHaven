@@ -170,6 +170,41 @@ export class GitApplyManager {
     const head = await this.#runner(["rev-parse", "HEAD"], target);
     if (head.code !== 0) throw new GitApplyError("git_failed");
 
+    const status = await this.#runner(
+      ["status", "--porcelain=v1", "--untracked-files=all"],
+      target,
+    );
+    if (status.code !== 0) throw new GitApplyError("git_failed");
+    const targetDirty = status.stdout !== "";
+
+    // The same ancestry check `apply` runs, through the same method: a preview
+    // that promised a merge apply then refused would be worse than no preview.
+    // `apply` refuses the base as `stale_base`; here the refusal is an answer,
+    // because nothing was going to be written either way.
+    try {
+      await this.#requireAncestor(target, payload.baseCommit, "HEAD");
+      await this.#requireAncestor(target, payload.baseCommit, payload.snapshotCommit);
+    } catch (error) {
+      if (!(error instanceof GitApplyError) || error.code !== "stale_base") throw error;
+      // A tree oid is required by the schema, and a sentinel would be a value a
+      // caller could mistake for a merge. The target's own head tree is real,
+      // readable, and says exactly what the stale preview is: no merge.
+      const tree = await this.#runner(["rev-parse", "HEAD^{tree}"], target);
+      if (tree.code !== 0) throw new GitApplyError("git_failed");
+      return parseContract(gitMergePreviewResultSchema, {
+        workspaceId: payload.workspaceId,
+        sessionId: payload.sessionId,
+        sourceLaneId: payload.sourceLaneId,
+        targetLaneId: payload.targetLaneId,
+        baseCommit: payload.baseCommit,
+        snapshotCommit: payload.snapshotCommit,
+        treeOid: tree.stdout.trim(),
+        conflictedPaths: [],
+        targetDirty,
+        resultCode: "stale_base",
+      });
+    }
+
     const merged = await this.#runner(
       [
         "merge-tree",
@@ -189,12 +224,6 @@ export class GitApplyManager {
     if (treeOid === undefined) throw new GitApplyError("git_failed");
     const conflictedPaths = paths.map((line) => line.trim()).filter((line) => line !== "");
 
-    const status = await this.#runner(
-      ["status", "--porcelain=v1", "--untracked-files=all"],
-      target,
-    );
-    if (status.code !== 0) throw new GitApplyError("git_failed");
-
     return parseContract(gitMergePreviewResultSchema, {
       workspaceId: payload.workspaceId,
       sessionId: payload.sessionId,
@@ -204,7 +233,7 @@ export class GitApplyManager {
       snapshotCommit: payload.snapshotCommit,
       treeOid: treeOid.trim(),
       conflictedPaths,
-      targetDirty: status.stdout !== "",
+      targetDirty,
       // Derived from the paths rather than from the exit code: the schema
       // requires the two to agree, and deriving from the one the person sees
       // means they cannot disagree. A `--name-only` that printed nothing for a

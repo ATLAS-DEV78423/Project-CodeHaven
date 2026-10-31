@@ -55,7 +55,9 @@ export interface IncomingChangeCommands {
  *
  * `computed` is a diff it actually read; `absent` is the reason it could not.
  * The absence is not "no changes" — an unasked diff and a snapshot that changes
- * nothing are different facts, and only the first has a `why`.
+ * nothing are different facts, and only the first has a `why`. `preview` is the
+ * third reading: not a diff, but what a merge would do, carried beside the diff
+ * because a reviewed row needs both before it can offer apply honestly.
  */
 export type IncomingChangeDiff =
   | {
@@ -68,7 +70,31 @@ export type IncomingChangeDiff =
   | {
       readonly kind: "absent";
       readonly why: "commit_not_local" | "bridge_unavailable" | "git_failed";
-    };
+    }
+  | IncomingChangePreview;
+
+/**
+ * What a merge would do, computed in git's object store and nothing written.
+ *
+ * `resultCode` is carried because "no conflicts" and "the base is stale" both
+ * have an empty path list and must not paint the same sentence. `targetDirty`
+ * says the preview describes committed HEAD only.
+ */
+export type IncomingChangePreview = {
+  readonly kind: "preview";
+  readonly conflictedPaths: readonly string[];
+  readonly targetDirty: boolean;
+  readonly resultCode: "clean" | "conflicted" | "stale_base";
+};
+
+/**
+ * A diff this machine read, or the reason it could not: never a preview.
+ *
+ * The two readings are carried in separate fields because a reviewed row needs
+ * both — the diff to decide whether apply can run, the preview to say what the
+ * merge would do — and a union in one field could hold only one of them.
+ */
+export type IncomingChangeDiffReading = Exclude<IncomingChangeDiff, IncomingChangePreview>;
 
 /**
  * One row of the view.
@@ -77,6 +103,8 @@ export type IncomingChangeDiff =
  * phrase, and `tooltip` is the whole story. `verbs` is empty when nothing can be
  * done, and `blocked` then says why in one sentence — a row never offers a verb
  * that would be refused, and never stays silent about the refusal either.
+ * `preview` is present only when this machine computed one: an absent preview is
+ * no sentence rather than a claim.
  */
 export interface IncomingChangeRow {
   readonly id: string;
@@ -88,6 +116,7 @@ export interface IncomingChangeRow {
   readonly warning: boolean;
   readonly verbs: readonly IncomingChangeVerb[];
   readonly blocked?: string;
+  readonly preview?: string;
 }
 
 /**
@@ -118,7 +147,9 @@ export interface IncomingLane {
 export interface IncomingSnapshot {
   readonly snapshot: SnapshotMetadata;
   /** Absent when nobody asked: a different fact from "no changes". */
-  readonly diff?: IncomingChangeDiff;
+  readonly diff?: IncomingChangeDiffReading;
+  /** Absent when the preview was not asked for, or the bridge could not give one. */
+  readonly preview?: IncomingChangePreview;
 }
 
 /** Everything the model is allowed to know. */
@@ -145,6 +176,8 @@ const BLOCKED_COMMIT_NOT_LOCAL =
 const BLOCKED_BRIDGE = "Apply needs the local bridge, which is not running.";
 const BLOCKED_GIT = "Apply is unavailable: the local repository could not be read.";
 const BLOCKED_UNREAD = "Apply is unavailable: this machine could not read the snapshot's changes.";
+const BLOCKED_STALE_BASE =
+  "This snapshot's base is not in your lane; applying it would be refused";
 const BLOCKED_CONFLICT = "Resolve the conflicted files in your lane; this record stays conflicted.";
 
 /** How many changed paths a tooltip names before it counts the rest. */
@@ -196,7 +229,8 @@ const decide = (
   snapshot: SnapshotMetadata,
   laneId: string,
   viewerId: string,
-  diff: IncomingChangeDiff | undefined,
+  diff: IncomingSnapshot["diff"],
+  preview: IncomingChangePreview | undefined,
 ): Decision => {
   switch (snapshot.state) {
     case "published":
@@ -217,14 +251,18 @@ const decide = (
             conflictInMyLane: false,
           };
     case "reviewed": {
-      // Three absences, three sentences, and one presence: only a diff this
-      // machine actually read may be applied.
+      // Four absences, four sentences, and one presence: only a diff this
+      // machine actually read may be applied. A stale base is its own absence:
+      // apply would refuse it, so the row must not offer apply and must not
+      // claim the merge is clean either.
       const blocked =
-        diff === undefined
-          ? BLOCKED_UNREAD
-          : diff.kind === "absent"
-            ? blockedFor(diff.why)
-            : undefined;
+        preview?.resultCode === "stale_base"
+          ? BLOCKED_STALE_BASE
+          : diff === undefined
+            ? BLOCKED_UNREAD
+            : diff.kind === "absent"
+              ? blockedFor(diff.why)
+              : undefined;
       const ready = blocked === undefined;
       return {
         verbs: ready ? ["apply"] : [],
@@ -297,6 +335,28 @@ const changedSentence = (diff: ComputedDiff): string[] => [
   ...(diff.changedPaths.length === 0 ? [] : [`Files: ${listed(diff.changedPaths)}.`]),
 ];
 
+/**
+ * The preview sentence, bounded the same way a tooltip is: five paths and a count.
+ *
+ * A stale base names no paths and is not "No conflicts": the merge was never
+ * computed, because apply would refuse it. The dirty clause is not decoration —
+ * a preview computed against HEAD while the lane holds uncommitted work
+ * describes a merge that will not happen, and saying so is the difference
+ * between a preview and a guess.
+ */
+const previewSentence = (preview: IncomingChangePreview): string => {
+  if (preview.resultCode === "stale_base") {
+    return BLOCKED_STALE_BASE;
+  }
+  const conflict =
+    preview.conflictedPaths.length === 0
+      ? "No conflicts"
+      : `${counted(preview.conflictedPaths.length, "file")} would conflict: ${listed(preview.conflictedPaths)}`;
+  return preview.targetDirty
+    ? `${conflict}; your uncommitted changes are not included`
+    : conflict;
+};
+
 /** One row, with its label, its state phrase, and the whole story in the tooltip. */
 const rowOf = (
   entry: IncomingSnapshot,
@@ -323,6 +383,7 @@ const rowOf = (
     warning: decision.warning,
     verbs: decision.verbs,
     ...(decision.blocked === undefined ? {} : { blocked: decision.blocked }),
+    ...(entry.preview === undefined ? {} : { preview: previewSentence(entry.preview) }),
   };
 };
 
@@ -362,7 +423,13 @@ export const deriveIncomingChanges = (input: IncomingChangesInput): IncomingChan
 
   let conflict = false;
   const rows = incoming.map((entry) => {
-    const decision = decide(entry.snapshot, input.laneId, input.viewerId, entry.diff);
+    const decision = decide(
+      entry.snapshot,
+      input.laneId,
+      input.viewerId,
+      entry.diff,
+      entry.preview,
+    );
     conflict = conflict || decision.conflictInMyLane;
     return rowOf(entry, labelOf(entry.snapshot.laneId), decision);
   });

@@ -1,15 +1,26 @@
-import type { SessionId, SnapshotMetadata, WorkspaceId } from "@codehaven/contracts";
+import type { LaneId, SessionId, SnapshotMetadata, WorkspaceId } from "@codehaven/contracts";
 import type { BridgeClient } from "../bridge-client/client.ts";
 import { BridgeError } from "../bridge-client/errors.ts";
 import type { ApiClient, ApiResult } from "./api-client.ts";
 import {
   deriveIncomingChanges,
   type IncomingChangeCommands,
-  type IncomingChangeDiff,
+  type IncomingChangeDiffReading,
+  type IncomingChangePreview,
   type IncomingChangesPresentation,
   type IncomingLane,
   type IncomingSnapshot,
 } from "./incoming-changes.ts";
+
+/**
+ * The bridge this read needs, plus an optional preview.
+ *
+ * The preview is optional so a bridge client that cannot preview still paints
+ * the list: a missing sentence must never cost the person the surface. The real
+ * `BridgeClient` has both.
+ */
+type IncomingBridge = Pick<BridgeClient, "gitDiff"> &
+  Partial<Pick<BridgeClient, "gitMergePreview">>;
 
 /**
  * The read that feeds the incoming-changes model.
@@ -36,6 +47,13 @@ import {
  * trip whose answer nothing on the row reads. The two states that can still be
  * acted on are the two that need this machine's answer.
  *
+ * WHY ONLY A REVIEWED SNAPSHOT IS PREVIEWED
+ *
+ * A preview answers "what would apply do", and apply is offered only on a
+ * reviewed row whose diff this machine could read. Asking anywhere else buys a
+ * sentence no row shows. A preview that fails is not a failed read: it costs
+ * the sentence and leaves the list.
+ *
  * WHY THE DIFF IS COMMIT-TO-COMMIT
  *
  * A snapshot outlives the worktree it was taken from — it may have been
@@ -52,7 +70,7 @@ import {
 export interface ReadIncomingChangesInput {
   readonly client: Pick<ApiClient, "readSnapshots">;
   /** Absent when no bridge is running: every diff is then `bridge_unavailable`. */
-  readonly bridge: Pick<BridgeClient, "gitDiff"> | undefined;
+  readonly bridge: IncomingBridge | undefined;
   readonly accessToken: string;
   readonly workspaceId: string;
   readonly sessionId: string;
@@ -89,7 +107,7 @@ const actionable = (snapshot: SnapshotMetadata): boolean =>
 const diffOf = async (
   input: ReadIncomingChangesInput,
   snapshot: SnapshotMetadata,
-): Promise<IncomingChangeDiff> => {
+): Promise<IncomingChangeDiffReading> => {
   if (input.bridge === undefined) {
     return { kind: "absent", why: "bridge_unavailable" };
   }
@@ -120,6 +138,51 @@ const diffOf = async (
     }
     const gitCode = error.details?.gitCode;
     return { kind: "absent", why: gitCode === "git_missing" ? "commit_not_local" : "git_failed" };
+  }
+};
+
+/**
+ * What a merge would do, when the bridge can say.
+ *
+ * A preview sits on top of a diff that was already read: a row without one
+ * still shows its changes and still offers apply, so a bridge refusal here
+ * degrades to no sentence instead of ending the read. That is not the rule for
+ * lane reads — a partial list is a partial truth — but a missing courtesy must
+ * not cost the person the list.
+ *
+ * A non-bridge error still propagates, for the same reason it does in `diffOf`:
+ * an exception this code never expected is a bug, and a silent row would hide
+ * it behind a surface that looks like every other unreadable commit.
+ */
+const previewOf = async (
+  input: ReadIncomingChangesInput,
+  snapshot: SnapshotMetadata,
+): Promise<IncomingChangePreview | undefined> => {
+  const gitMergePreview = input.bridge?.gitMergePreview;
+  if (gitMergePreview === undefined) {
+    return undefined;
+  }
+  try {
+    const preview = await gitMergePreview({
+      // The same boundary cast `diffOf` makes, and for the same reason.
+      workspaceId: input.workspaceId as WorkspaceId,
+      sessionId: input.sessionId as SessionId,
+      sourceLaneId: snapshot.laneId,
+      targetLaneId: input.laneId as LaneId,
+      baseCommit: snapshot.baseCommit,
+      snapshotCommit: snapshot.commit,
+    });
+    return {
+      kind: "preview",
+      conflictedPaths: preview.conflictedPaths,
+      targetDirty: preview.targetDirty,
+      resultCode: preview.resultCode,
+    };
+  } catch (error) {
+    if (!(error instanceof BridgeError)) {
+      throw error;
+    }
+    return undefined;
   }
 };
 
@@ -157,10 +220,20 @@ export const readIncomingChanges = async (
   }
 
   const snapshots = await Promise.all(
-    published.map(
-      async (snapshot): Promise<IncomingSnapshot> =>
-        actionable(snapshot) ? { snapshot, diff: await diffOf(input, snapshot) } : { snapshot },
-    ),
+    published.map(async (snapshot): Promise<IncomingSnapshot> => {
+      if (!actionable(snapshot)) {
+        return { snapshot };
+      }
+      const diff = await diffOf(input, snapshot);
+      // Only a reviewed row can apply, and only a computed diff means this
+      // machine holds the commit a preview would merge. Everywhere else a
+      // preview is a round trip whose answer no row reads.
+      if (snapshot.state !== "reviewed" || diff.kind !== "computed") {
+        return { snapshot, diff };
+      }
+      const preview = await previewOf(input, snapshot);
+      return preview === undefined ? { snapshot, diff } : { snapshot, diff, preview };
+    }),
   );
 
   return {

@@ -602,3 +602,43 @@ test("a clean preview names no paths and a conflicted one names at least one", (
     true,
   );
 });
+
+test("a stale-base preview names no paths and is not a clean one", () => {
+  const base = {
+    workspaceId: "11111111-1111-4111-8111-111111111111",
+    sessionId: "22222222-2222-4222-8222-222222222222",
+    sourceLaneId: "33333333-3333-4333-8333-333333333333",
+    targetLaneId: "44444444-4444-4444-8444-444444444444",
+    baseCommit: "0123456789abcdef0123456789abcdef01234567",
+    snapshotCommit: "1123456789abcdef0123456789abcdef01234567",
+    treeOid: "2123456789abcdef0123456789abcdef01234567",
+    targetDirty: false,
+  };
+  // The third outcome exists because apply refuses a moved base: a preview
+  // that called this clean would promise a merge that apply would not perform.
+  assert.equal(
+    gitMergePreviewResultSchema.safeParse({
+      ...base,
+      conflictedPaths: [],
+      resultCode: "stale_base",
+    }).success,
+    true,
+  );
+  assert.equal(
+    gitMergePreviewResultSchema.safeParse({
+      ...base,
+      conflictedPaths: ["a.txt"],
+      resultCode: "stale_base",
+    }).success,
+    false,
+  );
+  // The conflicted case still names at least one path, in this same refine.
+  assert.equal(
+    gitMergePreviewResultSchema.safeParse({
+      ...base,
+      conflictedPaths: ["a.txt"],
+      resultCode: "conflicted",
+    }).success,
+    true,
+  );
+});
