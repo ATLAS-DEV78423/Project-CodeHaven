@@ -133,6 +133,7 @@ test("the migrations define the expected tables", () => {
     "repository_links",
     "session_participants",
     "sessions",
+    "snapshots",
     "step_dependencies",
     "users",
     "workspaces",
@@ -716,4 +717,25 @@ test("the control plane refuses what it claims to refuse", { skip: SKIP_REASON }
     ),
     /check constraint/i,
   );
+});
+
+test("snapshots stores the state machine with its evidence", () => {
+  const body = migrations.find(({ file }) => file.startsWith("0016"))?.sql ?? "";
+  assert.match(body, /create table snapshots/);
+  assert.match(
+    body,
+    /state text not null check \(state in \('published', 'reviewed', 'applied', 'merged', 'conflicted'\)\)/,
+  );
+  assert.match(body, /unique \(lane_id, idempotency_key\)/);
+  assert.match(body, /check \(char_length\(idempotency_key\) between 1 and 128\)/);
+  assert.match(body, /check \(state <> 'published' or \(reviewed_at is null and applied_at is null\)\)/);
+  assert.match(
+    body,
+    /check \(state <> 'conflicted' or \(applied_at is not null and applied_lane_id is not null and applied_result = 'conflicted'\)\)/,
+  );
+  assert.match(body, /alter table snapshots enable row level security/);
+  assert.match(body, /alter table snapshots force row level security/);
+  assert.match(body, /create policy snapshots_workspace_read/);
+  assert.match(body, /create policy snapshots_workspace_append/);
+  assert.match(body, /create policy snapshots_workspace_transition/);
 });

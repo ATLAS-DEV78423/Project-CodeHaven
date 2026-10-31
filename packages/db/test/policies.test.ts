@@ -56,6 +56,11 @@ const TABLES_WITH_POLICIES = [
   // append-only in the same shape as `memory_events`: a read policy and an
   // append policy, no update or delete policy.
   "lane_events",
+  // Migration 0016: published snapshots (CP6.7). Workspace-scoped, and the one
+  // table here that carries an UPDATE policy: a state transition is the only
+  // update the adapter issues, so the policy repeats the tenant predicate in
+  // `with check` rather than leaving the command unpoliced.
+  "snapshots",
 ];
 
 /**
