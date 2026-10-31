@@ -732,15 +732,15 @@ test("snapshots stores the state machine with its evidence", () => {
   assert.match(body, /check \(state <> 'reviewed' or reviewed_at is not null\)/);
   assert.match(
     body,
-    /check \(state <> 'applied' or \(applied_at is not null and applied_lane_id is not null and applied_result = 'ok'\)\)/,
+    /check \(state <> 'applied' or \(applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'ok'\)\)/,
   );
   assert.match(
     body,
-    /check \(state <> 'conflicted' or \(applied_at is not null and applied_lane_id is not null and applied_result = 'conflicted'\)\)/,
+    /check \(state <> 'conflicted' or \(applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'conflicted'\)\)/,
   );
   assert.match(
     body,
-    /check \(state <> 'merged' or \(applied_at is not null and applied_result = 'ok'\)\)/,
+    /check \(state <> 'merged' or \(applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'ok'\)\)/,
   );
   assert.match(body, /alter table snapshots enable row level security/);
   assert.match(body, /alter table snapshots force row level security/);

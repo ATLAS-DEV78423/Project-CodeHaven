@@ -17,7 +17,7 @@
 --   published              reviewed_at and applied_at are null
 --   reviewed               reviewed_at is set
 --   applied / conflicted   applied_at, the target lane and a result are set
---   merged                 reviewed, applied and applied_result = 'ok'
+--   merged                 reviewed, applied to a target lane, applied_result = 'ok'
 --
 -- The transitions themselves are conditional UPDATEs in the adapter
 -- (`where state = 'published'`, `where state = 'reviewed'`), so two concurrent
@@ -26,17 +26,28 @@
 -- is written on one line because `packages/db/test/migrations.test.ts` asserts
 -- its text verbatim; a reformatted CHECK is a failing test, not a style choice.
 --
+-- Each predicate names `applied_result` twice — `applied_result is not null and
+-- applied_result = 'ok'` — deliberately. A CHECK passes when it evaluates to
+-- NULL, so a bare `applied_result = 'ok'` would accept an applied row whose
+-- result is NULL. The same reason is why `merged` requires `applied_lane_id`:
+-- an applied state without a target lane is the evidence gap this table exists
+-- to refuse.
+--
 -- `unique (lane_id, idempotency_key)` is the retry rule: a publisher that lost
 -- the response retries with the same key and reads the row it already wrote.
 -- `on delete cascade` from the lane means releasing a lane does not strand its
 -- published work; the session and workspace cascades keep the tenant scoping
 -- single-sourced.
 --
--- `applied_lane_id` is the one reference that restricts instead: evidence of
+-- `applied_lane_id` is the one reference that does not cascade: evidence of
 -- where a snapshot was applied must outlive the lane row, so a lane named in an
--- applied or conflicted record cannot be hard-deleted. Lanes are soft-left
--- (`left_at`) in this product, so this refuses only a hard delete that has no
--- product path.
+-- applied or conflicted record cannot be hard-deleted. It is `no action`, not
+-- `restrict`, on purpose: both refuse the delete, but `no action` is checked at
+-- the end of the statement rather than immediately, so a future workspace or
+-- session teardown that cascades a lane and its snapshots together is judged on
+-- the statement's finished state rather than an intermediate one. The reference
+-- is refused at statement end. Lanes are soft-left (`left_at`) in this product,
+-- so this refuses only a hard delete that has no product path.
 
 create table snapshots (
   id uuid primary key,
@@ -56,15 +67,15 @@ create table snapshots (
   reviewed_at timestamptz,
   reviewed_by uuid references users(id) on delete set null,
   applied_at timestamptz,
-  applied_lane_id uuid references lanes(id) on delete restrict,
+  applied_lane_id uuid references lanes(id) on delete no action,
   applied_result text check (applied_result in ('ok', 'conflicted')),
   unique (lane_id, idempotency_key),
   check (state <> 'published' or (reviewed_at is null and applied_at is null)),
   check (state <> 'reviewed' or reviewed_at is not null),
   check (state in ('published', 'reviewed') or reviewed_at is not null),
-  check (state <> 'applied' or (applied_at is not null and applied_lane_id is not null and applied_result = 'ok')),
-  check (state <> 'conflicted' or (applied_at is not null and applied_lane_id is not null and applied_result = 'conflicted')),
-  check (state <> 'merged' or (applied_at is not null and applied_result = 'ok'))
+  check (state <> 'applied' or (applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'ok')),
+  check (state <> 'conflicted' or (applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'conflicted')),
+  check (state <> 'merged' or (applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'ok'))
 );
 
 -- The only read is "this lane, newest first", which the unique constraint does
