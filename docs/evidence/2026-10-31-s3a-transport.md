@@ -4,8 +4,9 @@
 **Branch:** `cp5.7-lane-manifest`
 **Stage:** S3a of `docs/superpowers/plans/2026-10-25-forward-roadmap.md`
 **Plan:** `docs/superpowers/plans/2026-10-31-s3a-bare-remote-transport.md`
-**Source SHA:** `c7907676` (`fix: a push leases the remote ref instead of racing it`), on top of
-`bd3a2665` (the wire shapes) and `f8ec0994` (the manager and its tests)
+**Source SHA:** `d85ee38f`, on top of `bd3a2665` (the wire shapes), `f8ec0994` (the manager and its
+tests), `c7907676` (the leased push), `80e13d5e` (an absent ref is `not_found`; the fetch payload's
+strictness asserted) and `d85ee38f` (a test title that named both payloads)
 **Working tree:** the only uncommitted paths are generated `.qoder/repowiki/` files and the
 git-ignored `.superpowers/sdd/` workspace. No source, test or document in this bundle is uncommitted.
 
@@ -44,7 +45,8 @@ person configured as a `git remote`.
 | `node node_modules/typescript/bin/tsc -p tsconfig.test.json` | exit 0 |
 | `node node_modules/@biomejs/biome/bin/biome check --formatter-enabled=false .` | exit 0, 360 files |
 | `pnpm install --frozen-lockfile` | exit 0 (after the `allowBuilds` fix, `cadcd4bb`) |
-| CI (`gh pr checks 4`) at `a2e5ed73` | **both checks pass** — `41202769890` (3m12s), `41202774020` (3m45s) |
+| CI (`gh pr checks 4`) at `d85ee38f` | **both checks pass** — `41205145628` (3m8s), `41205149954` (3m37s) |
+| CI at `a2e5ed73` (the first green run on this branch) | **both checks pass** — `41202769890` (3m12s), `41202774020` (3m45s) |
 
 The 55 failures are the documented class: the bridge's Unix-socket suites, the extension's bridge
 client, `session-file.test.ts`'s POSIX modes, and `agent-process.test.ts`'s SIGKILL escalation. The
