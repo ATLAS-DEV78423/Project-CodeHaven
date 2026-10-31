@@ -78,6 +78,44 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
     narrowing stays in the query and the table's policies. Plan amended before dispatch
     (`2b2df28d`), not after a worker invented a harness.
 
+11. **S6's premise was false, and the fix was a decision rather than a patch.** The plan
+    assumed a `workspace_shared` proposal becomes a durable event the drain can claim.
+    Three facts, each verified by reading:
+    - `memory.proposed` is written by `postgres-memory-fabric.ts` to `memory_events` and
+      never reaches `activity_events`; `CollaborationMemoryServiceOptions` is
+      `{ memory, memberships }`, with no port to enqueue with.
+    - `memory.proposed` is not in `coordinationEventSchema`, so the activity log would
+      reject one as `invalid` even if a caller tried.
+    - The only writer of `outbox_events` is `ActivityPort.append`, whose only caller is
+      `CollaborationActivityService.append` — and **no route calls it**. The activity
+      routes are `GET /v1/workspaces/:id/activity` only; there is no POST. So
+      `activity_events` and `outbox_events` have no production producer at all.
+
+    Tasks 6 and 7 as planned would have built a consumer and two routes over a queue
+    nothing fills, with tests that seed the queue by hand: green tests, dead feature.
+    Put to the person rather than decided alone, because the three ways out differ in
+    product behaviour. **Chosen: build the producer (Task 5b).** The alternatives were
+    landing the drain and recording the gap, or retargeting the sink at `memory_events`
+    and giving up CP7.5's outbox story.
+
+12. **The producer's ordering is a reasoned choice, not a coin flip.** The two writes
+    cannot share a transaction — `MemoryPort.append` and `ActivityPort.append` each own
+    theirs. Memory first: a failed enqueue leaves a stored proposal and a failed
+    request. Enqueue first: a failed memory write leaves the queue holding an event for
+    a proposal that was rejected, and the drain notifies the owners about a memory that
+    does not exist. A notification for nothing is worse than a missing notification,
+    because the owner will act on it. The residual gap is written down rather than
+    papered over: a retry mints a fresh `eventId`, so it is a second proposal rather
+    than a repair. Closing that means deriving `eventId` from the
+    `idempotencyKey` (`propose:${memoryId}:1`), which the log does not dedupe on today.
+
+13. **A session-less activity event, deliberately.** `activity_events` carries
+    `check ((session_id is null) = (session_sequence is null))`, and a session-bound
+    event must carry the engine's next number for that session. Reading that number in
+    the memory route and writing it back is a race, and the cursor belongs to the
+    engine that owns the session. A proposal is a workspace-level fact, so it takes only
+    a `workspace_sequence`.
+
 ## Tasks
 
 | # | Task | State | Commit |
@@ -85,20 +123,25 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
 | 1 | The notification contract | done | `892744aa` |
 | 2 | Migration 0018 — table, policies, queue lease | done | `40021bc7` |
 | 3 | `listOwners` — a membership read that did not exist | done | `d6ee2249` |
-| 4 | The claim protocol, and the dead backoff | dispatched | — |
+| 4 | The claim protocol, and the dead backoff | done | `2b5cc7f1` |
 | 5 | The projection — one event, zero or more recipients | done | `bd50b101` |
-| 6 | The consumer | pending (after 4) | — |
+| 5b | The producer — a proposal reaches the queue | dispatched | — |
+| 6 | The consumer | pending (after 5b) | — |
 | 7 | The routes, and the isolation only a query can give | pending (after 6) | — |
 | 8 | The evidence bundle | pending | — |
 
 Also landed outside the task list: `9116edee` (the static per-command policy test),
-`2b2df28d` (Task 7 plan amendment), `d94e649f` (the two fixture corrections).
+`2b2df28d` (Task 7 plan amendment), `d94e649f` (the two fixture corrections),
+`84f51b67` (the Task 6 context-helper amendment), `c3b6af1d` (Task 5b added to the
+plan).
 
 ## Gates run so far
 
 - `node --test "packages/contracts/test/**/*.test.ts"` — 299/299, 0 skipped.
 - `node --test "packages/collaboration-domain/test/**/*.test.ts"` — 301/301.
 - `apps/api/test/adapters/postgres-ports-live.test.ts` — 35/35, 0 skipped.
+- `apps/api/test/adapters/postgres-outbox-live.test.ts` — 5/5, 0 skipped.
+- `apps/api/test/collaboration-activity.test.ts` — 13/13.
 - `apps/api/test/migrate.test.ts` — 5/5, 0 skipped.
 - `packages/db/test/{policies,migrations}.test.ts` — 42 tests, 38 pass, 4 fail
   (ruling 4). `notifications permits exactly append, read and acknowledge` passes.
