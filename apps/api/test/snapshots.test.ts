@@ -1,0 +1,254 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type {
+  DeviceId,
+  LaneId,
+  SessionId,
+  SnapshotId,
+  UserId,
+  WorkspaceId,
+} from "@codehaven/contracts";
+import { createMemoryMembershipPort } from "../src/adapters/memory.ts";
+import { createMemoryAuditPort } from "../src/adapters/memory-invitations.ts";
+import { createMemoryLanePort, createMemorySessionPort } from "../src/adapters/memory-sessions.ts";
+import { createMemorySnapshotPort } from "../src/adapters/memory-snapshots.ts";
+import { createAuditRecorder } from "../src/audit.ts";
+import { createSnapshotService } from "../src/snapshots.ts";
+
+const OWNER = "11111111-1111-4111-8111-111111111111" as UserId;
+const EDITOR = "22222222-2222-4222-8222-222222222222" as UserId;
+const VIEWER = "44444444-4444-4444-8444-444444444444" as UserId;
+const WORKSPACE = "55555555-5555-4555-8555-555555555555" as WorkspaceId;
+const OTHER_WORKSPACE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" as WorkspaceId;
+const SESSION = "66666666-6666-4666-8666-666666666666" as SessionId;
+const LANE = "77777777-7777-4777-8777-777777777777" as LaneId;
+const TARGET = "88888888-8888-4888-8888-888888888888" as LaneId;
+const DEVICE = "99999999-9999-4999-8999-999999999999" as DeviceId;
+const START = new Date("2026-10-31T00:00:00.000Z");
+
+const publishBody = (overrides: Record<string, unknown> = {}) => ({
+  snapshotId: "7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+  baseCommit: "0123456789abcdef0123456789abcdef01234567",
+  commit: "1123456789abcdef0123456789abcdef01234567",
+  tree: "2123456789abcdef0123456789abcdef01234567",
+  ref: "refs/cosession/session/lane/snapshot",
+  authorId: EDITOR,
+  deviceId: DEVICE,
+  idempotencyKey: "publish-1",
+  createdAt: START.toISOString(),
+  ...overrides,
+});
+
+const setup = async () => {
+  const memberships = createMemoryMembershipPort();
+  memberships.memberships.set(
+    `${EDITOR}:${WORKSPACE}` as never,
+    { userId: EDITOR, workspaceId: WORKSPACE, role: "editor" } as never,
+  );
+  memberships.memberships.set(
+    `${OWNER}:${WORKSPACE}` as never,
+    { userId: OWNER, workspaceId: WORKSPACE, role: "owner" } as never,
+  );
+  memberships.memberships.set(
+    `${VIEWER}:${WORKSPACE}` as never,
+    { userId: VIEWER, workspaceId: WORKSPACE, role: "viewer" } as never,
+  );
+  const sessions = createMemorySessionPort();
+  const lanes = createMemoryLanePort();
+  await sessions.createSession(
+    {
+      sessionId: SESSION,
+      workspaceId: WORKSPACE,
+      goal: "publish a snapshot",
+      baseCommit: publishBody().baseCommit,
+      state: "open",
+      createdBy: OWNER,
+      createdAt: START.toISOString(),
+    },
+    {
+      sessionId: SESSION,
+      workspaceId: WORKSPACE,
+      userId: OWNER,
+      joinedAsRole: "owner",
+      joinedAt: START.toISOString(),
+    },
+  );
+  for (const [laneId, actorId] of [
+    [LANE, EDITOR],
+    [TARGET, OWNER],
+  ] as const) {
+    await lanes.saveLane({
+      laneId,
+      workspaceId: WORKSPACE,
+      sessionId: SESSION,
+      actorId,
+      providerId: "opencode",
+      capabilities: {
+        structuredEvents: true,
+        approvals: true,
+        cancellation: true,
+        resume: false,
+        hooks: false,
+        modelSelection: true,
+        transcriptExport: true,
+        localOnly: true,
+        memoryContext: true,
+        structuredMemoryProposals: false,
+      },
+      agentStatus: "idle",
+      coordinationState: "active",
+      joinedAt: START.toISOString(),
+    });
+  }
+  const snapshots = createMemorySnapshotPort({ lanes, now: () => START });
+  const auditPort = createMemoryAuditPort();
+  const service = createSnapshotService({
+    snapshots,
+    sessions,
+    lanes,
+    memberships,
+    audit: createAuditRecorder({ port: auditPort, now: () => START }),
+  });
+  return { service, snapshots, auditPort };
+};
+
+const publish = (service: Awaited<ReturnType<typeof setup>>["service"], overrides = {}) =>
+  service.publish({
+    actorUserId: EDITOR,
+    workspaceId: WORKSPACE,
+    deviceId: DEVICE,
+    sessionId: SESSION,
+    laneId: LANE,
+    snapshot: publishBody(overrides),
+  });
+
+test("the lane's editor publishes, and the stored state is published", async () => {
+  const { service } = await setup();
+  const result = await publish(service);
+  assert.equal(result.ok, true);
+  assert.equal(result.ok ? result.value.state : "", "published");
+  assert.equal(result.ok ? result.value.authorId : "", EDITOR);
+});
+
+test("a viewer cannot publish", async () => {
+  const { service } = await setup();
+  const result = await service.publish({
+    actorUserId: VIEWER,
+    workspaceId: WORKSPACE,
+    deviceId: DEVICE,
+    sessionId: SESSION,
+    laneId: LANE,
+    snapshot: publishBody({ authorId: VIEWER }),
+  });
+  assert.deepEqual(result, { ok: false, reason: "forbidden" });
+});
+
+test("a snapshot attributed to someone else is refused", async () => {
+  const { service } = await setup();
+  const result = await publish(service, { authorId: OWNER });
+  assert.deepEqual(result, { ok: false, reason: "forbidden" });
+});
+
+test("a snapshot attributed to another device is refused", async () => {
+  const { service } = await setup();
+  const result = await publish(service, { deviceId: "12121212-1212-4212-8212-121212121212" });
+  assert.deepEqual(result, { ok: false, reason: "forbidden" });
+});
+
+test("a lane in another workspace is not found", async () => {
+  const { service } = await setup();
+  const result = await service.publish({
+    actorUserId: EDITOR,
+    workspaceId: OTHER_WORKSPACE,
+    deviceId: DEVICE,
+    sessionId: SESSION,
+    laneId: LANE,
+    snapshot: publishBody(),
+  });
+  assert.deepEqual(result, { ok: false, reason: "forbidden" });
+});
+
+test("an author cannot review their own snapshot", async () => {
+  const { service } = await setup();
+  await publish(service);
+  const self = await service.review({
+    actorUserId: EDITOR,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    snapshotId: publishBody().snapshotId as SnapshotId,
+  });
+  assert.deepEqual(self, { ok: false, reason: "forbidden" });
+});
+
+test("an owner reviews, and the audit carries ids only", async () => {
+  const { service, auditPort } = await setup();
+  await publish(service);
+  const reviewed = await service.review({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    snapshotId: publishBody().snapshotId as SnapshotId,
+  });
+  assert.equal(reviewed.ok, true);
+  assert.equal(reviewed.ok ? reviewed.value.state : "", "reviewed");
+  const written = auditPort.events.at(-1);
+  assert.equal(written?.action, "snapshot.review");
+  assert.equal(written?.targetType, "snapshot");
+  assert.deepEqual(written?.metadata, { state: "reviewed" });
+});
+
+test("only the target lane's actor records the apply", async () => {
+  const { service } = await setup();
+  await publish(service);
+  await service.review({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    snapshotId: publishBody().snapshotId as SnapshotId,
+  });
+
+  const wrong = await service.recordApply({
+    actorUserId: EDITOR,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId: publishBody().snapshotId as SnapshotId,
+    body: { targetLaneId: TARGET, resultCode: "ok", conflictedPaths: [] },
+  });
+  assert.deepEqual(wrong, { ok: false, reason: "forbidden" });
+
+  const applied = await service.recordApply({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId: publishBody().snapshotId as SnapshotId,
+    body: { targetLaneId: TARGET, resultCode: "ok", conflictedPaths: [] },
+  });
+  assert.equal(applied.ok, true);
+  assert.equal(applied.ok ? applied.value.state : "", "applied");
+});
+
+test("a lane cannot record applying to itself", async () => {
+  const { service } = await setup();
+  await publish(service);
+  await service.review({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    snapshotId: publishBody().snapshotId as SnapshotId,
+  });
+  const self = await service.recordApply({
+    actorUserId: EDITOR,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId: publishBody().snapshotId as SnapshotId,
+    body: { targetLaneId: LANE, resultCode: "ok", conflictedPaths: [] },
+  });
+  assert.deepEqual(self, { ok: false, reason: "invalid" });
+});

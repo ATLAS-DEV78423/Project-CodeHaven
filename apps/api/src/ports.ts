@@ -14,6 +14,9 @@ import type {
   PresenceLease,
   ProviderId,
   SessionId,
+  SnapshotConflict,
+  SnapshotId,
+  SnapshotMetadata,
   UserId,
   WorkspaceId,
   WorkspaceRole,
@@ -1356,6 +1359,98 @@ export type LaneEventPorts = {
   readonly sessions: SessionPort;
   readonly lanes: LanePort;
   readonly memberships: MembershipPort;
+};
+
+/**
+ * What a caller publishes: the bridge's metadata with the server's state.
+ *
+ * `state` is always `"published"` here — a publish is the transition — so the
+ * port does not offer a way to insert any other state.
+ */
+export type SnapshotPublishInput = {
+  readonly metadata: SnapshotMetadata;
+};
+
+/**
+ * The answer to a store or a transition.
+ *
+ * `stored` is a first write; `duplicate` is an idempotent retry and returns the
+ * row the first call wrote, so a lost response is safe to replay. `conflict`
+ * carries the contract's closed reason set. `undefined` means the lane (or the
+ * snapshot, for a transition) does not exist in this scope — the same answer a
+ * row in another tenant gets.
+ */
+export type SnapshotStoreResult =
+  | { readonly status: "stored" | "duplicate"; readonly snapshot: SnapshotMetadata }
+  | { readonly status: "conflict"; readonly reason: SnapshotConflict }
+  | undefined;
+
+/** The same answer, with the transition's own verb. */
+export type SnapshotReviewResult =
+  | { readonly status: "reviewed" | "duplicate"; readonly snapshot: SnapshotMetadata }
+  | { readonly status: "conflict"; readonly reason: SnapshotConflict }
+  | undefined;
+
+export type SnapshotApplyRecordResult =
+  | { readonly status: "recorded" | "duplicate"; readonly snapshot: SnapshotMetadata }
+  | { readonly status: "conflict"; readonly reason: SnapshotConflict }
+  | undefined;
+
+export type SnapshotApplyRecordInput = {
+  readonly workspaceId: WorkspaceId;
+  readonly sessionId: SessionId;
+  readonly sourceLaneId: LaneId;
+  readonly snapshotId: SnapshotId;
+  readonly targetLaneId: LaneId;
+  readonly resultCode: "ok" | "conflicted";
+  readonly conflictedPaths: readonly string[];
+};
+
+/**
+ * The published-snapshot store.
+ *
+ * Every method is scoped by workspace (and the transitions by session and lane
+ * too), because a row's tenant is a query condition, not a service check. The
+ * transitions are conditional writes: `review` matches only `published`, and
+ * `recordApply` only `reviewed`, so two concurrent callers cannot both move the
+ * same row. A zero-row update is resolved by reading the row back and naming
+ * why — that is what makes `already_reviewed` a fact about the store rather
+ * than a race the service lost.
+ */
+export type SnapshotPort = {
+  readonly publish: (input: SnapshotPublishInput) => Promise<SnapshotStoreResult>;
+  readonly find: (input: {
+    readonly workspaceId: WorkspaceId;
+    readonly laneId: LaneId;
+    readonly snapshotId: SnapshotId;
+  }) => Promise<SnapshotMetadata | undefined>;
+  readonly list: (input: {
+    readonly workspaceId: WorkspaceId;
+    readonly laneId: LaneId;
+    readonly limit: number;
+  }) => Promise<readonly SnapshotMetadata[]>;
+  readonly review: (input: {
+    readonly workspaceId: WorkspaceId;
+    readonly laneId: LaneId;
+    readonly snapshotId: SnapshotId;
+    readonly reviewerId: UserId;
+  }) => Promise<SnapshotReviewResult>;
+  readonly recordApply: (input: SnapshotApplyRecordInput) => Promise<SnapshotApplyRecordResult>;
+};
+
+/**
+ * The ports the snapshot surface needs.
+ *
+ * `sessions` and `lanes` prove the path names a lane in the named session of
+ * the named workspace; `audit` receives the two access-affecting decisions
+ * (review and apply), never a publish.
+ */
+export type SnapshotPorts = {
+  readonly snapshots: SnapshotPort;
+  readonly sessions: SessionPort;
+  readonly lanes: LanePort;
+  readonly memberships: MembershipPort;
+  readonly audit: AuditPort;
 };
 
 /**
