@@ -6,6 +6,10 @@ import {
   applyPayloadSchema,
   applyResultSchema,
   type GitCommit,
+  type GitMergePreviewPayload,
+  type GitMergePreviewResult,
+  gitMergePreviewPayloadSchema,
+  gitMergePreviewResultSchema,
   type LaneId,
   parseContract,
   repoRelativePathSchema,
@@ -141,6 +145,73 @@ export class GitApplyManager {
     const conflictedPaths = await this.#conflictedPaths(target);
     if (conflictedPaths.length === 0) throw new GitApplyError("recovery_required");
     return this.#result(payload, "conflicted", conflictedPaths);
+  }
+
+  /**
+   * Computes the merge without performing it.
+   *
+   * `merge-tree --write-tree` merges in the object store and writes a tree object,
+   * touching neither the index nor the working tree, so a preview cannot leave a
+   * lane mid-merge. That property is the reason this uses plumbing instead of
+   * `git merge --no-commit`: a preview that can corrupt the thing it previews is
+   * worse than no preview.
+   *
+   * `--merge-base` is given explicitly rather than letting git compute it, because
+   * the snapshot records the base it was taken from and a preview that merged
+   * against a different base would disagree with the apply it is previewing.
+   */
+  async preview(input: GitMergePreviewPayload): Promise<GitMergePreviewResult> {
+    const payload = parseContract(gitMergePreviewPayloadSchema, input);
+    const root = await this.#repositoryRoot();
+    // Only the target is resolved, for the same reason `apply` resolves only
+    // the target: the snapshot is a commit, so the source lane's worktree need
+    // not exist for its work to be previewed.
+    const target = await this.#target(root, payload.sessionId, payload.targetLaneId);
+    const head = await this.#runner(["rev-parse", "HEAD"], target);
+    if (head.code !== 0) throw new GitApplyError("git_failed");
+
+    const merged = await this.#runner(
+      [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        `--merge-base=${payload.baseCommit}`,
+        head.stdout.trim(),
+        payload.snapshotCommit,
+      ],
+      target,
+    );
+    // 0 = clean, 1 = conflicts; anything else is not a merge result at all.
+    if (merged.code !== 0 && merged.code !== 1) throw new GitApplyError("git_failed");
+
+    const [treeOid, ...paths] = merged.stdout.split("\n").filter((line) => line !== "");
+    if (treeOid === undefined) throw new GitApplyError("git_failed");
+    const conflictedPaths = paths.map((line) => line.trim()).filter((line) => line !== "");
+
+    const status = await this.#runner(
+      ["status", "--porcelain=v1", "--untracked-files=all"],
+      target,
+    );
+    if (status.code !== 0) throw new GitApplyError("git_failed");
+
+    return parseContract(gitMergePreviewResultSchema, {
+      workspaceId: payload.workspaceId,
+      sessionId: payload.sessionId,
+      sourceLaneId: payload.sourceLaneId,
+      targetLaneId: payload.targetLaneId,
+      baseCommit: payload.baseCommit,
+      snapshotCommit: payload.snapshotCommit,
+      treeOid: treeOid.trim(),
+      conflictedPaths,
+      targetDirty: status.stdout !== "",
+      // Derived from the paths rather than from the exit code: the schema
+      // requires the two to agree, and deriving from the one the person sees
+      // means they cannot disagree. A `--name-only` that printed nothing for a
+      // conflicted merge would be a change in git, and this would then report
+      // `clean` rather than throw on a lie.
+      resultCode: conflictedPaths.length === 0 ? "clean" : "conflicted",
+    });
   }
 
   async #repositoryRoot(): Promise<string> {

@@ -24,10 +24,14 @@ import {
   type GitDiffPayload,
   type GitDiffResult,
   type GitIdentityResult,
+  type GitMergePreviewPayload,
+  type GitMergePreviewResult,
   type GitStatusResult,
   gitDiffPayloadSchema,
   gitDiffResultSchema,
   gitIdentityResultSchema,
+  gitMergePreviewPayloadSchema,
+  gitMergePreviewResultSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
   type ProcessLaunchResult,
@@ -82,6 +86,8 @@ export interface BridgeClient {
   createSnapshot(input: SnapshotCreatePayload): Promise<SnapshotCreateResult>;
   /** Three-way merge a snapshot into another lane's worktree; nothing is committed. */
   applySnapshot(input: ApplyPayload): Promise<ApplyResult>;
+  /** Compute that merge without performing it; the lane is left untouched. */
+  gitMergePreview(input: GitMergePreviewPayload): Promise<GitMergePreviewResult>;
   createWorktree(input: WorktreeCreatePayload): Promise<WorktreeCreateResult>;
   listWorktrees(workspaceId: string): Promise<WorktreeListResult>;
   removeWorktree(input: WorktreeRemovePayload): Promise<WorktreeRemoveResult>;
@@ -468,6 +474,16 @@ export const connectBridge = async (options: {
     return parseResult(() => parseContract(applyResultSchema, payload));
   };
 
+  const gitMergePreview = async (
+    input: GitMergePreviewPayload,
+  ): Promise<GitMergePreviewResult> => {
+    const requestPayload = parseRequest(() =>
+      parseContract(gitMergePreviewPayloadSchema, input),
+    );
+    const payload = await request("git.merge.preview", requestPayload);
+    return parseResult(() => parseContract(gitMergePreviewResultSchema, payload));
+  };
+
   const createWorktree = async (input: WorktreeCreatePayload): Promise<WorktreeCreateResult> => {
     const requestPayload = parseRequest(() => parseContract(worktreeCreatePayloadSchema, input));
     const payload = await request("git.worktree.create", requestPayload);
@@ -548,6 +564,7 @@ export const connectBridge = async (options: {
     gitDiff,
     createSnapshot,
     applySnapshot,
+    gitMergePreview,
     createWorktree,
     listWorktrees,
     removeWorktree,

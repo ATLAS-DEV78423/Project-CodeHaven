@@ -17,6 +17,7 @@ import {
   type ErrorEnvelope,
   gitDiffResultSchema,
   gitIdentityResultSchema,
+  gitMergePreviewResultSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
   type Logger,
@@ -768,6 +769,21 @@ export const createBridgeServer = (options: {
           // A conflict is a returned result, not an error envelope: the merge
           // happened and both sides are on disk for a person to resolve.
           const result = parseContract(applyResultSchema, await manager.apply(payload));
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "git.merge.preview": {
+          const manager = applyManagerFor(payload.workspaceId);
+          if (manager === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          // A preview is a read. It never returns an error envelope for a
+          // conflict, because a conflict is the answer the caller asked for.
+          const result = parseContract(
+            gitMergePreviewResultSchema,
+            await manager.preview(payload),
+          );
           send(socket, { id: requestId, status: "ok", payload: result });
           return;
         }

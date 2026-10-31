@@ -304,6 +304,45 @@ export const applyResultSchema = z
   })
   .refine(applyOutcomeAgrees, "a conflicted apply names the paths, an ok apply names none");
 
+/**
+ * A merge computed in the object store, for a person to look at before applying.
+ *
+ * `targetDirty` is part of the result rather than a refusal: a preview is a read,
+ * and refusing to read because the lane has uncommitted work would hide the very
+ * conflict the person is trying to see. It is reported so the surface can say the
+ * preview describes committed HEAD only.
+ *
+ * `resultCode` is `"clean" | "conflicted"` and never `"ok"`, deliberately: nothing
+ * was applied, so a word that reads like success would be a lie.
+ */
+export const gitMergePreviewResultSchema = z
+  .strictObject({
+    workspaceId: workspaceIdSchema,
+    sessionId: sessionIdSchema,
+    sourceLaneId: laneIdSchema,
+    targetLaneId: laneIdSchema,
+    baseCommit: gitCommitSchema,
+    snapshotCommit: gitCommitSchema,
+    treeOid: gitCommitSchema,
+    conflictedPaths: z.array(repoRelativePathSchema).max(4096),
+    targetDirty: z.boolean(),
+    resultCode: z.enum(["clean", "conflicted"]),
+  })
+  .refine(
+    (preview) => (preview.resultCode === "conflicted") === preview.conflictedPaths.length > 0,
+    "a conflicted preview names the paths, a clean one names none",
+  );
+
+/** What a caller must supply to compute a merge without performing it. */
+export const gitMergePreviewPayloadSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  sessionId: sessionIdSchema,
+  sourceLaneId: laneIdSchema,
+  targetLaneId: laneIdSchema,
+  baseCommit: gitCommitSchema,
+  snapshotCommit: gitCommitSchema,
+});
+
 /** The most snapshots one list answers; a larger `limit` is clamped, not an error. */
 export const SNAPSHOT_PAGE_LIMIT = 100;
 
@@ -426,3 +465,5 @@ export type SnapshotFetchPayload = z.infer<typeof snapshotFetchPayloadSchema>;
 export type SnapshotFetchResult = z.infer<typeof snapshotFetchResultSchema>;
 export type ApplyPayload = z.infer<typeof applyPayloadSchema>;
 export type ApplyResult = z.infer<typeof applyResultSchema>;
+export type GitMergePreviewPayload = z.infer<typeof gitMergePreviewPayloadSchema>;
+export type GitMergePreviewResult = z.infer<typeof gitMergePreviewResultSchema>;

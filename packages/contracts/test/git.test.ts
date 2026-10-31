@@ -5,6 +5,8 @@ import {
   applyResultSchema,
   gitDiffPayloadSchema,
   gitDiffResultSchema,
+  gitMergePreviewPayloadSchema,
+  gitMergePreviewResultSchema,
   gitRemoteNameSchema,
   laneWorktreeMetadataSchema,
   recoveryJournalRecordSchema,
@@ -552,4 +554,51 @@ test("neither a push nor a fetch payload can carry a path, a url, a ref or sourc
       `fetch must refuse ${extra}`,
     );
   }
+});
+
+test("a clean preview names no paths and a conflicted one names at least one", () => {
+  const base = {
+    workspaceId: "11111111-1111-4111-8111-111111111111",
+    sessionId: "22222222-2222-4222-8222-222222222222",
+    sourceLaneId: "33333333-3333-4333-8333-333333333333",
+    targetLaneId: "44444444-4444-4444-8444-444444444444",
+    baseCommit: "0123456789abcdef0123456789abcdef01234567",
+    snapshotCommit: "1123456789abcdef0123456789abcdef01234567",
+    treeOid: "2123456789abcdef0123456789abcdef01234567",
+    targetDirty: false,
+  };
+  assert.equal(
+    gitMergePreviewResultSchema.safeParse({ ...base, conflictedPaths: [], resultCode: "clean" })
+      .success,
+    true,
+  );
+  assert.equal(
+    gitMergePreviewResultSchema.safeParse({
+      ...base,
+      conflictedPaths: [],
+      resultCode: "conflicted",
+    }).success,
+    false,
+  );
+  assert.equal(
+    gitMergePreviewResultSchema.safeParse({
+      ...base,
+      conflictedPaths: ["a.txt"],
+      resultCode: "clean",
+    }).success,
+    false,
+  );
+  // The payload names what to merge and nothing about the result: a caller
+  // that could supply `treeOid` or `resultCode` could invent a preview.
+  assert.equal(
+    gitMergePreviewPayloadSchema.safeParse({
+      workspaceId: base.workspaceId,
+      sessionId: base.sessionId,
+      sourceLaneId: base.sourceLaneId,
+      targetLaneId: base.targetLaneId,
+      baseCommit: base.baseCommit,
+      snapshotCommit: base.snapshotCommit,
+    }).success,
+    true,
+  );
 });
