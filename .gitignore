@@ -20,6 +20,9 @@ dist/
 .superpowers/
 .local/
 
+# Design studio screenshots: review artefacts, regenerated on demand.
+design/studio/.shots/
+
 # Agent workspace state (memory, task scratch). `progress.md` is the record that
 # travels with the repository; this is the tooling's own working directory.
 .workbuddy-ai/
