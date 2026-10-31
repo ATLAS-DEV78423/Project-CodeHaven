@@ -1,8 +1,8 @@
 # Next steps — the roadmap, and what is actually done
 
 **Written:** 2026-10-26 · **Re-audited:** 2026-10-27 (§6.38 of `progress.md`) · **Updated:**
-2026-10-31, after CP6.7–6.9 (§6.47) · **Baseline for the newest numbers:** the
-`cp5.7-lane-manifest` head at `3558b64e`, measured per directory on Windows/Node 24 · **Branch:**
+2026-10-31, after CP6.7–6.9 and its final review (§6.47–§6.48) · **Baseline for the newest
+numbers:** the `cp5.7-lane-manifest` head at `1a1a6b82`, measured per directory on Windows/Node 24 · **Branch:**
 `cp5.7-lane-manifest`; `e8.2-first-watched-run` is merged into `main` at `f51694cf` and pushed
 **Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
 by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md` (**the plan for what
@@ -40,8 +40,9 @@ launch that consumes a ready lane-start handoff.
 | API routes | **59** |
 | Migrations | **16** (RLS on every tenant table) |
 | Test files | **157** (146 in packages+apps, 11 in `tests/`) |
-| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, per directory, measured 2026-10-31 at `3558b64e`** | **1922 — 1780 pass, 54 fail, 0 cancelled, 88 skip** |
-| Unit suite — **prior measurement, Windows, Node `v24.19.0`, per directory, 2026-10-30** | **1860 — 1728 pass, 54 fail, 0 cancelled, 78 skip** |
+| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, per directory, measured 2026-10-31 at `1a1a6b82`** | **1927 — 1783 pass, 54 fail, 0 cancelled, 90 skip** |
+| Unit suite — **prior measurement, Windows, Node `v24.19.0`, per directory, 2026-10-31 at `3558b64e`** | **1922 — 1780 pass, 54 fail, 0 cancelled, 88 skip** |
+| Unit suite — **prior baseline, Windows, Node `v24.19.0`, per directory, 2026-10-30** | **1860 — 1728 pass, 54 fail, 0 cancelled, 78 skip** |
 | Unit suite — **prior baseline, Windows, Node `v22.22.2`, single glob, `2d646580`** | **1787 — 1659 pass, 51 fail, 0 cancelled, 77 skip** |
 | The 54 failures | the 51 documented socket/POSIX failures **plus three new socket-dependent wire tests** for B.5 (`server.test.ts` ×2, `client.test.ts` ×1), which pass only on Linux |
 | Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1787 — 1710 pass, 0 fail, 77 skip** (2026-10-29, node `v26.7.0`); not re-run at this head |
@@ -302,12 +303,16 @@ observed**, and neither is selected by the product yet)
       `…/sessions/:sessionId/lanes/:laneId/snapshots` (publish `201`, list `200`, review/apply `200`,
       conflicts `409` with `details.reason`, no group `501`); the composition root passes the shared
       Postgres ports; the adapter's publish/dedupe/id-reuse/review/apply transitions are **live-proven
-      on PostgreSQL 16 (10/10)**; and a target left mid-merge answers `recovery_required`, which the
-      bridge now maps to `409` instead of `internal`. Gate: `scripts/cp6-gate.mjs` **14/14**;
-      evidence `docs/evidence/2026-10-31-cp6.7-6.9-snapshot-publish.md`. **Not proven:** a second
-      machine exchanging source (no Git host), the bridge socket mapping on Windows (`EACCES`; Linux
-      is the arbiter), a display for a published snapshot, and concurrent publishers. The CP6.9
-      incoming-changes UI is still open
+      on PostgreSQL 16 (12/12)**; and a target left mid-merge answers `recovery_required`, which the
+      bridge now maps to `409` instead of `internal`. The final review's fix round made the record
+      honest (read only while `MERGE_HEAD` is on disk, so an abandoned conflict is stale and cleared),
+      scoped `review` to its session on both adapters, and forbade apply evidence on a `published`
+      row. Gate: `scripts/cp6-gate.mjs` **14/14** at `1a1a6b82`; evidence
+      `docs/evidence/2026-10-31-cp6.7-6.9-snapshot-publish.md`. **Not proven:** a second machine
+      exchanging source (no Git host), the bridge socket mapping on Windows (`EACCES`; Linux is the
+      arbiter), a display for a published snapshot, concurrent publishers, a raw cross-tenant RLS
+      read, and two simultaneous applies into one target (per-connection serialization only). The
+      CP6.9 incoming-changes UI is still open
 
 **CP7 — collaboration surface**
 - [ ] the memory review-queue UI
@@ -457,7 +462,7 @@ into the four seams that actually block it.
 |---|---|---|---|
 | **1** | **CP5.5** ∥ CP5.7 ∥ CP6.1–6.2 | a real provider, a surface, a worktree — they share no files | **landed, with four seams unplugged (§6.38)** |
 | **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **18/19 tasks landed**; **E.3 open and manual**, and nothing else blocks it: the replay, `accountPorts` and the seed's lane are landed and proven over HTTP (§6.40) |
-| **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | **CP6.3–6.9 landed; the reviewer scenario passes 14/14 and the live adapter 10/10**; CP5.6's gate is still a live probe, not a test; CP6.9's UI is open |
+| **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | **CP6.3–6.9 landed; the reviewer scenario passes 14/14 and the live adapter 12/12**; CP5.6's gate is still a live probe, not a test; CP6.9's UI is open |
 | **4** | CP7 | the collaboration loop, on real lanes and real Git | **the lane stream is client-complete and its gate is 7/7**; the memory review queue and notifications are open |
 | **5** | CP8 | hardening, two clients, release | a stranger can install it |
 

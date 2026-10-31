@@ -2935,20 +2935,70 @@ display paints a published snapshot. Concurrent publishers were not raced, the `
 nothing` re-read branch was not reached in the live suite, and `conflictedPaths` have no server
 column — the local journal owns them. `merged` stays unreachable by design.
 
+### 6.48 The final review finds two claims that were not true, and the fix round makes them true
+
+**Written:** 2026-10-31, after §6.47. **Commits:** `bc0b3525` (a recovery record is read only while
+its merge is on disk), `bc44360c` (a review names the session it was authorized in), `1a1a6b82` (a
+published row carries no apply evidence, plus the `AGENTS.md` pointer and an import move).
+**Measured at `1a1a6b82` on Windows 11, node `v24.19.0`:** unit suite per directory **1927 tests —
+1783 pass, 54 fail, 0 cancelled, 90 skip**; `tsc --build --force` and `tsc -p tsconfig.test.json`
+exit 0; `biome check --formatter-enabled=false .` exit 0 over **358 files**. With `DATABASE_URL`,
+the live snapshot adapter is **12/12**, and `scripts/cp6-gate.mjs` is **14/14**. The delta against
+§6.47 is **+5 tests, +3 pass, ±0 fail, +2 skip** — the two skips are the live adapter's new cases,
+and **no existing failure changed class**.
+
+**The review read the slice as a whole.** Over 25 commits and 35 files it returned two Important and
+six Minor findings. The Importants were not style: (1) a journal record was never reconciled, so a
+death before the merge — or a conflict a person resolved by hand — left a record that made *later,
+ordinary* dirt report `recovery_required`; the record was treated as proof of a merge that might no
+longer exist. (2) `review` was not session-scoped while `recordApply` was, contradicting the port's
+own doc: a review could name a snapshot in another session of the same lane. Both are the kind of
+claim a gate would quote, so both were fixed before the bundle closed.
+
+**The recovery fix asks Git.** `#requireClean` now calls `git rev-parse -q --verify MERGE_HEAD` in
+the target when the tree is dirty and a record names this exact four-field scope: exit `0` is a merge
+in progress (`recovery_required`), exit `1` means the record is stale and is removed, and any other
+exit is `git_failed` rather than a guess. The two new apply tests make a record stale two ways — left
+before the merge started, and left after an abandoned merge — and both end at `dirty_target` with the
+record cleared. The mid-merge tests still pass because `MERGE_HEAD` is really there.
+
+**The review fix travels with the authorization.** `SnapshotPort.review` now takes `sessionId`, the
+memory adapter matches it on the row, and the Postgres UPDATE carries `and session_id = $5` with the
+zero-row read-back returning `undefined` when the found row belongs to another session. The live
+suite proves the Postgres half; the memory and service suites prove the other.
+
+**The CHECK fix is a schema fact.** Migration 0016's `published` state now also forbids
+`applied_at`, `applied_lane_id` and `applied_result`; the live suite performs a direct `UPDATE` that
+tries to put apply evidence on a published row and asserts `23514`. The migration was edited in
+place because 0016 has never run outside test schemas and the local cluster — recorded as a
+limitation, not hidden.
+
+**Three Minors were deferred with reasons, not forgotten.** A raw cross-tenant RLS read for
+`snapshots` is hardening (the policies exist and every live query runs under `inWorkspace`); clamping
+a client-supplied `createdAt` interacts with `sameSnapshotPublication`'s idempotency equality and is
+a contract decision; and the `401` path is the generic auth layer's, already covered by its own
+suite. Each is listed in the bundle's §6.
+
+**The re-review found one residual, and it is recorded.** Two applies from two bridge connections
+into one target can interleave so that one removes the other's record between its write and its
+merge; both merge, and a loser may end with a staged merge and no record. No content is lost — the
+merge is abortable — and the pre-fix code was already unsafe under that interleaving. A per-target
+lock is the real answer and is not in this slice.
+
 ---
 
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**Two measurements are current, and neither is the other.** §6.47 is the newest **Windows** run
-(2026-10-31, `3558b64e`, no `DATABASE_URL`): 1922 unit tests — 1780 pass, 54 fail, 0 cancelled,
-88 skipped; with `DATABASE_URL`, the live snapshot adapter is 10/10 and the CP6 gate 14/14. §6.40 is
+**Two measurements are current, and neither is the other.** §6.48 is the newest **Windows** run
+(2026-10-31, `1a1a6b82`, no `DATABASE_URL`): 1927 unit tests — 1783 pass, 54 fail, 0 cancelled,
+90 skipped; with `DATABASE_URL`, the live snapshot adapter is 12/12 and the CP6 gate 14/14. §6.40 is
 the newest **Linux** run (2026-10-29, `66d63f44`): 1787 — 1710 pass, 0 fail, 77 skipped with no
 `DATABASE_URL`, and 1785 pass, 1 fail, 1 skip with Docker PostgreSQL 16, the failure being the known
 `migrations.test.ts` isolation one; 60/60 integration (last run 2026-10-29, before an extension-only
 commit); `tsc` clean in both forms; `biome check --formatter-enabled=false` clean. The Linux run
-predates this slice; the 54 Windows failures are still the socket/POSIX class, and the 10 new skips
+predates this slice; the 54 Windows failures are still the socket/POSIX class, and the 12 new skips
 are the live adapter without a database.
 §6.39's 2026-10-28 Windows table is kept below because it is the wave's own record and the comparison
 is the point — the delta is in §6.40.

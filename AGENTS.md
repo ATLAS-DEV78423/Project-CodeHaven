@@ -58,11 +58,12 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 | **E8.2 — the loop** | **merged into `main` at `f51694cf`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. The wave in flight is on `cp5.7-lane-manifest`; `nextsteps.md` §3.1 is the list |
 | MVP | **~55% by scope, 0% demonstrated end to end** |
 | The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI |
-| Tests | **Windows 11, 2026-10-31 (node `v24.19.0`, no `DATABASE_URL`), on `cp5.7-lane-manifest` at `3558b64e`** — 1922 unit run per directory: **1780 pass, 54 fail, 0 cancelled, 88 skip**; `tsc --build --force` and `tsc -p tsconfig.test.json` exit 0; `biome check --formatter-enabled=false .` exit 0 over **357 files**. The 54 are the documented bridge/socket/POSIX class (51) plus three socket-dependent wire tests, and they pass on Linux. The 10 new skips are the live snapshot adapter without a database; with `DATABASE_URL` it is 10/10 and `scripts/cp6-gate.mjs` is 14/14. The Linux re-run at this head has not happened; the last Linux record (`main` lineage) is 1787 — 1710 pass, 0 fail, 77 skip. Full detail and the prior baseline: `nextsteps.md` §1 and `progress.md` §6.47 |
+| Tests | **Windows 11, 2026-10-31 (node `v24.19.0`, no `DATABASE_URL`), on `cp5.7-lane-manifest` at `1a1a6b82`** — 1927 unit run per directory: **1783 pass, 54 fail, 0 cancelled, 90 skip**; `tsc --build --force` and `tsc -p tsconfig.test.json` exit 0; `biome check --formatter-enabled=false .` exit 0 over **358 files**. The 54 are the documented bridge/socket/POSIX class (51) plus three socket-dependent wire tests, and they pass on Linux. The 12 new skips are the live snapshot adapter without a database; with `DATABASE_URL` it is 12/12 and `scripts/cp6-gate.mjs` is 14/14. The Linux re-run at this head has not happened; the last Linux record (`main` lineage) is 1787 — 1710 pass, 0 fail, 77 skip. Full detail and the prior baseline: `nextsteps.md` §1 and `progress.md` §6.47–§6.48 |
 | CI | **green** (`40262947619`, `40263288036`) at the merge; **not re-run on this branch**, and **not enforced** — a plan setting, not a commit |
 
-Full detail: `nextsteps.md` (state) and `progress.md` §1 and §6.47 (record). Do not copy these numbers
-into new documents; they will rot, and rot is this repository's most expensive recurring defect.
+Full detail: `nextsteps.md` (state) and `progress.md` §1, §6.47 and §6.48 (record). Do not copy these
+numbers into new documents; they will rot, and rot is this repository's most expensive recurring
+defect.
 
 ---
 
