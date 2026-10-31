@@ -506,7 +506,7 @@ test("a remote is a configured name, not a URL", () => {
   assert.equal(gitRemoteNameSchema.safeParse("").success, false);
 });
 
-test("a push payload carries no path, no url and no ref", () => {
+test("neither a push nor a fetch payload can carry a path, a url, a ref or source", () => {
   const payload = {
     workspaceId: IDS.workspaceId,
     sessionId: IDS.sessionId,
