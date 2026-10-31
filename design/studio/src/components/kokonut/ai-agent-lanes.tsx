@@ -116,7 +116,9 @@ export default function AIAgentLanes({ task = "Plan the offsite", lanes = DEMO_L
           <div key={entry.id} className="flex items-center gap-2 py-1">
             <button type="button" aria-pressed={laneIndex === selected} onClick={() => setSelected(laneIndex)}
               className={cn(
-                "ring-focus -ml-1.5 flex h-7 w-20 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-left text-[12px] transition-colors",
+                // w-32, not w-20: at 80px the label cell left ~55px for the name, so every
+                // lane rendered as "backe…" and the board's identity column was unreadable.
+                "ring-focus -ml-1.5 flex h-7 w-32 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-left text-[12px] transition-colors",
                 laneIndex === selected ? "bg-white/8 font-medium text-fg" : "text-fg-3 hover:text-fg",
                 now < (entry.steps[0]?.start ?? 0) && "opacity-50",
               )}

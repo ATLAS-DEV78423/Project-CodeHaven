@@ -5,37 +5,7 @@ import { Button } from "../ui/Button.tsx";
 import { Field } from "../ui/Field.tsx";
 import { Alert } from "../ui/Alert.tsx";
 import { navigate } from "../lib/router.ts";
-
-const slugify = (value: string): string =>
-  value
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
-
-interface Remote {
-  readonly host: string;
-  readonly owner: string;
-  readonly repo: string;
-}
-
-/** `git@github.com:acme/api.git` and `https://github.com/acme/api` are the same remote. */
-const parseRemote = (raw: string): Remote | null => {
-  const trimmed = raw.trim().replace(/\.git$/i, "").replace(/\/+$/, "");
-  if (trimmed === "") return null;
-  const scp = /^[^@\s]+@([^:\s]+):(.+)$/.exec(trimmed);
-  let url: URL;
-  try {
-    url = new URL(scp === null ? trimmed : `https://${scp[1]}/${scp[2]}`);
-  } catch {
-    return null;
-  }
-  const [owner, repo] = url.pathname.replace(/^\/+/, "").split("/");
-  if (url.hostname === "" || owner === undefined || repo === undefined) return null;
-  if (owner === "" || repo === "") return null;
-  return { host: url.hostname, owner, repo };
-};
+import { type Remote, parseRemote, slugify } from "../lib/remote.ts";
 
 /** Only the segments the canonicaliser stores. No invented files. */
 const previewOf = (remote: Remote): TreeViewElement[] => [

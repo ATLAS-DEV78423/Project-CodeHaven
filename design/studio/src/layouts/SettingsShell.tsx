@@ -70,9 +70,17 @@ export const SettingsShell = ({
   const current = sections.find((entry) => entry.id === section) ?? sections[0]!;
   const tabs: readonly Tab[] = sections.map(({ id, label, icon }) => ({ id, label, icon }));
 
+  // The crumb is the scope plus the section, unless the section IS the scope —
+  // "Account / Account" reads like a bug because it is one.
+  const crumbs = account
+    ? current.label === "Account"
+      ? ["codehaven", "Account"]
+      : ["codehaven", "Account", current.label]
+    : ["codehaven", "acme-api", "Settings", current.label];
+
   return (
     <IdeShell
-      breadcrumb={account ? ["codehaven", "Account", current.label] : ["codehaven", "acme-api", "Settings", current.label]}
+      breadcrumb={crumbs}
       activity="settings"
       sidebar={
         <SidebarSection title={account ? "Your account" : "Workspace settings"}>
