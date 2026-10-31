@@ -776,7 +776,11 @@ const proposal = (scope: string) => ({
   claims: [],
   anchors: [],
   sourceRefs: [],
-  confidence: "high",
+  // A NUMBER in 0..1, not a word. `confidence: "high"` — what this plan first
+  // said — makes the payload fail to parse, and because the projection answers
+  // "nobody" for a payload that does not parse, every case here would have
+  // returned `[]` and passed for the wrong reason.
+  confidence: 0.9,
   revision: 1,
   actor: { actorId: PROPOSER, kind: "user", ownerUserId: PROPOSER },
   reasonCode: "observed",
@@ -1309,7 +1313,7 @@ const seedProposal = async (activity: ActivityPort, proposer: UserId) => {
     outboxId: OUTBOX,
     workspaceId: WORKSPACE,
     type: "memory.proposed",
-    actor: { actorId: proposer, kind: "human", ownerUserId: proposer },
+    actor: { actorId: proposer, kind: "user", ownerUserId: proposer },
     payload: {
       memoryId: MEMORY,
       scope: "workspace_shared",
@@ -1321,7 +1325,7 @@ const seedProposal = async (activity: ActivityPort, proposer: UserId) => {
       sourceRefs: [],
       confidence: 0.6,
       revision: 1,
-      actor: { actorId: proposer, kind: "human", ownerUserId: proposer },
+      actor: { actorId: proposer, kind: "user", ownerUserId: proposer },
       reasonCode: "proposed",
     },
     // ...whatever else `ActivityAppendInput` requires; read the type.
