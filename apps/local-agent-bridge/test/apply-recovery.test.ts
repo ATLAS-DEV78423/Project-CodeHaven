@@ -175,14 +175,17 @@ test("findApply returns nothing for a snapshot that was never applied here", asy
   );
 });
 
-test("a second apply of the same snapshot into a mid-merge target is refused as dirty_target", async (t) => {
+test("a second apply of the same snapshot into a mid-merge target is refused as recovery_required", async (t) => {
   const { root, base, target, snapshotCommit } = await conflictingRepository(t);
   const apply = () =>
     createGitApplyManager({ root }).apply(applyInput(base, snapshotCommit));
   const first = await apply();
   assert.equal(first.resultCode, "conflicted");
 
-  await assert.rejects(apply(), { code: "dirty_target" });
+  // The first record is for this snapshot and this target, so the second apply
+  // reads it and says a person must finish the merge — not that the lane is
+  // merely dirty, which would hide the recovery the product has to offer.
+  await assert.rejects(apply(), { code: "recovery_required" });
 
   // The refusal came from the preflight, so the first record is still the only
   // one and the conflict sides are still on disk for a person to resolve.

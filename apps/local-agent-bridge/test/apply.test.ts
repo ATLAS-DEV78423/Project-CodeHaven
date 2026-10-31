@@ -245,3 +245,81 @@ test("an apply records its outcome in the journal", async (t) => {
   assert.equal(record.targetLaneId, TARGET);
   assert.equal(record.resultCode, "recovery_required");
 });
+
+test("a lane left mid-merge names recovery, not ordinary dirt", async (t) => {
+  const { root, base } = repository(t);
+  const source = await lane(root, SOURCE, base, "lane-source");
+  const target = await lane(root, TARGET, base, "lane-target");
+  writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
+  const snapshot = await snapshotOf(root, base);
+  writeFileSync(path.join(target.path, "README.md"), "base\ntarget\n");
+  git(["add", "README.md"], target.path);
+  commit(target.path, "target work");
+
+  // The first apply conflicts and leaves both its record and the merge state.
+  const first = await createGitApplyManager({ root }).apply(
+    applyInput(base, snapshot.metadata.commit),
+  );
+  assert.equal(first.resultCode, "conflicted");
+
+  // A new manager is a new journal instance over the same directory: the
+  // restart a later process does. A dirty target alone cannot tell it apart
+  // from someone's uncommitted work; the record can.
+  await assert.rejects(
+    createGitApplyManager({ root }).apply(applyInput(base, snapshot.metadata.commit)),
+    { code: "recovery_required" },
+  );
+});
+
+test("an unrelated dirty lane is still dirty_target", async (t) => {
+  const { root, base } = repository(t);
+  const source = await lane(root, SOURCE, base, "lane-source");
+  const target = await lane(root, TARGET, base, "lane-target");
+  writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
+  const snapshot = await snapshotOf(root, base);
+  writeFileSync(path.join(target.path, "dirty.txt"), "my own work\n");
+
+  await assert.rejects(
+    createGitApplyManager({ root }).apply(applyInput(base, snapshot.metadata.commit)),
+    { code: "dirty_target" },
+  );
+});
+
+test("a process killed before it can clean up leaves a record a later process reads", async (t) => {
+  const { root, base } = repository(t);
+  const source = await lane(root, SOURCE, base, "lane-source");
+  await lane(root, TARGET, base, "lane-target");
+  writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
+  const snapshot = await snapshotOf(root, base);
+
+  // A removal that throws is what a termination between the merge and its
+  // cleanup looks like from the next process's side.
+  class InterruptedJournal extends GitRecoveryJournal {
+    override async remove(): Promise<void> {
+      throw new Error("terminated before cleanup");
+    }
+  }
+  const manager = createGitApplyManager({
+    root,
+    journal: new InterruptedJournal(path.join(root, ".git", "codehaven", "recovery")),
+  });
+  await assert.rejects(manager.apply(applyInput(base, snapshot.metadata.commit)));
+
+  // The merge is on disk and its record survives it. Delete the `record()` call
+  // in apply.ts and this assertion fails: that is the point of the test.
+  const journal = new GitRecoveryJournal(path.join(root, ".git", "codehaven", "recovery"));
+  const record = await journal.findApply({
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    targetLaneId: TARGET,
+    snapshotCommit: snapshot.metadata.commit,
+  });
+  assert.equal(record?.stage, "apply_merge");
+  assert.equal(record?.operation, "apply");
+
+  // And the restarted process says so rather than "dirty_target".
+  await assert.rejects(
+    createGitApplyManager({ root }).apply(applyInput(base, snapshot.metadata.commit)),
+    { code: "recovery_required" },
+  );
+});

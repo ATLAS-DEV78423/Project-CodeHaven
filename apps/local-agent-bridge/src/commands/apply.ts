@@ -6,8 +6,11 @@ import {
   applyPayloadSchema,
   applyResultSchema,
   type GitCommit,
+  type LaneId,
   parseContract,
   repoRelativePathSchema,
+  type SessionId,
+  type WorkspaceId,
 } from "@codehaven/contracts";
 import { GitRecoveryJournal } from "../git-recovery-journal.ts";
 import {
@@ -80,7 +83,12 @@ export class GitApplyManager {
     // than attempted.
     await this.#requireAncestor(target, payload.baseCommit, "HEAD");
     await this.#requireAncestor(target, payload.baseCommit, payload.snapshotCommit);
-    await this.#requireClean(target);
+    await this.#requireClean(target, {
+      workspaceId: payload.workspaceId,
+      sessionId: payload.sessionId,
+      targetLaneId: payload.targetLaneId,
+      snapshotCommit: payload.snapshotCommit,
+    });
 
     // Written before the merge, removed when the merge settles cleanly: an
     // apply that dies mid-merge leaves the record behind, which is the whole
@@ -178,15 +186,33 @@ export class GitApplyManager {
     if (ancestry.code !== 0) throw new GitApplyError("git_failed");
   }
 
-  async #requireClean(target: string): Promise<void> {
+  /**
+   * A dirty target is refused, and the reason decides the code.
+   *
+   * An unfinished record for THIS snapshot means an earlier process died
+   * between `merge --no-commit` and its cleanup: the target is mid-merge and
+   * only a person can finish it. `recovery_required` says that, and the surface
+   * can offer resolve/repair. A dirty target with no such record is the
+   * caller's own uncommitted work, and `dirty_target` says that instead —
+   * merging over it would discard work nobody asked to discard.
+   */
+  async #requireClean(
+    target: string,
+    scope: {
+      readonly workspaceId: WorkspaceId;
+      readonly sessionId: SessionId;
+      readonly targetLaneId: LaneId;
+      readonly snapshotCommit: GitCommit;
+    },
+  ): Promise<void> {
     const status = await this.#runner(
       ["status", "--porcelain=v1", "--untracked-files=all"],
       target,
     );
     if (status.code !== 0) throw new GitApplyError("git_failed");
-    // The target's own uncommitted work is never discarded to make room for a
-    // merge, so an apply refuses rather than stashing or overwriting it.
-    if (status.stdout !== "") throw new GitApplyError("dirty_target");
+    if (status.stdout === "") return;
+    const record = await this.#journal.findApply(scope);
+    throw new GitApplyError(record === undefined ? "dirty_target" : "recovery_required");
   }
 
   async #conflictedPaths(target: string): Promise<ApplyResult["conflictedPaths"]> {

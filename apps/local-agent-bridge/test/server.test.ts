@@ -1501,4 +1501,23 @@ test("a conflicting apply over the wire is a result with the paths, not an error
   const conflicted = readFileSync(path.join(targetPath, "README.md"), "utf8");
   assert.equal(conflicted.includes("<<<<<<<"), true);
   assert.equal(conflicted.includes(">>>>>>>"), true);
+
+  // `applyResponse` above is the conflicted first apply. Ask again: the target
+  // is still mid-merge and the record is still there.
+  client.send({
+    id: "apply-again",
+    command: "git.apply",
+    payload: {
+      workspaceId,
+      sessionId,
+      sourceLaneId: sourceLane,
+      targetLaneId: targetLane,
+      baseCommit: base,
+      snapshotCommit: snapshot.metadata.commit,
+    },
+  });
+  const again = await client.next();
+  assert.equal(again.status, "error");
+  assert.equal(again.error?.code, "conflict");
+  assert.equal(again.error?.details?.gitCode, "git_recovery_required");
 });

@@ -204,8 +204,10 @@ const applyFailureResponse = (
         details: { gitCode: "git_unsafe" },
       };
     case "recovery_required":
+      // A merge a person must finish is a state, not a server fault: the caller
+      // can act on it, so it travels as a `409` with a machine-readable code.
       return {
-        code: "internal",
+        code: "conflict",
         message: "the Git operation requires recovery",
         details: { gitCode: "git_recovery_required" },
       };
