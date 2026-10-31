@@ -285,6 +285,11 @@ export class GitSnapshotManager {
         reviewedBy: null,
         appliedLaneId: null,
         appliedResult: null,
+        // A local snapshot has not been applied at all, so there is no conflict
+        // for anyone to have settled. Required-nullable rather than omitted, for
+        // the same reason the three above are: an absent field would read as
+        // "unknown" and this one is known.
+        resolvedAt: null,
       },
       resultCode: "ok",
     });
