@@ -162,10 +162,10 @@ const seed = async (): Promise<Scope> => {
     "Snapshot Workspace",
     actorId,
   ]);
-  // `devices` carries four NOT NULL credential columns from migration 0003 and
-  // two NOT NULL tenant columns from 0006 (`workspace_id`, `role`), so the row
-  // has to name them: a four-column insert is refused with 23502. The hashes
-  // are random because each is uniquely indexed; nothing here authenticates.
+  // `devices` carries four NOT NULL credential columns from migration 0003, so a
+  // four-column insert is refused with 23502. `workspace_id` and `role` are
+  // named for a realistic row (0006 dropped their NOT NULL); the hashes are
+  // random because each is uniquely indexed, and nothing here authenticates.
   await db().query(
     `insert into devices
        (id, user_id, workspace_id, role, label, platform,
@@ -282,14 +282,68 @@ test("a published row survives a second pool", { skip: SKIP_REASON }, async () =
   }
 });
 
+test("list is this lane's page, newest first, bounded by the limit", { skip: SKIP_REASON }, async () => {
+  const scope = await seed();
+  const port = createPostgresSnapshotPort(db());
+  const earliest = publication(scope, { createdAt: "2026-10-31T00:00:00.000Z" });
+  const middle = publication(scope, { createdAt: "2026-10-31T00:00:00.500Z" });
+  const latest = publication(scope, { createdAt: "2026-10-31T00:00:02.000Z" });
+  for (const snapshot of [middle, earliest, latest]) {
+    await port.publish({ metadata: snapshot as never });
+  }
+  const otherLane = publication(scope, { laneId: scope.targetLaneId });
+  await port.publish({ metadata: otherLane as never });
+
+  const page = await port.list({
+    workspaceId: scope.workspaceId,
+    laneId: scope.laneId,
+    limit: 10,
+  });
+  assert.deepEqual(
+    page.map((row) => row.snapshotId),
+    [latest.snapshotId, middle.snapshotId, earliest.snapshotId],
+  );
+
+  const bounded = await port.list({
+    workspaceId: scope.workspaceId,
+    laneId: scope.laneId,
+    limit: 2,
+  });
+  assert.deepEqual(
+    bounded.map((row) => row.snapshotId),
+    [latest.snapshotId, middle.snapshotId],
+  );
+});
+
+test("two rows stamped in the same instant are ordered by id", { skip: SKIP_REASON }, async () => {
+  const scope = await seed();
+  const port = createPostgresSnapshotPort(db());
+  const at = "2026-10-31T00:00:03.000Z";
+  const first = publication(scope, { createdAt: at });
+  const second = publication(scope, { createdAt: at });
+  await port.publish({ metadata: first as never });
+  await port.publish({ metadata: second as never });
+
+  const page = await port.list({
+    workspaceId: scope.workspaceId,
+    laneId: scope.laneId,
+    limit: 2,
+  });
+  const expected = [first.snapshotId, second.snapshotId].sort().reverse();
+  assert.deepEqual(
+    page.map((row) => row.snapshotId),
+    expected,
+  );
+});
+
 test("a retry returns the original row and a changed body is a conflict", { skip: SKIP_REASON }, async () => {
   const scope = await seed();
   const port = createPostgresSnapshotPort(db());
   const snapshot = publication(scope);
   const first = await port.publish({ metadata: snapshot as never });
   const second = await port.publish({ metadata: snapshot as never });
-  assert.equal(first?.status, "stored");
-  assert.equal(second?.status, "duplicate");
+  assert.deepEqual(first, { status: "stored", snapshot });
+  assert.deepEqual(second, { status: "duplicate", snapshot });
 
   const reused = await port.publish({
     metadata: publication(scope, {
@@ -431,6 +485,30 @@ test("review and apply are conditional transitions", { skip: SKIP_REASON }, asyn
     conflictedPaths: [],
   });
   assert.deepEqual(elsewhere, { status: "conflict", reason: "already_applied" });
+});
+
+test("an apply naming another session is not found", { skip: SKIP_REASON }, async () => {
+  const scope = await seed();
+  const port = createPostgresSnapshotPort(db());
+  const snapshot = publication(scope);
+  await port.publish({ metadata: snapshot as never });
+  await port.review({
+    workspaceId: scope.workspaceId,
+    laneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    reviewerId: scope.reviewerId,
+  });
+
+  const wrongSession = await port.recordApply({
+    workspaceId: scope.workspaceId,
+    sessionId: randomUUID() as SessionId,
+    sourceLaneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    targetLaneId: scope.targetLaneId,
+    resultCode: "ok",
+    conflictedPaths: [],
+  });
+  assert.equal(wrongSession, undefined);
 });
 
 test("an ok apply records the applied state with its evidence", { skip: SKIP_REASON }, async () => {

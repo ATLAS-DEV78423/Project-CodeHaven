@@ -297,7 +297,7 @@ export const createPostgresSnapshotPort = (pool: Pool): SnapshotPort => ({
         laneId: input.sourceLaneId,
         snapshotId: input.snapshotId,
       });
-      if (current === undefined) {
+      if (current === undefined || current.session_id !== input.sessionId) {
         return undefined;
       }
       if (current.state === "applied" || current.state === "conflicted") {
