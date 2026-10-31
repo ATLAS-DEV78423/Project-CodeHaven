@@ -276,7 +276,7 @@ export const startApi = async (
     },
     commentPorts: ports.commentPorts,
     presencePorts: ports.presencePorts,
-    memoryPorts: { memory: ports.memory, memberships: ports.memberships },
+    memoryPorts: { memory: ports.memory, memberships: ports.memberships, activity: ports.activity },
     // Absent means the auth routes answer `unsupported`, which is the server's
     // own rule: an account with no credential store, or a code with no key,
     // must not half-register.

@@ -14,6 +14,7 @@ import type {
   WorkspaceId,
   WorkspaceRole,
 } from "@codehaven/contracts";
+import { memoryContentPayloadSchema } from "@codehaven/contracts";
 import {
   createMemoryMembershipPort,
   createMemoryTokenPort,
@@ -96,6 +97,8 @@ const content = (memoryId: MemoryId, overrides: Record<string, unknown> = {}) =>
 type Api = {
   readonly baseUrl: string;
   readonly signInAs: (userId: UserId, role: WorkspaceRole) => Promise<string>;
+  /** The log a proposal is published to, so a test can read the queue it fills. */
+  readonly activity: ReturnType<typeof createMemoryActivityPort>;
 };
 
 const startApi = async (
@@ -115,7 +118,7 @@ const startApi = async (
   const server = createApiServer({
     ports: { devices, memberships },
     sessionPorts: { sessions, lanes, plan, activity, memberships, audit },
-    ...(options?.withMemory === false ? {} : { memoryPorts: { memory, memberships } }),
+    ...(options?.withMemory === false ? {} : { memoryPorts: { memory, memberships, activity } }),
     now: () => clock,
   });
 
@@ -151,7 +154,7 @@ const startApi = async (
     return token;
   };
 
-  return { baseUrl, signInAs };
+  return { baseUrl, signInAs, activity };
 };
 
 const memoryUrl = (api: Api, suffix = ""): string =>
@@ -178,6 +181,36 @@ test("an editor proposes, and a viewer reads it but may not propose", async (t) 
   const refused = await post(memoryUrl(api), content(MEMORY_B), viewerToken);
   assert.equal(refused.status, 403);
   assert.deepEqual(asObject(refused.body), FORBIDDEN);
+});
+
+test("a proposal reaches the queue, so a drain has something to claim", async (t) => {
+  const api = await startApi(t);
+  const token = await api.signInAs(EDITOR, "editor");
+
+  const response = await post(memoryUrl(api), content(MEMORY_A), token);
+  assert.equal(response.status, 201);
+
+  const queued = await api.activity.listOutbox(WORKSPACE, { status: "pending" });
+  assert.equal(queued.length, 1);
+  const [row] = queued;
+  assert.ok(row);
+
+  const event = await api.activity.findEvent(WORKSPACE, row.eventId);
+  assert.ok(event, "the outbox row must name a real activity event");
+  // The type the projection branches on, and the payload it parses. If either
+  // drifts, `projectEvent` answers "nobody" and no notification is written —
+  // silently, because totality is the projection's job.
+  assert.equal(event.type, "memory.proposed");
+  assert.equal(
+    memoryContentPayloadSchema.safeParse(event.payload).success,
+    true,
+    "the queued payload must be the one memoryContentPayloadSchema accepts",
+  );
+  // Session-less on purpose: `activity_events` carries
+  // `check ((session_id is null) = (session_sequence is null))`, and the
+  // per-session cursor belongs to the agent engine. A proposal is a
+  // workspace-level fact.
+  assert.equal(event.sessionId, undefined);
 });
 
 test("only an owner may approve, and the approval is what the workspace reads", async (t) => {

@@ -83,6 +83,9 @@ type Api = { readonly baseUrl: string; readonly token: string };
 const startApi = async (t: TestContext): Promise<Api> => {
   const memberships = createMemoryMembershipPort();
   const devices = createMemoryTokenPort({ memberships: memberships.memberships });
+  // One port for both surfaces: a proposal is published through the memory
+  // service, and the log it publishes to is the one the session surface reads.
+  const activity = createMemoryActivityPort();
 
   const server: Server = createApiServer({
     ports: { devices, memberships },
@@ -90,11 +93,11 @@ const startApi = async (t: TestContext): Promise<Api> => {
       sessions: createMemorySessionPort(),
       lanes: createMemoryLanePort(),
       plan: createMemoryPlanPort(),
-      activity: createMemoryActivityPort(),
+      activity,
       memberships,
       audit: createMemoryAuditPort(),
     },
-    memoryPorts: { memory: createMemoryFabricPort(), memberships },
+    memoryPorts: { memory: createMemoryFabricPort(), memberships, activity },
     now: () => new Date(START),
   });
 

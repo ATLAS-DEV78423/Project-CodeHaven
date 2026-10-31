@@ -143,7 +143,7 @@ const startProcess = async (t: TestContext): Promise<Process> => {
   const server: Server = createApiServer({
     ports: { devices: ports.devices, memberships: ports.memberships },
     sessionPorts: ports.collaboration,
-    memoryPorts: { memory: ports.memory, memberships: ports.memberships },
+    memoryPorts: { memory: ports.memory, memberships: ports.memberships, activity: ports.activity },
   });
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", () => resolve());

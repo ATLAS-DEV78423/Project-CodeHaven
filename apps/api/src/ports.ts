@@ -1616,4 +1616,13 @@ export type MemoryPort = {
 export type MemoryPorts = {
   readonly memory: MemoryPort;
   readonly memberships: MembershipPort;
+  /**
+   * The durable log a proposal is published to, and therefore the queue the
+   * notification drain reads.
+   *
+   * Required, not optional: a memory store with no log would accept proposals
+   * nobody is ever told about, and "the notification silently does not happen"
+   * is the failure this field exists to make unrepresentable.
+   */
+  readonly activity: ActivityPort;
 };
