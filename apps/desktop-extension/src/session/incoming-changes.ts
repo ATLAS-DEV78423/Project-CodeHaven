@@ -1,0 +1,365 @@
+import type { SnapshotMetadata } from "@codehaven/contracts";
+
+/**
+ * Incoming changes: what other lanes have published, as data.
+ *
+ * WHY THIS IS A PURE MODEL AND NOT A WEBVIEW
+ *
+ * The same division `mission-control.ts` uses: the surface is derived here and
+ * painted by a host adapter, so "the view says why apply is not offered" is a
+ * testable claim rather than a screenshot. Every row and every sentence below
+ * is a function of the arguments, which is what lets a test cover each state
+ * the lifecycle can be in.
+ *
+ * WHAT IT MAY KNOW, AND WHAT IT MAY NOT
+ *
+ * Two inputs, and no third. The server's `SnapshotMetadata` — the state and the
+ * evidence each transition left behind — and this machine's answer about the
+ * diff, or its absence. It never reads a clock, never touches the editor, never
+ * runs Git, and never derives a lifecycle state from a local fact: the state is
+ * the server's, and `diff` is the only thing added here, labelled as this
+ * machine's own reading.
+ *
+ * WHY `appliedLaneId` IS THE WHOLE POINT
+ *
+ * "Applied" is not one fact. A snapshot applied into the person's own lane is
+ * work they can see; one applied into someone else's is work they cannot. The
+ * two rows must differ, and only `appliedLaneId` can tell them apart.
+ *
+ * WHY APPLY IS GATED ON THE DIFF
+ *
+ * A published snapshot lives on the publisher's machine. Here its commit may be
+ * absent, and offering `apply` for a commit this disk does not have would be
+ * offering a merge that cannot run. So a row offers `apply` only when a diff was
+ * actually computed, and otherwise carries one sentence saying why — the
+ * commit is not local, the bridge is not running, the repository would not
+ * answer, or nobody asked.
+ */
+
+/** The two things a person may do with an incoming snapshot. */
+export type IncomingChangeVerb = "review" | "apply";
+
+/**
+ * The commands a row's verbs map to.
+ *
+ * Passed in rather than hard-coded so this model names no contribution: the
+ * extension declares the commands, and the surface only has to point at them.
+ */
+export interface IncomingChangeCommands {
+  readonly review: string;
+  readonly apply: string;
+}
+
+/**
+ * What this machine knows about a snapshot's changes.
+ *
+ * `computed` is a diff it actually read; `absent` is the reason it could not.
+ * The absence is not "no changes" — an unasked diff and a snapshot that changes
+ * nothing are different facts, and only the first has a `why`.
+ */
+export type IncomingChangeDiff =
+  | {
+      readonly kind: "computed";
+      readonly fileCount: number;
+      readonly insertions: number;
+      readonly deletions: number;
+      readonly changedPaths: readonly string[];
+    }
+  | {
+      readonly kind: "absent";
+      readonly why: "commit_not_local" | "bridge_unavailable" | "git_failed";
+    };
+
+/**
+ * One row of the view.
+ *
+ * `label` is what a 200 px panel can show, `description` is the state in a
+ * phrase, and `tooltip` is the whole story. `verbs` is empty when nothing can be
+ * done, and `blocked` then says why in one sentence — a row never offers a verb
+ * that would be refused, and never stays silent about the refusal either.
+ */
+export interface IncomingChangeRow {
+  readonly id: string;
+  readonly label: string;
+  readonly description: string;
+  readonly tooltip: string;
+  readonly iconId: string;
+  /** True only for a conflict in the person's own lane: a state to act on. */
+  readonly warning: boolean;
+  readonly verbs: readonly IncomingChangeVerb[];
+  readonly blocked?: string;
+}
+
+/**
+ * Everything the view shows.
+ *
+ * `empty` is the sentence that explains an absent row set, and it is empty
+ * exactly when there are rows: the two can never both be present, so a painter
+ * may branch on either. `nextAction` always exists, because a view that says
+ * nothing about what to do next has not answered its own question.
+ */
+export interface IncomingChangesPresentation {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly rows: readonly IncomingChangeRow[];
+  readonly empty: string;
+  readonly nextAction: string;
+  readonly commands: IncomingChangeCommands;
+}
+
+/** One lane the view may receive a snapshot from, and how to name it. */
+export interface IncomingLane {
+  readonly laneId: string;
+  readonly label: string;
+  readonly actorId: string;
+}
+
+/** One published snapshot, plus whatever this machine could learn about it. */
+export interface IncomingSnapshot {
+  readonly snapshot: SnapshotMetadata;
+  /** Absent when nobody asked: a different fact from "no changes". */
+  readonly diff?: IncomingChangeDiff;
+}
+
+/** Everything the model is allowed to know. */
+export interface IncomingChangesInput {
+  /** The lane the person is working in: snapshots from it are not incoming. */
+  readonly laneId: string;
+  /** The person reading the view; their own snapshots cannot be self-reviewed. */
+  readonly viewerId: string;
+  readonly lanes: readonly IncomingLane[];
+  readonly snapshots: readonly IncomingSnapshot[];
+  readonly commands: IncomingChangeCommands;
+}
+
+const EMPTY = "No other lane has published a snapshot in this session.";
+const NEXT_PUBLISH = "Publish a snapshot from another lane to see it here.";
+const NEXT_REVIEW = "Review a published snapshot to make it applicable.";
+const NEXT_APPLY = "Apply a reviewed snapshot to bring its changes into your lane.";
+const NEXT_RESOLVE = "Resolve the conflicted files in your lane.";
+const NEXT_SETTLED = "Nothing to do: every incoming snapshot has already been applied.";
+
+const BLOCKED_SELF_REVIEW = "Only another member can review your snapshot.";
+const BLOCKED_COMMIT_NOT_LOCAL =
+  "Apply is unavailable: this snapshot's commit is not on this machine.";
+const BLOCKED_BRIDGE = "Apply needs the local bridge, which is not running.";
+const BLOCKED_GIT = "Apply is unavailable: the local repository could not be read.";
+const BLOCKED_UNREAD = "Apply is unavailable: this machine could not read the snapshot's changes.";
+const BLOCKED_CONFLICT = "Resolve the conflicted files in your lane; this record stays conflicted.";
+
+/** A stable, short name for an identifier, so a row stays readable. */
+const shortId = (id: string): string => id.slice(0, 8);
+
+const byText = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+
+/** A count with its noun, so a row never says "1 files". */
+const counted = (count: number, noun: string): string =>
+  `${count} ${count === 1 ? noun : `${noun}s`}`;
+
+/** What one row decides, before the sentences are assembled. */
+interface Decision {
+  readonly verbs: readonly IncomingChangeVerb[];
+  readonly description: string;
+  readonly iconId: string;
+  readonly warning: boolean;
+  /** True for a conflict this person has to resolve in their own lane. */
+  readonly conflictInMyLane: boolean;
+  readonly blocked?: string;
+}
+
+/** The sentence an absent diff implies, in the bridge's own vocabulary. */
+const blockedFor = (why: "commit_not_local" | "bridge_unavailable" | "git_failed"): string => {
+  switch (why) {
+    case "commit_not_local":
+      return BLOCKED_COMMIT_NOT_LOCAL;
+    case "bridge_unavailable":
+      return BLOCKED_BRIDGE;
+    case "git_failed":
+      return BLOCKED_GIT;
+  }
+};
+
+/**
+ * The rules table, as one function.
+ *
+ * One branch per state the server can return, in the order a person meets them:
+ * what is still reviewable, what is reviewed and applicable here, what has
+ * landed, and what went wrong. `merged` and `local` fall through to the default
+ * on purpose — no transition writes `merged`, and a `local` snapshot never
+ * leaves the machine that took it — so both are information with no verbs
+ * rather than a fifth set of rules to keep in step.
+ */
+const decide = (
+  snapshot: SnapshotMetadata,
+  laneId: string,
+  viewerId: string,
+  diff: IncomingChangeDiff | undefined,
+): Decision => {
+  switch (snapshot.state) {
+    case "published":
+      return snapshot.authorId === viewerId
+        ? {
+            verbs: [],
+            description: "Published by you",
+            iconId: "git-pull-request",
+            warning: false,
+            conflictInMyLane: false,
+            blocked: BLOCKED_SELF_REVIEW,
+          }
+        : {
+            verbs: ["review"],
+            description: "Published — waiting for review",
+            iconId: "git-pull-request",
+            warning: false,
+            conflictInMyLane: false,
+          };
+    case "reviewed": {
+      // Three absences, three sentences, and one presence: only a diff this
+      // machine actually read may be applied.
+      const blocked =
+        diff === undefined
+          ? BLOCKED_UNREAD
+          : diff.kind === "absent"
+            ? blockedFor(diff.why)
+            : undefined;
+      const ready = blocked === undefined;
+      return {
+        verbs: ready ? ["apply"] : [],
+        description: ready ? "Ready to apply" : "Reviewed — cannot apply here",
+        iconId: "git-pull-request",
+        warning: false,
+        conflictInMyLane: false,
+        ...(blocked === undefined ? {} : { blocked }),
+      };
+    }
+    case "applied": {
+      const mine = snapshot.appliedLaneId === laneId;
+      return {
+        verbs: [],
+        description: mine ? "Applied to your lane" : "Applied to another lane",
+        iconId: "check",
+        warning: false,
+        conflictInMyLane: false,
+      };
+    }
+    case "conflicted": {
+      const mine = snapshot.appliedLaneId === laneId;
+      return mine
+        ? {
+            verbs: [],
+            description: "Conflicted in your lane",
+            iconId: "warning",
+            warning: true,
+            conflictInMyLane: true,
+            blocked: BLOCKED_CONFLICT,
+          }
+        : {
+            verbs: [],
+            description: "Conflicts in another lane",
+            iconId: "warning",
+            warning: false,
+            conflictInMyLane: false,
+          };
+    }
+    default:
+      return {
+        verbs: [],
+        description: "No action needed",
+        iconId: "git-merge",
+        warning: false,
+        conflictInMyLane: false,
+      };
+  }
+};
+
+/** A diff this machine actually read. */
+type ComputedDiff = Extract<IncomingChangeDiff, { readonly kind: "computed" }>;
+
+/** What changed, when this machine read the diff. Names, never content. */
+const changedSentence = (diff: ComputedDiff): string[] => [
+  `It changes ${counted(diff.fileCount, "file")}: ${counted(diff.insertions, "insertion")} and ${counted(diff.deletions, "deletion")}.`,
+  ...(diff.changedPaths.length === 0 ? [] : [`Files: ${diff.changedPaths.join(", ")}.`]),
+];
+
+/** One row, with its label, its state phrase, and the whole story in the tooltip. */
+const rowOf = (
+  entry: IncomingSnapshot,
+  laneLabel: string,
+  decision: Decision,
+): IncomingChangeRow => {
+  const { snapshot, diff } = entry;
+  const files = diff === undefined || diff.kind !== "computed" ? undefined : diff.fileCount;
+  return {
+    id: snapshot.snapshotId,
+    label:
+      files === undefined
+        ? `${laneLabel} · ${shortId(snapshot.snapshotId)}`
+        : `${laneLabel} · ${counted(files, "file")}`,
+    description: decision.description,
+    tooltip: [
+      `${shortId(snapshot.snapshotId)} from ${laneLabel}, ${snapshot.createdAt}.`,
+      `${decision.description}.`,
+      ...(diff === undefined || diff.kind !== "computed" ? [] : changedSentence(diff)),
+      ...(snapshot.reviewedBy === null ? [] : [`Reviewed by ${snapshot.reviewedBy}.`]),
+      ...(decision.blocked === undefined ? [] : [decision.blocked]),
+    ].join(" "),
+    iconId: decision.iconId,
+    warning: decision.warning,
+    verbs: decision.verbs,
+    ...(decision.blocked === undefined ? {} : { blocked: decision.blocked }),
+  };
+};
+
+/** The next action, in the order the plan states, and never invented. */
+const nextActionOf = (rows: readonly IncomingChangeRow[], conflict: boolean): string => {
+  if (rows.length === 0) {
+    return NEXT_PUBLISH;
+  }
+  if (rows.some((row) => row.verbs.includes("review"))) {
+    return NEXT_REVIEW;
+  }
+  if (rows.some((row) => row.verbs.includes("apply"))) {
+    return NEXT_APPLY;
+  }
+  return conflict ? NEXT_RESOLVE : NEXT_SETTLED;
+};
+
+/**
+ * Derive the view.
+ *
+ * Rows are the other lanes' snapshots, newest first, tie-broken by id
+ * descending — the order the adapter's own `list` returns, so two lanes' pages
+ * interleave the way one lane's page is ordered. The person's own lane is not
+ * incoming to itself and is filtered out before anything is decided.
+ */
+export const deriveIncomingChanges = (input: IncomingChangesInput): IncomingChangesPresentation => {
+  const labels = new Map(input.lanes.map((lane) => [lane.laneId, lane.label]));
+  const labelOf = (laneId: string): string => labels.get(laneId) ?? shortId(laneId);
+
+  const incoming = input.snapshots
+    .filter((entry) => entry.snapshot.laneId !== input.laneId)
+    .sort(
+      (left, right) =>
+        Date.parse(right.snapshot.createdAt) - Date.parse(left.snapshot.createdAt) ||
+        byText(right.snapshot.snapshotId, left.snapshot.snapshotId),
+    );
+
+  let conflict = false;
+  const rows = incoming.map((entry) => {
+    const decision = decide(entry.snapshot, input.laneId, input.viewerId, entry.diff);
+    conflict = conflict || decision.conflictInMyLane;
+    return rowOf(entry, labelOf(entry.snapshot.laneId), decision);
+  });
+
+  const laneCount = new Set(incoming.map((entry) => entry.snapshot.laneId)).size;
+
+  return {
+    title: "Incoming changes",
+    subtitle:
+      rows.length === 0 ? "Nothing incoming" : `${rows.length} from ${counted(laneCount, "lane")}`,
+    rows,
+    empty: rows.length === 0 ? EMPTY : "",
+    nextAction: nextActionOf(rows, conflict),
+    commands: input.commands,
+  };
+};
