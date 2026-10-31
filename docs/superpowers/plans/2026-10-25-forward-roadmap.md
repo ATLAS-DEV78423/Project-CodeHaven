@@ -25,7 +25,7 @@ two gaps, then turning the result into something a stranger can install.
 | CP3 — sessions, plans, lanes, activity, comments, presence | live-proven; two servers over one database | the second desktop client |
 | CP4 — index, context, preview | index, retrieval, preview, local merge | an agent being given the package (E.3) |
 | CP5 — adapters and the lane surface | OpenCode live; Codex and Claude written, never observed; provider selectable per lane | one live probe per provider |
-| CP6 — Git worktrees, snapshots, send/receive | **local and server halves**, plus **S3a's bare-remote transport** (`push`/`fetch`, create-only refs) | **a Git host** (S3b), and the incoming-changes surface (S2) |
+| CP6 — Git worktrees, snapshots, send/receive | **local and server halves**, plus **S3a's bare-remote transport** (`push`/`fetch`, create-only refs), plus **S2's evidence, model and read** (the view and the manual run are not done) | **a Git host** (S3b), the incoming-changes **view** (UI lane), and one **manual** run of list/review/apply |
 | CP7 — memory, overlap, notifications, polish | memory fabric and role policy; the realtime lane stream end to end | review queue, notifications, overlap UI, accessibility |
 | CP8 — hardening, packaging, beta | nothing | the whole ring |
 
@@ -105,7 +105,7 @@ runbook in the same breath.
 
 **Not in this stage.** Any code change, and any claim about a second client.
 
-### S2 — CP6.9, the incoming-changes surface (designed; awaiting approval)
+### S2 — CP6.9, the incoming-changes surface (landed, but for the manual run and the view)
 
 **Why.** The server stores a published snapshot and its transitions, and nothing paints one: no view
 says a peer's snapshot exists, what it changes, whether it was reviewed, or that a restart left a
@@ -120,6 +120,19 @@ which lane it was applied to — or "applied to my lane" is indistinguishable fr
 **Gate.** Unit tests for the pure model and the wire; one manual run against a real server and a
 published snapshot showing list, review and apply; and the surface saying plainly why apply is
 unavailable when the snapshot's commit is not on this machine.
+
+**Landed 2026-10-31** (`13a5248f`…`f19eee0d`), two of the gate's three clauses met — the unit tests,
+and the surface's sentence for a commit this machine does not have. What landed is the evidence on the
+wire (`reviewedBy`, `appliedLaneId`, `appliedResult`), the client verbs, the pure model
+(`deriveIncomingChanges`) and the per-lane fan-out (`readIncomingChanges`). See
+`docs/evidence/2026-10-31-s2-incoming-changes.md`.
+
+**The third clause is not met, and the bundle says so.** The run was **driven, not watched**: one test
+starts a real server over a real Postgres schema and three real clients, so list, review and apply are
+proven to work end to end — but nothing was shown to a person, which is what "one manual run" asks
+for. Same class of debt as S1's E.3. The fourth contributed view is also **not built here**: the seam
+is `setIncomingChanges?` in `shell/host.ts`, and the paint belongs to the UI lane per
+`docs/handoffs/2026-10-31-ui-lane.md` §3.
 
 **Not in this stage.** Patch text in the review (the bridge returns names and counts only; hunks are a
 later slice), and any cross-machine fetch.
@@ -236,6 +249,7 @@ These are not stages. Each one blocks a claim, and most are not code.
 | Item | Why it is blocked |
 |---|---|
 | **E.3, the first watched run** | needs a display and a person. Must never be ticked on an agent's report |
+| **S2's manual run of list/review/apply** | same class: a driven test proves the three verbs work end to end, but the gate asked for a run a person watched, and no view paints it yet |
 | **The Git host choice** | determines S3b's credential, ref, lease and branch-protection behaviour |
 | **A real email provider** | the delivery port is a recorder; a production deployment is refused at startup rather than promising a code it cannot send |
 | **CI as a required check** | `403 Upgrade to GitHub Pro or make this repository public` |
