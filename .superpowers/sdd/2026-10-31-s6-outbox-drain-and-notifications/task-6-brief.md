@@ -254,6 +254,12 @@ export const MAX_ATTEMPTS = 5;
 and the per-row body:
 
 ```ts
+  // Once per drain, not once per row. The owners of a workspace do not change
+  // inside one batch, and this read is a query inside a transaction — doing it
+  // per row would make a 20-row drain issue 20 identical queries every time
+  // somebody opens their notification list.
+  const owners = await memberships.listOwners(workspaceId);
+
   for (const row of claimed) {
     const event = await activity.findEvent(workspaceId, row.eventId);
     if (event === undefined) {
@@ -264,7 +270,6 @@ and the per-row body:
       abandoned += 1;
       continue;
     }
-    const owners = await memberships.listOwners(workspaceId);
     const recipients = projectEvent({
       type: event.type,
       payload: event.payload,
