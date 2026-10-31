@@ -147,6 +147,9 @@ const BLOCKED_GIT = "Apply is unavailable: the local repository could not be rea
 const BLOCKED_UNREAD = "Apply is unavailable: this machine could not read the snapshot's changes.";
 const BLOCKED_CONFLICT = "Resolve the conflicted files in your lane; this record stays conflicted.";
 
+/** How many changed paths a tooltip names before it counts the rest. */
+const TOOLTIP_PATHS = 5;
+
 /** A stable, short name for an identifier, so a row stays readable. */
 const shortId = (id: string): string => id.slice(0, 8);
 
@@ -275,10 +278,23 @@ const decide = (
 /** A diff this machine actually read. */
 type ComputedDiff = Extract<IncomingChangeDiff, { readonly kind: "computed" }>;
 
+/**
+ * A bounded list of paths.
+ *
+ * The count is not decoration: "5 paths" and "5 paths and 300 more" are
+ * different facts about a snapshot, and a tooltip that showed only the first
+ * five would read as a small change.
+ */
+const listed = (paths: readonly string[]): string => {
+  const shown = paths.slice(0, TOOLTIP_PATHS);
+  const rest = paths.length - shown.length;
+  return rest === 0 ? shown.join(", ") : `${shown.join(", ")} and ${rest} more`;
+};
+
 /** What changed, when this machine read the diff. Names, never content. */
 const changedSentence = (diff: ComputedDiff): string[] => [
   `It changes ${counted(diff.fileCount, "file")}: ${counted(diff.insertions, "insertion")} and ${counted(diff.deletions, "deletion")}.`,
-  ...(diff.changedPaths.length === 0 ? [] : [`Files: ${diff.changedPaths.join(", ")}.`]),
+  ...(diff.changedPaths.length === 0 ? [] : [`Files: ${listed(diff.changedPaths)}.`]),
 ];
 
 /** One row, with its label, its state phrase, and the whole story in the tooltip. */

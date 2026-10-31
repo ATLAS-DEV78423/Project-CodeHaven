@@ -93,6 +93,27 @@ test("apply is offered only when this machine could compute the diff", () => {
   assert.equal(ready?.description, "Ready to apply");
 });
 
+test("a tooltip names five paths and counts the rest", () => {
+  // A tooltip is a story, not a wall: the names that fit, and the number that
+  // did not, so a 12-file change cannot read as a 5-file one.
+  const paths = Array.from({ length: 12 }, (_, index) => `src/file-${index + 1}.ts`);
+  const [row] = derive([
+    {
+      snapshot: snapshot({ state: "reviewed", reviewedBy: AUTHOR }),
+      diff: {
+        kind: "computed",
+        fileCount: paths.length,
+        insertions: 12,
+        deletions: 0,
+        changedPaths: paths,
+      },
+    },
+  ]).rows;
+  assert.equal(row?.tooltip.includes("and 7 more"), true);
+  assert.equal(row?.tooltip.includes("src/file-5.ts"), true);
+  assert.equal(row?.tooltip.includes("src/file-6.ts"), false);
+});
+
 test("a commit this machine does not have is why apply is not offered", () => {
   // The gate's sentence. A row that offered apply here would be offering a
   // merge of a commit that is not on this disk.
