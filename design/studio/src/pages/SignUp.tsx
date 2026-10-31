@@ -1,11 +1,12 @@
 import { AuthShell } from "../layouts/AuthShell.tsx";
-import { Button } from "../ui/Button.tsx";
+import { ShimmerButton } from "../components/magicui/shimmer-button.tsx";
 import { Field, PasswordField } from "../ui/Field.tsx";
 import { navigate } from "../lib/router.ts";
 
 export const SignUp = () => (
   <AuthShell
     step={0}
+    beam
     headline="Get Started with Us"
     promise="Complete these easy steps to register your account."
     title="Sign Up Account"
@@ -46,9 +47,15 @@ export const SignUp = () => (
         minLength={8}
         required
       />
-      <Button type="submit" block className="mt-1">
+      <ShimmerButton
+        type="submit"
+        background="var(--color-fg)"
+        shimmerColor="var(--color-ink-950)"
+        borderRadius="var(--radius-sm)"
+        className="ring-focus mt-1 h-12 w-full border-transparent text-sm font-semibold text-ink-950"
+      >
         Sign Up
-      </Button>
+      </ShimmerButton>
     </form>
   </AuthShell>
 );
