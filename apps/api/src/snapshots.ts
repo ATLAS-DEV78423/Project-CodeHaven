@@ -276,6 +276,7 @@ export const createSnapshotService = (options: SnapshotServiceOptions): Snapshot
 
     const result = await snapshots.review({
       workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
       laneId: input.laneId,
       snapshotId: input.snapshotId,
       reviewerId: input.actorUserId,

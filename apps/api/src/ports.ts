@@ -1432,6 +1432,7 @@ export type SnapshotPort = {
   }) => Promise<readonly SnapshotMetadata[]>;
   readonly review: (input: {
     readonly workspaceId: WorkspaceId;
+    readonly sessionId: SessionId;
     readonly laneId: LaneId;
     readonly snapshotId: SnapshotId;
     readonly reviewerId: UserId;

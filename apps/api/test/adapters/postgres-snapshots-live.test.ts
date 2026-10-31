@@ -362,6 +362,7 @@ test("a publish retry after the review is still the same publication", { skip: S
   await port.publish({ metadata: snapshot as never });
   await port.review({
     workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
     laneId: scope.laneId,
     snapshotId: snapshot.snapshotId,
     reviewerId: scope.reviewerId,
@@ -404,6 +405,7 @@ test("review and apply are conditional transitions", { skip: SKIP_REASON }, asyn
 
   const reviewed = await port.review({
     workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
     laneId: scope.laneId,
     snapshotId: snapshot.snapshotId,
     reviewerId: scope.reviewerId,
@@ -427,6 +429,7 @@ test("review and apply are conditional transitions", { skip: SKIP_REASON }, asyn
   // reviewer, which is why the adapter reads it back.
   const again = await port.review({
     workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
     laneId: scope.laneId,
     snapshotId: snapshot.snapshotId,
     reviewerId: scope.reviewerId,
@@ -435,6 +438,7 @@ test("review and apply are conditional transitions", { skip: SKIP_REASON }, asyn
 
   const someoneElse = await port.review({
     workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
     laneId: scope.laneId,
     snapshotId: snapshot.snapshotId,
     reviewerId: scope.actorId,
@@ -495,6 +499,7 @@ test("an apply naming another session is not found", { skip: SKIP_REASON }, asyn
   await port.publish({ metadata: snapshot as never });
   const reviewed = await port.review({
     workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
     laneId: scope.laneId,
     snapshotId: snapshot.snapshotId,
     reviewerId: scope.reviewerId,
@@ -513,6 +518,33 @@ test("an apply naming another session is not found", { skip: SKIP_REASON }, asyn
   assert.equal(wrongSession, undefined);
 });
 
+test("a review naming another session is not found", { skip: SKIP_REASON }, async () => {
+  const scope = await seed();
+  const port = createPostgresSnapshotPort(db());
+  const snapshot = publication(scope);
+  await port.publish({ metadata: snapshot as never });
+
+  // The row is in `scope.sessionId`; a review that names another session must
+  // not find it, and must not move it.
+  const wrongSession = await port.review({
+    workspaceId: scope.workspaceId,
+    sessionId: randomUUID() as SessionId,
+    laneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    reviewerId: scope.reviewerId,
+  });
+  assert.equal(wrongSession, undefined);
+
+  const reviewed = await port.review({
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    laneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    reviewerId: scope.reviewerId,
+  });
+  assert.equal(reviewed?.status, "reviewed");
+});
+
 test("an ok apply records the applied state with its evidence", { skip: SKIP_REASON }, async () => {
   const scope = await seed();
   const port = createPostgresSnapshotPort(db());
@@ -520,6 +552,7 @@ test("an ok apply records the applied state with its evidence", { skip: SKIP_REA
   await port.publish({ metadata: snapshot as never });
   await port.review({
     workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
     laneId: scope.laneId,
     snapshotId: snapshot.snapshotId,
     reviewerId: scope.reviewerId,

@@ -247,8 +247,15 @@ export const createPostgresSnapshotPort = (pool: Pool): SnapshotPort => ({
         `update snapshots
             set state = 'reviewed', reviewed_at = now(), reviewed_by = $4
           where workspace_id = $1 and lane_id = $2 and id = $3 and state = 'published'
+            and session_id = $5
           returning ${COLUMNS}`,
-        [input.workspaceId, input.laneId, input.snapshotId, input.reviewerId],
+        [
+          input.workspaceId,
+          input.laneId,
+          input.snapshotId,
+          input.reviewerId,
+          input.sessionId,
+        ],
       );
       const row = updated.rows[0];
       if (row !== undefined) {
@@ -259,7 +266,7 @@ export const createPostgresSnapshotPort = (pool: Pool): SnapshotPort => ({
         laneId: input.laneId,
         snapshotId: input.snapshotId,
       });
-      if (current === undefined) {
+      if (current === undefined || current.session_id !== input.sessionId) {
         return undefined;
       }
       if (current.state === "reviewed") {

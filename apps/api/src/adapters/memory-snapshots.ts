@@ -31,7 +31,10 @@ import type { MemoryLanePort } from "./memory-sessions.ts";
  *   `recordApply` only `reviewed`; a lost race is reported as the state the row
  *   is actually in.
  * - **The lane scope is read from the lane store.** An absent lane, or one from
- *   another workspace or session, is `undefined`, not an empty page.
+ *   another workspace or session, is `undefined`, not an empty page. The
+ *   transitions also require the stored row's own `sessionId`: a row in another
+ *   session of the same workspace is out of scope, and a review naming that
+ *   session is `undefined` rather than a conflict.
  */
 export type MemorySnapshotPort = SnapshotPort & {
   readonly rows: readonly SnapshotMetadata[];
@@ -135,6 +138,7 @@ export const createMemorySnapshotPort = (options: {
 
   const review = async (input: {
     readonly workspaceId: WorkspaceId;
+    readonly sessionId: SessionId;
     readonly laneId: LaneId;
     readonly snapshotId: SnapshotId;
     readonly reviewerId: UserId;
@@ -142,10 +146,11 @@ export const createMemorySnapshotPort = (options: {
     const index = rows.findIndex(
       (row) =>
         row.workspaceId === input.workspaceId &&
+        row.sessionId === input.sessionId &&
         row.laneId === input.laneId &&
         row.snapshotId === input.snapshotId,
     );
-    if (!laneInScope(input.workspaceId, input.laneId) || index < 0) {
+    if (!laneInScope(input.workspaceId, input.laneId, input.sessionId) || index < 0) {
       return undefined;
     }
     const current = rows[index] as SnapshotMetadata;

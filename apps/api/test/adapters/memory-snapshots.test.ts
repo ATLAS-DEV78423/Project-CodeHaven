@@ -133,6 +133,7 @@ test("review moves published to reviewed exactly once", async () => {
 
   const reviewed = await snapshots.review({
     workspaceId: WORKSPACE,
+    sessionId: SESSION,
     laneId: LANE,
     snapshotId: SNAPSHOT,
     reviewerId: REVIEWER,
@@ -142,6 +143,7 @@ test("review moves published to reviewed exactly once", async () => {
 
   const again = await snapshots.review({
     workspaceId: WORKSPACE,
+    sessionId: SESSION,
     laneId: LANE,
     snapshotId: SNAPSHOT,
     reviewerId: REVIEWER,
@@ -150,6 +152,7 @@ test("review moves published to reviewed exactly once", async () => {
 
   const other = await snapshots.review({
     workspaceId: WORKSPACE,
+    sessionId: SESSION,
     laneId: LANE,
     snapshotId: SNAPSHOT,
     reviewerId: AUTHOR,
@@ -162,6 +165,7 @@ test("a publish retry after the row was reviewed is still the same publication",
   await snapshots.publish({ metadata: metadata() as never });
   await snapshots.review({
     workspaceId: WORKSPACE,
+    sessionId: SESSION,
     laneId: LANE,
     snapshotId: SNAPSHOT,
     reviewerId: REVIEWER,
@@ -192,6 +196,7 @@ test("an apply records its target and its conflict, and a retry is a duplicate",
   await snapshots.publish({ metadata: metadata() as never });
   await snapshots.review({
     workspaceId: WORKSPACE,
+    sessionId: SESSION,
     laneId: LANE,
     snapshotId: SNAPSHOT,
     reviewerId: REVIEWER,
@@ -226,6 +231,7 @@ test("a second apply into a different lane is already_applied, not a retry", asy
   await snapshots.publish({ metadata: metadata() as never });
   await snapshots.review({
     workspaceId: WORKSPACE,
+    sessionId: SESSION,
     laneId: LANE,
     snapshotId: SNAPSHOT,
     reviewerId: REVIEWER,
@@ -262,4 +268,31 @@ test("a snapshot of another lane is not found", async () => {
     snapshotId: SNAPSHOT,
   });
   assert.equal(other, undefined);
+});
+
+test("a review naming another session is not found", async () => {
+  const { snapshots } = await setup();
+  await snapshots.publish({ metadata: metadata() as never });
+
+  // The row is in SESSION; a review that names another session is out of
+  // scope, and the answer is the same one an absent row gets.
+  const wrongSession = await snapshots.review({
+    workspaceId: WORKSPACE,
+    sessionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" as SessionId,
+    laneId: LANE,
+    snapshotId: SNAPSHOT,
+    reviewerId: REVIEWER,
+  });
+  assert.equal(wrongSession, undefined);
+
+  // The mismatched review changed nothing: the row is still published, so the
+  // correct review is the one that moves it.
+  const reviewed = await snapshots.review({
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    snapshotId: SNAPSHOT,
+    reviewerId: REVIEWER,
+  });
+  assert.equal(reviewed?.status, "reviewed");
 });
