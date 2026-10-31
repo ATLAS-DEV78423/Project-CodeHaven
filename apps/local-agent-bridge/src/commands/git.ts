@@ -194,6 +194,16 @@ export const diffLane = async (input: LaneDiffInput): Promise<LaneDiff> => {
     input.headCommit === undefined ? [input.baseCommit] : [input.baseCommit, input.headCommit];
   const object = await input.runner(["cat-file", "-e", `${input.baseCommit}^{commit}`], cwd);
   if (object.code !== 0) throw new GitDiffError("missing_object");
+  // A commit target names two objects, and the head is the one a snapshot
+  // carries: a published commit is absent from this machine far more often than
+  // a base is. `git diff` answers an absent head with the same non-zero exit as
+  // an unreadable repository, which would arrive as `git_failed` — the code
+  // that means "the repository would not answer" — so the object is checked
+  // here, where the absence still has its own name.
+  if (input.headCommit !== undefined) {
+    const head = await input.runner(["cat-file", "-e", `${input.headCommit}^{commit}`], cwd);
+    if (head.code !== 0) throw new GitDiffError("missing_object");
+  }
   const names = await input.runner(
     ["diff", "--name-only", "-z", "--no-renames", ...range, "--"],
     cwd,
