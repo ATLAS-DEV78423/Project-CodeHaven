@@ -1167,7 +1167,16 @@ export type NotificationPort = {
 
 - [ ] **Step 4: Write the two adapters**
 
-`apps/api/src/adapters/postgres-notifications.ts` — follow `postgres-snapshots.ts`: a `NotificationRow` type, a `COLUMNS` constant, a `toStored` mapper, and `inWorkspace` for the tenant context. `append` is:
+`apps/api/src/adapters/postgres-notifications.ts` — follow `postgres-snapshots.ts`: a `NotificationRow` type, a `COLUMNS` constant, a `toStored` mapper, and a context helper for each statement.
+
+**Which context helper, and why it is not the same one everywhere.** `withSetting` in `postgres-context.ts` applies exactly one setting per transaction, and there is no helper that applies two. That is not a limitation to work around — it matches the policies. 0018's insert policy reads `codehaven.workspace_id` and its select and update policies read `codehaven.user_id`, so:
+
+- `append` goes through `inWorkspace(pool, workspaceId, …)` — the tenant predicate is what refuses a write into another workspace's list.
+- `listForRecipient`, `findForRecipient` and `markRead` go through `asUser(pool, recipientId, …)` — the recipient predicate is the whole policy.
+
+Using `inWorkspace` for the reads would leave `codehaven.user_id` unset, so `recipient_id = nullif(current_setting('codehaven.user_id', true), '')::uuid` matches nothing and the list comes back empty **silently**. That failure mode is worth naming because the negative tests would still pass: "an editor sees nothing" is satisfied by a query that sees nothing for anybody, and only the positive case — the owner seeing their own row — would go red.
+
+`append` is:
 
 ```ts
   const appended = await client.query<{ id: string }>(
