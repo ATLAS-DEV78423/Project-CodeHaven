@@ -1,8 +1,3 @@
-export const AccountPassword = () => (
-  <div className="grid min-h-full place-items-center p-10 text-center">
-    <div>
-      <p className="text-[11px] uppercase tracking-[0.08em] text-fg-4">Not built yet</p>
-      <h1 className="mt-2 text-[20px] font-semibold text-fg">Change password</h1>
-    </div>
-  </div>
-);
+/* The route table imports `AccountPassword` from this path; the page itself is
+ * `Password.tsx`. This alias keeps the registered route pointing at one page. */
+export { Password as AccountPassword } from "./Password.tsx";
