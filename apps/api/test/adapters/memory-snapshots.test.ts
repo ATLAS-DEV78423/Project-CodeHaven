@@ -15,6 +15,7 @@ const WORKSPACE = "55555555-5555-4555-8555-555555555555" as WorkspaceId;
 const SESSION = "66666666-6666-4666-8666-666666666666" as SessionId;
 const LANE = "77777777-7777-4777-8777-777777777777" as LaneId;
 const TARGET = "88888888-8888-4888-8888-888888888888" as LaneId;
+const THIRD = "cccccccc-cccc-4ccc-8ccc-cccccccccccc" as LaneId;
 const SNAPSHOT = "99999999-9999-4999-8999-999999999999" as SnapshotId;
 const AUTHOR = "11111111-1111-4111-8111-111111111111" as UserId;
 const REVIEWER = "22222222-2222-4222-8222-222222222222" as UserId;
@@ -40,7 +41,7 @@ const metadata = (overrides: Record<string, unknown> = {}) => ({
 
 const setup = async () => {
   const lanes = createMemoryLanePort();
-  for (const laneId of [LANE, TARGET]) {
+  for (const laneId of [LANE, TARGET, THIRD]) {
     await lanes.saveLane({
       laneId,
       workspaceId: WORKSPACE,
@@ -96,6 +97,36 @@ test("a publish to an absent lane is undefined", async () => {
   assert.equal(absent, undefined);
 });
 
+test("a snapshot id is the table's primary key, not a per-lane name", async () => {
+  const { snapshots } = await setup();
+  await snapshots.publish({ metadata: metadata() as never });
+  const reusedId = await snapshots.publish({
+    metadata: metadata({
+      laneId: TARGET,
+      idempotencyKey: "publish-2",
+    }) as never,
+  });
+  assert.deepEqual(reusedId, { status: "conflict", reason: "snapshot_id_reused" });
+});
+
+test("list orders by instant, not by the text of the timestamp", async () => {
+  const { snapshots } = await setup();
+  const earlier = "2026-10-31T00:00:00Z";
+  const later = "2026-10-31T00:00:00.5Z";
+  await snapshots.publish({
+    metadata: metadata({ snapshotId: SNAPSHOT, idempotencyKey: "a", createdAt: later }) as never,
+  });
+  const second = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab" as SnapshotId;
+  await snapshots.publish({
+    metadata: metadata({ snapshotId: second, idempotencyKey: "b", createdAt: earlier }) as never,
+  });
+  const rows = await snapshots.list({ workspaceId: WORKSPACE, laneId: LANE, limit: 10 });
+  assert.deepEqual(
+    rows.map((row) => row.snapshotId),
+    [SNAPSHOT, second],
+  );
+});
+
 test("review moves published to reviewed exactly once", async () => {
   const { snapshots } = await setup();
   await snapshots.publish({ metadata: metadata() as never });
@@ -124,6 +155,20 @@ test("review moves published to reviewed exactly once", async () => {
     reviewerId: AUTHOR,
   });
   assert.deepEqual(other, { status: "conflict", reason: "already_reviewed" });
+});
+
+test("a publish retry after the row was reviewed is still the same publication", async () => {
+  const { snapshots } = await setup();
+  await snapshots.publish({ metadata: metadata() as never });
+  await snapshots.review({
+    workspaceId: WORKSPACE,
+    laneId: LANE,
+    snapshotId: SNAPSHOT,
+    reviewerId: REVIEWER,
+  });
+  const retry = await snapshots.publish({ metadata: metadata() as never });
+  assert.equal(retry?.status, "duplicate");
+  assert.equal(retry?.status === "duplicate" ? retry.snapshot.state : "", "reviewed");
 });
 
 test("an unreviewed snapshot cannot be recorded as applied", async () => {
@@ -174,6 +219,37 @@ test("an apply records its target and its conflict, and a retry is a duplicate",
     conflictedPaths: ["docs/gate.txt"],
   });
   assert.equal(again?.status, "duplicate");
+});
+
+test("a second apply into a different lane is already_applied, not a retry", async () => {
+  const { snapshots } = await setup();
+  await snapshots.publish({ metadata: metadata() as never });
+  await snapshots.review({
+    workspaceId: WORKSPACE,
+    laneId: LANE,
+    snapshotId: SNAPSHOT,
+    reviewerId: REVIEWER,
+  });
+  const first = await snapshots.recordApply({
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId: SNAPSHOT,
+    targetLaneId: TARGET,
+    resultCode: "ok",
+    conflictedPaths: [],
+  });
+  assert.equal(first?.status, "recorded");
+  const other = await snapshots.recordApply({
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId: SNAPSHOT,
+    targetLaneId: THIRD,
+    resultCode: "ok",
+    conflictedPaths: [],
+  });
+  assert.deepEqual(other, { status: "conflict", reason: "already_applied" });
 });
 
 test("a snapshot of another lane is not found", async () => {

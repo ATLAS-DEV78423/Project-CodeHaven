@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type {
   DeviceId,
@@ -8,6 +9,7 @@ import type {
   UserId,
   WorkspaceId,
 } from "@codehaven/contracts";
+import { SNAPSHOT_PAGE_LIMIT } from "@codehaven/contracts";
 import { createMemoryMembershipPort } from "../src/adapters/memory.ts";
 import { createMemoryAuditPort } from "../src/adapters/memory-invitations.ts";
 import { createMemoryLanePort, createMemorySessionPort } from "../src/adapters/memory-sessions.ts";
@@ -155,7 +157,7 @@ test("a snapshot attributed to another device is refused", async () => {
   assert.deepEqual(result, { ok: false, reason: "forbidden" });
 });
 
-test("a lane in another workspace is not found", async () => {
+test("a caller with no membership in the named workspace is refused", async () => {
   const { service } = await setup();
   const result = await service.publish({
     actorUserId: EDITOR,
@@ -166,6 +168,19 @@ test("a lane in another workspace is not found", async () => {
     snapshot: publishBody(),
   });
   assert.deepEqual(result, { ok: false, reason: "forbidden" });
+});
+
+test("a publish to an absent lane in the caller's workspace is not found", async () => {
+  const { service } = await setup();
+  const absent = await service.publish({
+    actorUserId: EDITOR,
+    workspaceId: WORKSPACE,
+    deviceId: DEVICE,
+    sessionId: SESSION,
+    laneId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" as LaneId,
+    snapshot: publishBody(),
+  });
+  assert.deepEqual(absent, { ok: false, reason: "not_found" });
 });
 
 test("an author cannot review their own snapshot", async () => {
@@ -200,7 +215,7 @@ test("an owner reviews, and the audit carries ids only", async () => {
 });
 
 test("only the target lane's actor records the apply", async () => {
-  const { service } = await setup();
+  const { service, auditPort } = await setup();
   await publish(service);
   await service.review({
     actorUserId: OWNER,
@@ -230,6 +245,22 @@ test("only the target lane's actor records the apply", async () => {
   });
   assert.equal(applied.ok, true);
   assert.equal(applied.ok ? applied.value.state : "", "applied");
+
+  const written = auditPort.events.at(-1);
+  assert.equal(written?.action, "snapshot.apply");
+  assert.equal(written?.targetType, "snapshot");
+  assert.deepEqual(written?.metadata, { state: "applied", targetLaneId: TARGET });
+  const before = auditPort.events.length;
+  const retry = await service.recordApply({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    sourceLaneId: LANE,
+    snapshotId: publishBody().snapshotId as SnapshotId,
+    body: { targetLaneId: TARGET, resultCode: "ok", conflictedPaths: [] },
+  });
+  assert.equal(retry.ok, true);
+  assert.equal(auditPort.events.length, before);
 });
 
 test("a lane cannot record applying to itself", async () => {
@@ -251,4 +282,49 @@ test("a lane cannot record applying to itself", async () => {
     body: { targetLaneId: LANE, resultCode: "ok", conflictedPaths: [] },
   });
   assert.deepEqual(self, { ok: false, reason: "invalid" });
+});
+
+test("a non-member cannot list", async () => {
+  const { service } = await setup();
+  const result = await service.list({
+    actorUserId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" as UserId,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    limit: 10,
+  });
+  assert.deepEqual(result, { ok: false, reason: "forbidden" });
+});
+
+test("a non-positive or non-integer limit is invalid", async () => {
+  const { service } = await setup();
+  for (const limit of [0, -1, 1.5]) {
+    const result = await service.list({
+      actorUserId: OWNER,
+      workspaceId: WORKSPACE,
+      sessionId: SESSION,
+      laneId: LANE,
+      limit,
+    });
+    assert.deepEqual(result, { ok: false, reason: "invalid" });
+  }
+});
+
+test("list clamps to SNAPSHOT_PAGE_LIMIT", async () => {
+  const { service } = await setup();
+  for (let index = 0; index <= 100; index += 1) {
+    await publish(service, {
+      snapshotId: randomUUID(),
+      idempotencyKey: `publish-${index}`,
+    });
+  }
+  const result = await service.list({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: LANE,
+    limit: 1000,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.ok ? result.value.length : 0, SNAPSHOT_PAGE_LIMIT);
 });

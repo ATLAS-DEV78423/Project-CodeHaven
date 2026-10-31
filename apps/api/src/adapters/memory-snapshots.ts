@@ -25,6 +25,8 @@ import type { MemoryLanePort } from "./memory-sessions.ts";
  *
  * - **One row per `(lane, idempotencyKey)`.** A retry returns the stored row; a
  *   different publication under the same key is `idempotency_key_reused`.
+ * - **`snapshotId` is the primary key.** An id already held by any row — in any
+ *   lane — is `snapshot_id_reused`, not a second row.
  * - **Transitions are conditional.** `review` matches only `published`, and
  *   `recordApply` only `reviewed`; a lost race is reported as the state the row
  *   is actually in.
@@ -37,6 +39,11 @@ export type MemorySnapshotPort = SnapshotPort & {
 
 export const createMemorySnapshotPort = (options: {
   readonly lanes: MemoryLanePort;
+  /**
+   * Accepted for construction parity with the Postgres adapter, which stamps
+   * `published_at`/`reviewed_at`/`applied_at`; the wire metadata carries no such
+   * timestamps, so this adapter has nothing to stamp and never calls it.
+   */
   readonly now: () => Date;
 }): MemorySnapshotPort => {
   const rows: SnapshotMetadata[] = [];
@@ -44,6 +51,13 @@ export const createMemorySnapshotPort = (options: {
   // keeps the fact where the table keeps `reviewed_by`: alongside the row, not
   // inside the wire shape every adapter must answer with.
   const reviewers = new Map<SnapshotId, UserId>();
+  // What each applied row's apply recorded, mirroring the table's
+  // `applied_lane_id` and `applied_result` columns. A retry is a duplicate only
+  // when it names the same target and the same result.
+  const applications = new Map<
+    SnapshotId,
+    { readonly targetLaneId: LaneId; readonly resultCode: "ok" | "conflicted" }
+  >();
 
   const laneInScope = (
     workspaceId: WorkspaceId,
@@ -82,6 +96,10 @@ export const createMemorySnapshotPort = (options: {
         ? { status: "duplicate", snapshot: seen }
         : { status: "conflict", reason: "idempotency_key_reused" };
     }
+    const seenById = rows.find((row) => row.snapshotId === metadata.snapshotId);
+    if (seenById !== undefined) {
+      return { status: "conflict", reason: "snapshot_id_reused" };
+    }
     rows.push(metadata);
     return { status: "stored", snapshot: metadata };
   };
@@ -108,11 +126,10 @@ export const createMemorySnapshotPort = (options: {
     return rows
       .filter((row) => row.workspaceId === input.workspaceId && row.laneId === input.laneId)
       .slice()
-      .sort((left, right) =>
-        left.createdAt === right.createdAt
-          ? right.snapshotId.localeCompare(left.snapshotId)
-          : right.createdAt.localeCompare(left.createdAt),
-      )
+      .sort((left, right) => {
+        const delta = Date.parse(right.createdAt) - Date.parse(left.createdAt);
+        return delta === 0 ? right.snapshotId.localeCompare(left.snapshotId) : delta;
+      })
       .slice(0, input.limit);
   };
 
@@ -162,7 +179,12 @@ export const createMemorySnapshotPort = (options: {
     }
     const current = rows[index] as SnapshotMetadata;
     if (current.state === "applied" || current.state === "conflicted") {
-      return { status: "duplicate", snapshot: current };
+      const prior = applications.get(current.snapshotId);
+      return prior !== undefined &&
+        prior.targetLaneId === input.targetLaneId &&
+        prior.resultCode === input.resultCode
+        ? { status: "duplicate", snapshot: current }
+        : { status: "conflict", reason: "already_applied" };
     }
     if (current.state !== "reviewed") {
       return { status: "conflict", reason: "not_reviewed" };
@@ -172,6 +194,10 @@ export const createMemorySnapshotPort = (options: {
       state: input.resultCode === "ok" ? "applied" : "conflicted",
     };
     rows[index] = applied;
+    applications.set(current.snapshotId, {
+      targetLaneId: input.targetLaneId,
+      resultCode: input.resultCode,
+    });
     return { status: "recorded", snapshot: applied };
   };
 

@@ -1364,11 +1364,12 @@ export type LaneEventPorts = {
 /**
  * What a caller publishes: the bridge's metadata with the server's state.
  *
- * `state` is always `"published"` here — a publish is the transition — so the
- * port does not offer a way to insert any other state.
+ * The intersection is deliberate: the service stamps `"published"`, so the port
+ * cannot be asked to insert any other state (the table's CHECKs would refuse it
+ * anyway).
  */
 export type SnapshotPublishInput = {
-  readonly metadata: SnapshotMetadata;
+  readonly metadata: SnapshotMetadata & { readonly state: "published" };
 };
 
 /**

@@ -114,6 +114,10 @@ const conflict = <T>(reason: SnapshotConflict): SnapshotOutcome<T> => ({
  * disagree about what a retry is. The timestamps are compared as instants: a
  * `timestamptz` stores microseconds, and a caller that sent a longer fractional
  * second must not read back as different content.
+ *
+ * `state` is deliberately not compared, so a publish retry after the row was
+ * reviewed is still the same publication and answers `duplicate` with the row as
+ * it stands now.
  */
 export const sameSnapshotPublication = (
   left: SnapshotMetadata,
@@ -189,12 +193,7 @@ export const createSnapshotService = (options: SnapshotServiceOptions): Snapshot
     if (!(await allowed(input, "snapshot.publish"))) {
       return refuse("forbidden");
     }
-    if (
-      invalidScope(input) ||
-      !snapshotIdSchema.safeParse(
-        (input.snapshot as { readonly snapshotId?: unknown } | null)?.snapshotId,
-      ).success
-    ) {
+    if (invalidScope(input)) {
       return refuse("invalid");
     }
     const parsed = snapshotPublishPayloadSchema.safeParse(input.snapshot);

@@ -292,9 +292,14 @@ export const SNAPSHOT_PAGE_LIMIT = 100;
  *
  * A closed set like `laneEventConflictSchema`, because the route puts one in
  * `details.reason` and a client branches on it without matching prose.
+ *
+ * A snapshot id is the table's primary key, so an id reused outside its own
+ * `(lane, idempotency_key)` row is refused as `snapshot_id_reused` rather than
+ * surfacing as a constraint violation.
  */
 export const snapshotConflictSchema = z.enum([
   "idempotency_key_reused",
+  "snapshot_id_reused",
   "not_published",
   "already_reviewed",
   "not_reviewed",
