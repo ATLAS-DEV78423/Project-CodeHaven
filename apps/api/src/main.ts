@@ -264,6 +264,16 @@ export const startApi = async (
       lanes: ports.collaboration.lanes,
       memberships: ports.memberships,
     },
+    // The snapshot surface's store and the three reads that scope it. Same
+    // instances as the rest: a lane this route accepts is the lane the
+    // coordination surface sees, and the audit rows land in the one table.
+    snapshotPorts: {
+      snapshots: ports.snapshots,
+      sessions: ports.collaboration.sessions,
+      lanes: ports.collaboration.lanes,
+      memberships: ports.memberships,
+      audit: ports.audit,
+    },
     commentPorts: ports.commentPorts,
     presencePorts: ports.presencePorts,
     memoryPorts: { memory: ports.memory, memberships: ports.memberships },

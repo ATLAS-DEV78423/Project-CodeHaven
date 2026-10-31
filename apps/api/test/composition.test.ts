@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createMemoryMembershipPort, createMemoryTokenPort } from "../src/adapters/memory.ts";
 import {
@@ -142,4 +143,23 @@ test("a blank realtime secret is absent, not a signing key", {
   } finally {
     await started.close();
   }
+});
+
+test("the composition root wires the snapshot group from the shared ports", async () => {
+  const source = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
+  // The route group is optional, so a missing key is a server that answers 501
+  // for every snapshot. The assertion is on the wiring, not on a sentence, and
+  // it is anchored to the group: bare `sessions:`, `lanes:` and `audit:`
+  // patterns also match the lane-event, invitation and workspace groups, so an
+  // unanchored match would pass on a server that never wires a snapshot.
+  const call = source.slice(source.indexOf("createApiServer({"));
+  assert.ok(call.startsWith("createApiServer({"), "the composition root builds the server");
+  const group = /snapshotPorts:\s*\{([^}]*)\}/.exec(call);
+  assert.ok(group !== null, "the composition root passes a snapshotPorts group");
+  const block = group[1] ?? "";
+  assert.match(block, /snapshots:\s*ports\.snapshots\b/);
+  assert.match(block, /sessions:\s*ports\.collaboration\.sessions\b/);
+  assert.match(block, /lanes:\s*ports\.collaboration\.lanes\b/);
+  assert.match(block, /memberships:\s*ports\.memberships\b/);
+  assert.match(block, /audit:\s*ports\.audit\b/);
 });
