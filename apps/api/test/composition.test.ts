@@ -152,8 +152,11 @@ test("the composition root wires the snapshot group from the shared ports", asyn
   // it is anchored to the group: bare `sessions:`, `lanes:` and `audit:`
   // patterns also match the lane-event, invitation and workspace groups, so an
   // unanchored match would pass on a server that never wires a snapshot.
-  const call = source.slice(source.indexOf("createApiServer({"));
-  assert.ok(call.startsWith("createApiServer({"), "the composition root builds the server");
+  const start = source.indexOf("const server = createApiServer({");
+  assert.ok(start !== -1, "the composition root builds the server");
+  const call = source.slice(start, source.indexOf("});", start));
+  // The group is flat by design: a nested brace would end `[^}]*` early and
+  // read as a missing member.
   const group = /snapshotPorts:\s*\{([^}]*)\}/.exec(call);
   assert.ok(group !== null, "the composition root passes a snapshotPorts group");
   const block = group[1] ?? "";
