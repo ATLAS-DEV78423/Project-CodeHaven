@@ -33,6 +33,14 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
    been caused by 0018 — and they did not change once 0018 was applied. Recorded by
    name because the count moves between runs of the same tree.
 
+   **Corrected at Task 8:** the count is **five**, not four. The gate line above ran
+   `packages/db/test/{policies,migrations}.test.ts` — two files — and the fifth,
+   `lane_events refuses what ADR-0009 says it refuses`, lives in `lane-events.test.ts`,
+   which that command never named. Same cause (`spawn psql ENOENT`), so the ruling's
+   reasoning stands and only its arithmetic was wrong. It is left here rather than
+   silently edited because "a count without its glob" is the defect this ledger has now
+   made three times (see the evidence bundle §7).
+
 5. **Migration 0018 is proven against the live engine, not only by reading.** The
    worker could not reach a database, so the lead verified: `migrateDatabase` applied
    `["0018"]` to the shared test database (version 18); `pg_class` reports
@@ -250,7 +258,7 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
 | 5b | The producer — a proposal reaches the queue | done | `671f3fd3` |
 | 6 | The consumer | done | `000cc45c` |
 | 7 | The routes, and the isolation only a query can give | done | `805d1b4d` |
-| 8 | The evidence bundle | pending | — |
+| 8 | The evidence bundle | done | `fc33a11c` |
 
 Also landed outside the task list: `9116edee` (the static per-command policy test),
 `2b2df28d` (Task 7 plan amendment), `d94e649f` (the two fixture corrections),
@@ -279,6 +287,22 @@ producer).
   then 4/4 again.
 - `tsc -p tsconfig.test.json` — exit 0. `biome check --formatter-enabled=false` over
   every touched file — exit 0.
+- `tsc --build` — `build=0`, and it left no tracked file dirty (`dist/` is untracked here; the one
+  tracked `dist` path is a vendored `vscode/test/monaco/dist/core.html`). `biome check
+  --formatter-enabled=false .` — 380 files, exit 0.
+- `packages/db` both ways: no `DATABASE_URL` → 53 tests, 48 pass, 5 skipped, 0 fail; with it → 53, 48
+  pass, **5** fail. The fifth is `lane_events refuses what ADR-0009 says it refuses`, same `spawn psql
+  ENOENT`; ruling 4's "four" was a count over two files.
+- `apps/desktop-extension/test/**` — 406 tests, 389 pass, 17 fail, all `listen EACCES …bridge.sock`.
+  Never measured in this slice before Task 8.
+- `apps/local-agent-bridge/test/**` — 123 tests, 83 pass, 38 fail, 2 skipped: `EACCES`, `EPERM`, five
+  "the bridge never printed its session file", one `EBUSY`. The remainder are strict-equality
+  assertions this bundle does not classify.
+- `tests/integration/**` — 62 tests, 48 pass, 14 fail, all the bridge's Unix socket. The ledger's
+  `tests/integration/context/**` 2/2 was a subdirectory, not the suite.
+- **The combined glob did not complete.** `node --test "packages/*/test/**/*.test.ts"
+  "apps/*/test/**/*.test.ts"` was still running at 15 minutes and was stopped. No combined total is
+  quoted anywhere in the bundle, by design.
 
 ## The claim SQL, validated before the worker wrote it
 
