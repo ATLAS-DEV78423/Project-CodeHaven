@@ -11,6 +11,7 @@ not to learn what is true today.
 
 | File | What it is | Use it for |
 |---|---|---|
+| **[2026-10-31-ui-lane.md](2026-10-31-ui-lane.md)** | The ownership contract for two sessions working at once: which files the UI lane owns, the one seam (`ShellHost.setIncomingChanges`), and the work that needs no backend | **Read first if you are in `../Project-CodeHaven-ui`.** It is a contract, not a status snapshot; the state is still `nextsteps.md`. |
 | **[2026-10-28-e8.2-midpoint.md](2026-10-28-e8.2-midpoint.md)** | E8.2 at ten of nineteen tasks: the ten commits, the fourteen rulings behind them, what the wave could not verify, and the order of the remaining tasks | **Paste its §6 prompt block into a fresh agent session at the repository root.** It carries the read order, the environment traps, the baseline to reproduce, and the three things to do before any code. |
 
 ## Superseded — history, not state
