@@ -1495,39 +1495,36 @@ git commit -m "feat(api): the outbox drains, and a proposal reaches the owner wh
 Create `apps/api/test/notification-routes.test.ts` by copying `snapshot-routes.test.ts`'s harness — that file is the shape, and it has no `startTestApi`: it builds `createApiServer` over memory ports, calls `server.listen(0)`, and signs in through the identity-header seam to get a token per person. There is no `as(user).get(...)` helper anywhere in this repo; write the same `get`/`post` helpers that file has, taking a token.
 
 ```ts
-// Seeded the way the drain will find it: `createMemoryActivityPort().append`
-// writes the event AND its outbox row (memory-activity.ts:112), so appending a
-// shared proposal is what puts work on the queue. Seeding the notification
-// table directly would skip the only step this test exists to prove.
-const seedProposal = async (activity: ActivityPort, proposer: UserId) => {
-  await activity.append({
-    eventId: EVENT,
-    outboxId: OUTBOX,
-    workspaceId: WORKSPACE,
-    type: "memory.proposed",
-    actor: { actorId: proposer, kind: "user", ownerUserId: proposer },
-    payload: {
+// Seeded through the real producer, not by writing the queue by hand. Task 5b
+// made `POST …/memories` enqueue a `memory.proposed` activity event, so posting
+// a proposal is what puts work on the queue — and this test then proves the
+// whole chain: proposal → queue → drain → notification → list. Hand-seeding the
+// outbox would have skipped the two links that were missing until 5b.
+//
+// The body is the memory route's, which is NOT the event payload: the server
+// derives `status`, `revision` and `actor` itself, and the request carries only
+// the content. `memory-routes.test.ts`'s `content()` helper is the reference.
+const propose = async (baseUrl: string, token: string, proposer: UserId) =>
+  post(
+    `${baseUrl}/v1/workspaces/${WORKSPACE}/memories`,
+    {
       memoryId: MEMORY,
       scope: "workspace_shared",
-      status: "proposed",
       kind: "decision",
       statement: "the deploy runs from main",
       claims: [],
-      anchors: [],
-      sourceRefs: [],
+      anchors: [{ kind: "file", path: "apps/api/src/server.ts", contentHash: HASH }],
+      sourceRefs: [{ kind: "user_confirmed", refId: "ref-1", capturedAt: START }],
       confidence: 0.6,
-      revision: 1,
-      actor: { actorId: proposer, kind: "user", ownerUserId: proposer },
-      reasonCode: "proposed",
+      reasonCode: "user_confirmed",
     },
-    // ...whatever else `ActivityAppendInput` requires; read the type.
-  });
-};
+    token,
+  );
 
 test("the list drains the workspace and returns only the caller's rows", async (t) => {
-  const { notificationsUrl, get, signInAs, activity } = await startApi(t);
+  const { baseUrl, notificationsUrl, get, signInAs } = await startApi(t);
   const proposer = await signInAs(PROPOSER, "owner");
-  await seedProposal(activity, PROPOSER);
+  assert.equal((await propose(baseUrl, proposer.token, PROPOSER)).status, 201);
   const owner = await signInAs(OWNER, "owner");
 
   const response = await get(notificationsUrl, owner.token);
@@ -1541,6 +1538,8 @@ test("the list drains the workspace and returns only the caller's rows", async (
   assert.deepEqual(notificationListResultSchema.parse(theirs.body).notifications, []);
 });
 ```
+
+`startApi` therefore needs more than the notification ports: `memoryPorts: { memory, memberships, activity }` (Task 5b made `activity` a member), the notification service, and the same `activity` instance shared between them — one instance, or the proposal lands in a queue the drain does not read. The proposer must be `editor` or above and the memory `workspace_shared`, or the propose route refuses and the test fails at the `201`.
 
 The other three tests follow the same shape: a same-tenant editor sees an empty list (the policies isolate tenants, not people — this is the query's guarantee and the test is what makes it one); the recipient's own `POST …/read` answers 200 with a non-null `readAt` while an editor's answers 404, because a row they cannot see is indistinguishable from one that does not exist; and a caller with no membership is refused 403.
 
