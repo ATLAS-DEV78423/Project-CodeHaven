@@ -167,20 +167,35 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
 
     So ruling 6's gap is closed by measurement, not by reading the policy text.
 
-18. **`RETURNING` needs the SELECT policy, and that changes what `append` may run under.**
-    The same tenant-only insert **with `returning id`** fails `42501 new row violates
-    row-level security policy`, because `RETURNING` requires the new row to be visible
-    under the select policy — which is per-recipient. Without `RETURNING` it is fine.
+18. **`ON CONFLICT` and `RETURNING` are reads, and that is what fixes `append`'s context.**
+    A tenant-only insert fails `42501 new row violates row-level security policy` as soon
+    as the statement carries `returning id` **or** `on conflict … do nothing`. Measured
+    both ways in a throwaway schema as `codehaven` (`rolsuper` false, `rolbypassrls`
+    false):
 
-    This is why `append` cannot run under the tenant context alone even though the insert
-    policy is the tenant's: the dedupe needs `on conflict … do nothing returning id` to
-    know whether it wrote, and that read-back is refused. The adapter therefore sets both
-    GUCs for the append. Note the failure mode is the opposite of the reads': this one is
-    loud (`42501`), while a read under the wrong context is silent (zero rows). Both were
-    found by probing rather than by reasoning, and both belong in the evidence bundle.
+    | statement, `workspace_id` only | result |
+    |---|---|
+    | plain `insert` | 1 row |
+    | `insert … returning id` | `42501` |
+    | `insert … on conflict do nothing`, a conflicting row exists | `42501` |
+    | `insert … on conflict do nothing`, **no conflicting row at all** | `42501` |
+    | both GUCs set | conflict 0, no conflict 1, other recipient 1 |
 
-    It is also a constraint on any future bulk drain that writes for many recipients
-    under a tenant-only context: it can insert, but it cannot read back what it inserted.
+    The last-but-one row is the one that corrects an earlier draft of this ruling: it is
+    **not** the arbiter failing to find a row. The `ON CONFLICT` clause makes PostgreSQL
+    project the row being inserted through the SELECT policy, exactly as `RETURNING`
+    does, so both clauses need the row visible to the caller — and the select policy is
+    per-recipient. `asConsumer` setting the recipient's `user_id` is therefore required
+    for **every** `append`, duplicate or not, by the shape of the statement rather than
+    by which path it takes.
+
+    That is the comment the adapter carries, and it is the reason not to "optimise" the
+    second `set_config` away on the grounds that the insert policy is the tenant's:
+    removing it breaks every delivery with `42501`, not only the dedupe.
+
+    Note the two failure modes are mirror images: a read under the wrong context is
+    silent (zero rows), a write-back under the wrong context is loud (`42501`). Both were
+    found by probing rather than by reading the policy text.
 
 ## Tasks
 
