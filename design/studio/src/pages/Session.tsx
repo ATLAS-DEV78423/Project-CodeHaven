@@ -27,7 +27,9 @@ interface Lane {
   readonly worktree: string; readonly commit: string; readonly events: readonly LaneEvent[];
 }
 
-const LANES: readonly Lane[] = [
+// A non-empty tuple, not an array: `lead` below indexes [0] and the lane header renders it
+// unconditionally, so "there is always at least one lane" is part of the type rather than a hope.
+const LANES: readonly [Lane, ...Lane[]] = [
   {
     id: "backend-api", name: "backend-api", provider: "codex", state: "running",
     worktree: "~/Project-CodeHaven-ui/backend-api", commit: "0e705524",
