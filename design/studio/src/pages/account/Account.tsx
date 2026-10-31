@@ -6,6 +6,7 @@ import { Alert } from "../../ui/Alert.tsx";
 import { Badge } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Field } from "../../ui/Field.tsx";
+import { SettingsShell } from "../../layouts/SettingsShell.tsx";
 
 const ELSEWHERE = [
   { href: "/account/password", label: "Password", detail: "Rotate the credential that signs you in", icon: KeyRound },
@@ -17,6 +18,7 @@ export const Account = () => {
   const [preview, setPreview] = useState<AvatarValue | null>(null);
 
   return (
+    <SettingsShell section="account">
     <div className="mx-auto w-full max-w-[860px] px-6 py-10">
       <header>
         <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-fg-4">Account</p>
@@ -101,5 +103,6 @@ export const Account = () => {
         ))}
       </nav>
     </div>
+    </SettingsShell>
   );
 };

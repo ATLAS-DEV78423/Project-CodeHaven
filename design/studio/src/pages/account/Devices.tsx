@@ -4,6 +4,7 @@ import SlideToConfirm from "../../components/kokonut/slide-to-confirm.tsx";
 import { cn } from "../../lib/cn.ts";
 import { Badge } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
+import { SettingsShell } from "../../layouts/SettingsShell.tsx";
 
 interface Device {
   readonly id: string;
@@ -28,6 +29,7 @@ export const Devices = () => {
   const allOthersRevoked = others.every((id) => revoked.includes(id));
 
   return (
+    <SettingsShell section="devices">
     <div className="mx-auto w-full max-w-[860px] px-6 py-10">
       <header>
         <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-fg-4">Account</p>
@@ -96,5 +98,6 @@ export const Devices = () => {
         )}
       </section>
     </div>
+    </SettingsShell>
   );
 };

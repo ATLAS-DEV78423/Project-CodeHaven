@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { GitPullRequest, MessageSquare, Monitor, Sparkles } from "lucide-react";
 import NotificationStack, { type StackNotification } from "../../components/kokonut/notification-stack.tsx";
 import { cn } from "../../lib/cn.ts";
+import { SettingsShell } from "../../layouts/SettingsShell.tsx";
 import { Alert } from "../../ui/Alert.tsx";
 
 interface Preference {
@@ -70,6 +71,7 @@ const Toggle = ({ id, label, detail, on }: Preference) => (
 );
 
 export const Notifications = () => (
+  <SettingsShell section="notifications">
   <div className="mx-auto w-full max-w-[860px] px-6 py-10">
     <header>
       <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-fg-4">Account</p>
@@ -117,4 +119,5 @@ export const Notifications = () => (
       </aside>
     </div>
   </div>
+  </SettingsShell>
 );

@@ -5,7 +5,7 @@ import { Alert } from "../ui/Alert.tsx";
 import { navigate } from "../lib/router.ts";
 // The same control the verify page uses, imported rather than copied so the
 // cooldown and its accessible name cannot drift between the two code pages.
-import { Resend } from "./VerifyEmail.tsx";
+import { Resend } from "../ui/Resend.tsx";
 
 export const SignInCodeVerify = () => (
   <AuthShell

@@ -4,6 +4,7 @@ import { navigate } from "../../lib/router.ts";
 import { Alert } from "../../ui/Alert.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { PasswordField } from "../../ui/Field.tsx";
+import { SettingsShell } from "../../layouts/SettingsShell.tsx";
 
 /** The same sentence sign up shows, so the two pages cannot disagree. */
 const RULE = "Must be at least 8 characters.";
@@ -32,6 +33,7 @@ export const Password = () => {
   const ready = current.length > 0 && next.length >= 8 && confirm === next;
 
   return (
+    <SettingsShell section="password">
     <div className="mx-auto w-full max-w-[860px] px-6 py-10">
       <header>
         <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-fg-4">Account</p>
@@ -105,5 +107,6 @@ export const Password = () => {
         </aside>
       </form>
     </div>
+    </SettingsShell>
   );
 };
