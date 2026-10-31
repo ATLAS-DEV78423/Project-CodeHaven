@@ -47,6 +47,8 @@ const EDITOR_ONLY = [
   "session.end",
   "plan.update",
   "snapshot.publish",
+  "snapshot.review",
+  "snapshot.apply",
 ] as const satisfies readonly WorkspaceAction[];
 
 const EDITOR_AND_COMMENTER = [
@@ -93,6 +95,8 @@ const RESOURCE_KIND: Record<WorkspaceAction, AuthorizableResourceKind> = {
   "activity.read": "activity",
   "snapshot.read": "snapshot",
   "snapshot.publish": "snapshot",
+  "snapshot.review": "snapshot",
+  "snapshot.apply": "snapshot",
 };
 
 const actorWith = (role: WorkspaceRole): AuthorizationActor => ({
