@@ -252,6 +252,18 @@ export const applyPayloadSchema = z.strictObject({
 });
 
 /**
+ * Whether an apply outcome is coherent.
+ *
+ * One function, used by `applyResultSchema` and by the record payload, because
+ * "a conflicted apply names the paths" is one rule and two copies of it would
+ * eventually disagree about an empty list.
+ */
+export const applyOutcomeAgrees = (outcome: {
+  readonly resultCode: "ok" | "conflicted";
+  readonly conflictedPaths: readonly string[];
+}): boolean => (outcome.resultCode === "conflicted") === (outcome.conflictedPaths.length > 0);
+
+/**
  * The outcome of an apply: a clean merge, or a conflict a person must resolve.
  *
  * A conflict is not a failure — the merge succeeded and left both sides intact —
@@ -270,10 +282,64 @@ export const applyResultSchema = z
     conflictedPaths: z.array(repoRelativePathSchema).max(4096),
     resultCode: z.enum(["ok", "conflicted"]),
   })
-  .refine(
-    (result) => (result.resultCode === "conflicted") === (result.conflictedPaths.length > 0),
-    "a conflicted apply names the paths, an ok apply names none",
-  );
+  .refine(applyOutcomeAgrees, "a conflicted apply names the paths, an ok apply names none");
+
+/** The most snapshots one list answers; a larger `limit` is clamped, not an error. */
+export const SNAPSHOT_PAGE_LIMIT = 100;
+
+/**
+ * The reasons a snapshot transition is refused for state, not for permission.
+ *
+ * A closed set like `laneEventConflictSchema`, because the route puts one in
+ * `details.reason` and a client branches on it without matching prose.
+ */
+export const snapshotConflictSchema = z.enum([
+  "idempotency_key_reused",
+  "not_published",
+  "already_reviewed",
+  "not_reviewed",
+  "already_applied",
+]);
+export type SnapshotConflict = z.infer<typeof snapshotConflictSchema>;
+
+/**
+ * What a caller publishes: the bridge's metadata minus the three ids the path
+ * already names and minus `state`, which the server sets.
+ *
+ * Derived from `snapshotMetadataSchema` rather than restated, so a field added
+ * to the metadata cannot be silently omitted from the publish body.
+ */
+export const snapshotPublishPayloadSchema = snapshotMetadataSchema.omit({
+  workspaceId: true,
+  sessionId: true,
+  laneId: true,
+  state: true,
+});
+
+/** The stored snapshot, after any transition. */
+export const snapshotResultSchema = z.strictObject({
+  snapshot: snapshotMetadataSchema,
+});
+
+/** One lane's snapshots, newest first. */
+export const snapshotListResultSchema = z.strictObject({
+  snapshots: z.array(snapshotMetadataSchema).max(SNAPSHOT_PAGE_LIMIT),
+});
+
+/**
+ * What the target lane's actor records after a local apply.
+ *
+ * The commits and the base are not repeated: the server already stores them
+ * from the publish, and a body that could restate them is a body that could
+ * disagree with the row.
+ */
+export const snapshotApplyRecordPayloadSchema = z
+  .strictObject({
+    targetLaneId: laneIdSchema,
+    resultCode: z.enum(["ok", "conflicted"]),
+    conflictedPaths: z.array(repoRelativePathSchema).max(4096),
+  })
+  .refine(applyOutcomeAgrees, "a conflicted apply names the paths, an ok apply names none");
 
 export type GitCommit = z.infer<typeof gitCommitSchema>;
 export type GitResultCode = z.infer<typeof gitResultCodeSchema>;
@@ -290,5 +356,7 @@ export type WorktreeRemovePayload = z.infer<typeof worktreeRemovePayloadSchema>;
 export type WorktreeRemoveResult = z.infer<typeof worktreeRemoveResultSchema>;
 export type SnapshotCreatePayload = z.infer<typeof snapshotCreatePayloadSchema>;
 export type SnapshotCreateResult = z.infer<typeof snapshotCreateResultSchema>;
+export type SnapshotPublishPayload = z.infer<typeof snapshotPublishPayloadSchema>;
+export type SnapshotApplyRecordPayload = z.infer<typeof snapshotApplyRecordPayloadSchema>;
 export type ApplyPayload = z.infer<typeof applyPayloadSchema>;
 export type ApplyResult = z.infer<typeof applyResultSchema>;

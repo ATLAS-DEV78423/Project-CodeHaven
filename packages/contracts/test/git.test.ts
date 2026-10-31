@@ -388,3 +388,92 @@ test("a worktree record cannot name an apply target", () => {
     false,
   );
 });
+
+import {
+  applyOutcomeAgrees,
+  snapshotApplyRecordPayloadSchema,
+  snapshotListResultSchema,
+  snapshotPublishPayloadSchema,
+  snapshotResultSchema,
+} from "../src/index.ts";
+
+const PUBLISHED = {
+  snapshotId: "7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+  baseCommit: "0123456789abcdef0123456789abcdef01234567",
+  commit: "1123456789abcdef0123456789abcdef01234567",
+  tree: "2123456789abcdef0123456789abcdef01234567",
+  ref: "refs/cosession/4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55/5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55/7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+  authorId: "8f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+  deviceId: "9f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+  idempotencyKey: "publish-1",
+  createdAt: "2026-10-31T00:00:00.000Z",
+};
+
+test("a publish payload refuses a state, a scope and a path", () => {
+  assert.equal(snapshotPublishPayloadSchema.safeParse(PUBLISHED).success, true);
+  assert.equal(
+    snapshotPublishPayloadSchema.safeParse({ ...PUBLISHED, state: "published" }).success,
+    false,
+  );
+  assert.equal(
+    snapshotPublishPayloadSchema.safeParse({
+      ...PUBLISHED,
+      workspaceId: "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+    }).success,
+    false,
+  );
+  assert.equal(
+    snapshotPublishPayloadSchema.safeParse({ ...PUBLISHED, path: "src/index.ts" }).success,
+    false,
+  );
+});
+
+test("an apply record names its paths exactly when it is conflicted", () => {
+  assert.equal(
+    snapshotApplyRecordPayloadSchema.safeParse({
+      targetLaneId: "6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+      resultCode: "ok",
+      conflictedPaths: [],
+    }).success,
+    true,
+  );
+  assert.equal(
+    snapshotApplyRecordPayloadSchema.safeParse({
+      targetLaneId: "6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+      resultCode: "conflicted",
+      conflictedPaths: [],
+    }).success,
+    false,
+  );
+  assert.equal(
+    snapshotApplyRecordPayloadSchema.safeParse({
+      targetLaneId: "6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+      resultCode: "ok",
+      conflictedPaths: ["docs/gate.txt"],
+    }).success,
+    false,
+  );
+});
+
+test("a snapshot result and a snapshot list carry metadata only", () => {
+  const snapshot = {
+    ...PUBLISHED,
+    workspaceId: "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+    sessionId: "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+    laneId: "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
+    state: "published",
+  };
+  assert.equal(snapshotResultSchema.safeParse({ snapshot }).success, true);
+  assert.equal(snapshotListResultSchema.safeParse({ snapshots: [snapshot] }).success, true);
+  assert.equal(
+    snapshotResultSchema.safeParse({ snapshot: { ...snapshot, path: "src/index.ts" } }).success,
+    false,
+  );
+});
+
+test("the one outcome predicate agrees with itself", () => {
+  assert.equal(applyOutcomeAgrees({ resultCode: "ok", conflictedPaths: [] }), true);
+  assert.equal(applyOutcomeAgrees({ resultCode: "ok", conflictedPaths: ["a"] }), false);
+  assert.equal(applyOutcomeAgrees({ resultCode: "conflicted", conflictedPaths: ["a"] }), true);
+  assert.equal(applyOutcomeAgrees({ resultCode: "conflicted", conflictedPaths: [] }), false);
+});
