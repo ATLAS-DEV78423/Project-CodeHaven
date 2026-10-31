@@ -23,7 +23,7 @@ failed.
 | 4 | A conflict is settled, and the resolution is a record not a state | **done** | `5093987a` |
 | 5 | Fault injection that works where signals do not | **done** | `269751fd` + `fa6657e2` |
 | — | The fixtures Task 3's new field left behind | **done** | `c534e8af` |
-| 6 | A lane says whether its merge is committed | **done** | *(this commit)* |
+| 6 | A lane says whether its merge is committed | **done** | `3aed9f09` |
 
 Docs commits: `ea7c37b4` (the plan), `73c53eb7` (the roadmap), `88d0f3a1` (the plan's applied-vs-merged
 amendment).
