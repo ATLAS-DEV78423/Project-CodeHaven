@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { SnapshotMetadata } from "@codehaven/contracts";
+import type { LaneId, SnapshotMetadata, UserId } from "@codehaven/contracts";
 import { BridgeError } from "../src/bridge-client/errors.ts";
 import type { IncomingChangeCommands, IncomingLane } from "../src/session/incoming-changes.ts";
 import { readIncomingChanges } from "../src/session/incoming-changes-read.ts";
@@ -14,10 +14,13 @@ import { readIncomingChanges } from "../src/session/incoming-changes-read.ts";
  * one process.
  */
 
-const MY_LANE = "11111111-1111-4111-8111-111111111111";
-const OTHER_LANE = "22222222-2222-4222-8222-222222222222";
-const VIEWER = "33333333-3333-4333-8333-333333333333";
-const AUTHOR = "44444444-4444-4444-8444-444444444444";
+// Branded, as the sibling suite brands them: `snapshot()` takes a
+// `Partial<SnapshotMetadata>`, whose ids are `LaneId`/`UserId`, and a branded id
+// is assignable to `string`, so the read's own string fields still accept them.
+const MY_LANE = "11111111-1111-4111-8111-111111111111" as LaneId;
+const OTHER_LANE = "22222222-2222-4222-8222-222222222222" as LaneId;
+const VIEWER = "33333333-3333-4333-8333-333333333333" as UserId;
+const AUTHOR = "44444444-4444-4444-8444-444444444444" as UserId;
 const COMMANDS: IncomingChangeCommands = {
   review: "codehaven.reviewSnapshot",
   apply: "codehaven.applySnapshot",
@@ -61,22 +64,26 @@ const base = {
 
 test("every other lane is read, and the person's own lane is not", async () => {
   const asked: string[] = [];
+  const limits: (number | undefined)[] = [];
   const result = await readIncomingChanges({
     ...base,
     client: {
-      readSnapshots: async (_token, _workspace, _session, laneId) => {
+      readSnapshots: async (_token, _workspace, _session, laneId, limit) => {
         asked.push(laneId);
+        limits.push(limit);
         return { ok: true, value: [] };
       },
     },
     bridge: undefined,
   });
   assert.deepEqual(asked, [OTHER_LANE]);
+  // One page of ten: the read asks for it, and the route still owns the clamp.
+  assert.deepEqual(limits, [10]);
   assert.equal(result.ok, true);
 });
 
 test("a reviewed snapshot is diffed by commit, and a missing commit blocks apply", async () => {
-  const diffs: { baseCommit: string; headCommit?: string }[] = [];
+  const diffs: { baseCommit: string; headCommit: string | undefined }[] = [];
   const result = await readIncomingChanges({
     ...base,
     client: {
