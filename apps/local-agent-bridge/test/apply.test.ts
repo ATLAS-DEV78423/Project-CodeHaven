@@ -303,7 +303,9 @@ test("a process killed before it can clean up leaves a record a later process re
     root,
     journal: new InterruptedJournal(path.join(root, ".git", "codehaven", "recovery")),
   });
-  await assert.rejects(manager.apply(applyInput(base, snapshot.metadata.commit)));
+  await assert.rejects(manager.apply(applyInput(base, snapshot.metadata.commit)), {
+    message: "terminated before cleanup",
+  });
 
   // The merge is on disk and its record survives it. Delete the `record()` call
   // in apply.ts and this assertion fails: that is the point of the test.
