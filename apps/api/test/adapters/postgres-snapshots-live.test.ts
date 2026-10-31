@@ -263,7 +263,9 @@ test("a published row survives a second pool", { skip: SKIP_REASON }, async () =
   }
 });
 
-test("list is this lane's page, newest first, bounded by the limit", { skip: SKIP_REASON }, async () => {
+test("list is this lane's page, newest first, bounded by the limit", {
+  skip: SKIP_REASON,
+}, async () => {
   const scope = await seed();
   const port = createPostgresSnapshotPort(db());
   const earliest = publication(scope, { createdAt: "2026-10-31T00:00:00.000Z" });
@@ -318,7 +320,9 @@ test("two rows stamped in the same instant are ordered by id", { skip: SKIP_REAS
   );
 });
 
-test("a retry returns the original row and a changed body is a conflict", { skip: SKIP_REASON }, async () => {
+test("a retry returns the original row and a changed body is a conflict", {
+  skip: SKIP_REASON,
+}, async () => {
   const scope = await seed();
   const port = createPostgresSnapshotPort(db());
   const snapshot = publication(scope);
@@ -336,7 +340,9 @@ test("a retry returns the original row and a changed body is a conflict", { skip
   assert.deepEqual(reused, { status: "conflict", reason: "idempotency_key_reused" });
 });
 
-test("a publish retry after the review is still the same publication", { skip: SKIP_REASON }, async () => {
+test("a publish retry after the review is still the same publication", {
+  skip: SKIP_REASON,
+}, async () => {
   const scope = await seed();
   const port = createPostgresSnapshotPort(db());
   const snapshot = publication(scope);
@@ -353,7 +359,9 @@ test("a publish retry after the review is still the same publication", { skip: S
   assert.equal(retry?.status === "duplicate" ? retry.snapshot.state : "", "reviewed");
 });
 
-test("a snapshot id already held in another lane is a conflict", { skip: SKIP_REASON }, async () => {
+test("a snapshot id already held in another lane is a conflict", {
+  skip: SKIP_REASON,
+}, async () => {
   const scope = await seed();
   const port = createPostgresSnapshotPort(db());
   const snapshot = publication(scope);
@@ -562,7 +570,9 @@ test("an ok apply records the applied state with its evidence", { skip: SKIP_REA
   assert.equal(evidence?.applied_result, "ok");
 });
 
-test("a lane in another workspace cannot publish into this one", { skip: SKIP_REASON }, async () => {
+test("a lane in another workspace cannot publish into this one", {
+  skip: SKIP_REASON,
+}, async () => {
   const scope = await seed();
   const other = await seed();
   const port = createPostgresSnapshotPort(db());

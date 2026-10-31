@@ -83,7 +83,9 @@ export type RecordSnapshotApplyInput = ServiceActor & {
 
 export type SnapshotService = {
   readonly publish: (input: PublishSnapshotInput) => Promise<SnapshotOutcome<SnapshotMetadata>>;
-  readonly list: (input: ReadSnapshotsInput) => Promise<SnapshotOutcome<readonly SnapshotMetadata[]>>;
+  readonly list: (
+    input: ReadSnapshotsInput,
+  ) => Promise<SnapshotOutcome<readonly SnapshotMetadata[]>>;
   readonly review: (input: ReviewSnapshotInput) => Promise<SnapshotOutcome<SnapshotMetadata>>;
   readonly recordApply: (
     input: RecordSnapshotApplyInput,
@@ -119,10 +121,7 @@ const conflict = <T>(reason: SnapshotConflict): SnapshotOutcome<T> => ({
  * reviewed is still the same publication and answers `duplicate` with the row as
  * it stands now.
  */
-export const sameSnapshotPublication = (
-  left: SnapshotMetadata,
-  right: SnapshotMetadata,
-): boolean =>
+export const sameSnapshotPublication = (left: SnapshotMetadata, right: SnapshotMetadata): boolean =>
   left.snapshotId === right.snapshotId &&
   left.workspaceId === right.workspaceId &&
   left.sessionId === right.sessionId &&
@@ -248,9 +247,7 @@ export const createSnapshotService = (options: SnapshotServiceOptions): Snapshot
     return ok(rows);
   };
 
-  const review = async (
-    input: ReviewSnapshotInput,
-  ): Promise<SnapshotOutcome<SnapshotMetadata>> => {
+  const review = async (input: ReviewSnapshotInput): Promise<SnapshotOutcome<SnapshotMetadata>> => {
     if (!(await allowed(input, "snapshot.review"))) {
       return refuse("forbidden");
     }

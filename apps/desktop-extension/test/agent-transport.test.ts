@@ -338,13 +338,10 @@ test("the port the composition builds asks a person before any child can start",
     },
   });
 
-  await assert.rejects(
-    port.launch(LAUNCH),
-    (error: unknown) => {
-      assert.ok(error instanceof ApprovalDeniedError);
-      return true;
-    },
-  );
+  await assert.rejects(port.launch(LAUNCH), (error: unknown) => {
+    assert.ok(error instanceof ApprovalDeniedError);
+    return true;
+  });
 
   // The refusal is the port's own, before the only call that could start a
   // child: nothing reached the bridge.

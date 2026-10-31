@@ -3,12 +3,7 @@
 /// <reference types="node" />
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { UserId, WorkspaceId } from "@codehaven/contracts";
-import type {
-  ActivityPort,
-  LaneEventPort,
-  MembershipPort,
-  StoredActivityEvent,
-} from "./ports.ts";
+import type { ActivityPort, LaneEventPort, MembershipPort, StoredActivityEvent } from "./ports.ts";
 
 /**
  * The server-sent-events transport: one workspace-scoped stream per connection.

@@ -54,10 +54,7 @@ async function check(name, assertion) {
 const run = (args, cwd) =>
   execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
-const gitText = (args, cwd) =>
-  run(args, cwd)
-    .replace(/\r\n/g, "\n")
-    .replace(/\n+$/, "");
+const gitText = (args, cwd) => run(args, cwd).replace(/\r\n/g, "\n").replace(/\n+$/, "");
 
 const text = (file) => readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 
@@ -131,9 +128,7 @@ async function cleanApplyScenario() {
   const countBefore = gitText(["rev-list", "--count", "HEAD"], laneB.path);
 
   await check("clean apply: the merge reports ok with conflictedPaths []", async () => {
-    const result = await createGitApplyManager({ root }).apply(
-      applyPayload(base, snapshotCommit),
-    );
+    const result = await createGitApplyManager({ root }).apply(applyPayload(base, snapshotCommit));
     assert.equal(result.resultCode, "ok");
     assert.deepEqual(result.conflictedPaths, []);
   });

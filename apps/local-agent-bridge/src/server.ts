@@ -30,11 +30,7 @@ import {
   worktreeRemoveResultSchema,
 } from "@codehaven/contracts";
 import { tokensMatch } from "./auth.ts";
-import {
-  createGitApplyManager,
-  GitApplyError,
-  type GitApplyManager,
-} from "./commands/apply.ts";
+import { createGitApplyManager, GitApplyError, type GitApplyManager } from "./commands/apply.ts";
 import { gitIdentity, gitStatus } from "./commands/git.ts";
 import {
   createGitSnapshotManager,

@@ -718,7 +718,13 @@ test("a replay after a reconnect returns the same last event", async (t) => {
   const client = createApiClient({ baseUrl });
 
   const first = await client.readLaneEvents(SESSION.accessToken, WORKSPACE, SESSION_ID, LANE_ID, 0);
-  const replay = await client.readLaneEvents(SESSION.accessToken, WORKSPACE, SESSION_ID, LANE_ID, 0);
+  const replay = await client.readLaneEvents(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    0,
+  );
 
   assert.deepEqual(replay, first);
   if (!first.ok || !replay.ok) {

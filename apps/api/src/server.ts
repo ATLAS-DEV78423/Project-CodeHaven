@@ -2239,11 +2239,7 @@ const matchRoute = (method: string, path: string): MatchedRoute => {
     }
 
     const snapshots = WORKSPACE_SESSION_LANE_SNAPSHOTS_TAIL.exec(tail);
-    if (
-      snapshots?.[1] !== undefined &&
-      snapshots[2] !== undefined &&
-      snapshots[3] !== undefined
-    ) {
+    if (snapshots?.[1] !== undefined && snapshots[2] !== undefined && snapshots[3] !== undefined) {
       return {
         key: `${method} /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots`,
         id: snapshots[1],

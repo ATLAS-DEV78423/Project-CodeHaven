@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AgentAdapter, AgentProcessPort, AgentRun, AgentStartInput } from "@codehaven/agent-core";
+import type {
+  AgentAdapter,
+  AgentProcessPort,
+  AgentRun,
+  AgentStartInput,
+} from "@codehaven/agent-core";
 import { type AgentStartMemoryPackage, MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
 import type {
   AgentEvent,
@@ -1624,7 +1629,10 @@ test("starting a lane with no preview refuses before joining anything", async ()
 
   // Nothing was joined, nothing was created, and no process could have started:
   // the agent would have been told instructions nobody read.
-  assert.match(fake.callsOf("showInformation").at(-1)?.message ?? "", /Preview this lane's context/);
+  assert.match(
+    fake.callsOf("showInformation").at(-1)?.message ?? "",
+    /Preview this lane's context/,
+  );
   assert.equal(
     fake.api.calls.some((call) => call.startsWith("join:")),
     false,
@@ -1660,7 +1668,10 @@ test("starting a lane previewed for another lane refuses with the same sentence"
 
   // A preview for one lane is not a preview for another: the launch is refused
   // rather than telling an agent something a person never reviewed.
-  assert.match(fake.callsOf("showInformation").at(-1)?.message ?? "", /Preview this lane's context/);
+  assert.match(
+    fake.callsOf("showInformation").at(-1)?.message ?? "",
+    /Preview this lane's context/,
+  );
   assert.equal(
     fake.api.calls.some((call) => call.startsWith("join:")),
     false,
@@ -1713,7 +1724,10 @@ test("starting a previewed lane asks before launching, and a refusal starts noth
     (call) => call.message,
   );
   assert.match(messages.at(-1) ?? "", /not approved/i);
-  assert.equal(messages.some((message) => /could not|not available/i.test(message)), false);
+  assert.equal(
+    messages.some((message) => /could not|not available/i.test(message)),
+    false,
+  );
   fake.controller.dispose();
 });
 
@@ -1921,7 +1935,8 @@ test("a run whose events cannot be reported says so once, and never what the ser
   // The command confirmed the launch before the run's tail settled: it does not
   // wait for a run that lasts as long as the agent works.
   const readyAt = fake.calls.findIndex(
-    (call) => call.name === "showInformation" && /running in the lane's worktree/.test(call.message),
+    (call) =>
+      call.name === "showInformation" && /running in the lane's worktree/.test(call.message),
   );
   assert.ok(readyAt >= 0, "the launch was never confirmed");
 

@@ -322,10 +322,12 @@ test("a run sequence that is not the next one is a conflict, not a second row", 
   const scope = await seedLane();
   const runId = randomUUID() as RunId;
   assert.equal(
-    (await ports().laneEvents.append({
-      ...scope,
-      envelope: envelopeFor({ runId, runSequence: 1 }),
-    }))?.status,
+    (
+      await ports().laneEvents.append({
+        ...scope,
+        envelope: envelopeFor({ runId, runSequence: 1 }),
+      })
+    )?.status,
     "appended",
   );
 

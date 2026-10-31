@@ -285,7 +285,10 @@ const setup = (
       exitCode: 0,
       signal: null,
     }),
-    onAgentEvent: (_listener: (event: BridgeAgentEvent) => void): (() => void) => () => undefined,
+    onAgentEvent:
+      (_listener: (event: BridgeAgentEvent) => void): (() => void) =>
+      () =>
+        undefined,
   };
 
   const bridge = { ...worktree, ...transport };

@@ -4,11 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { LaneEventRecord } from "@codehaven/contracts";
 import type { ApiClient, ApiRealtimeTicket, ApiResult } from "../src/session/api-client.ts";
-import {
-  parseFrame,
-  parseFrames,
-  startLaneStream,
-} from "../src/session/lane-stream.ts";
+import { parseFrame, parseFrames, startLaneStream } from "../src/session/lane-stream.ts";
 import type { MissionControlLaneChange } from "../src/session/mission-control-wire.ts";
 
 /**

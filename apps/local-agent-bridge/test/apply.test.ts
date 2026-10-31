@@ -44,10 +44,7 @@ const repository = (t: TestContext): { root: string; base: string } => {
 };
 
 const commit = (cwd: string, message: string): void => {
-  git(
-    ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", message],
-    cwd,
-  );
+  git(["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", message], cwd);
 };
 
 const lane = (

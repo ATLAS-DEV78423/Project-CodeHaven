@@ -793,9 +793,7 @@ const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
         ...(ending === undefined ? [] : [`Ending: ${ending}`]),
         ...(lastEvent === undefined
           ? []
-          : [
-              `Last event: #${lastEvent.laneSequence} ${lastEvent.type} · ${lastEvent.agentState}`,
-            ]),
+          : [`Last event: #${lastEvent.laneSequence} ${lastEvent.type} · ${lastEvent.agentState}`]),
         `Coordination state: ${lane.coordinationState}`,
         `Worktree: ${worktreeText}`,
         `Snapshot: ${lane.snapshotStatus ?? "none"}`,

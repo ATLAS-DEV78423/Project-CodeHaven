@@ -1425,7 +1425,10 @@ test("a snapshot and a clean apply cross the wire and commit nothing", async (t)
   assert.equal(readFileSync(path.join(targetPath, "README.md"), "utf8").includes("source"), true);
   // The apply stages the change and leaves the branch exactly where it was.
   assert.equal(
-    execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: targetPath, encoding: "utf8" }).trim(),
+    execFileSync("git", ["rev-list", "--count", "HEAD"], {
+      cwd: targetPath,
+      encoding: "utf8",
+    }).trim(),
     commitsBefore,
   );
 });
@@ -1477,7 +1480,16 @@ test("a conflicting apply over the wire is a result with the paths, not an error
   execFileSync("git", ["add", "README.md"], { cwd: targetPath });
   execFileSync(
     "git",
-    ["-c", "user.email=bridge@example.com", "-c", "user.name=Bridge", "commit", "--quiet", "-m", "target"],
+    [
+      "-c",
+      "user.email=bridge@example.com",
+      "-c",
+      "user.name=Bridge",
+      "commit",
+      "--quiet",
+      "-m",
+      "target",
+    ],
     { cwd: targetPath },
   );
 

@@ -621,7 +621,9 @@ export const activateShell = (
    * when a preview fails, because a package that no longer matches the surface is
    * not something a launch may use.
    */
-  let lastPreview: { readonly run: PreviewRun; readonly package: AgentStartMemoryPackage } | undefined;
+  let lastPreview:
+    | { readonly run: PreviewRun; readonly package: AgentStartMemoryPackage }
+    | undefined;
   // Counts preview runs. A run that finishes after a newer one started is
   // dropped, for the same reason a stale connect is: the surface must not paint
   // the result of an attempt the person has already moved past.

@@ -86,7 +86,10 @@ const up = async () => {
 const down = async () => {
   let pid;
   try {
-    pid = Number.parseInt((await readFile(path.join(DATA_DIR, "postmaster.pid"), "utf8")).split("\n")[0], 10);
+    pid = Number.parseInt(
+      (await readFile(path.join(DATA_DIR, "postmaster.pid"), "utf8")).split("\n")[0],
+      10,
+    );
   } catch {
     console.error("no running database: .local/postgres/postmaster.pid is absent");
     process.exit(1);

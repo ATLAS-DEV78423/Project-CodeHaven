@@ -44,10 +44,9 @@ test("a final line without a newline is still read", async () => {
 
 test("a line that is not JSON is refused, and its content is not echoed", async () => {
   await assert.rejects(
-    () => collect(['not json at all\n']),
+    () => collect(["not json at all\n"]),
     (error: unknown) =>
-      error instanceof NdjsonError &&
-      error.message === "a provider line is not JSON",
+      error instanceof NdjsonError && error.message === "a provider line is not JSON",
   );
 
   // The same for a line that carries something sensitive: the error names no

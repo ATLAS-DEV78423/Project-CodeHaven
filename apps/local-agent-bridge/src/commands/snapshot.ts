@@ -139,7 +139,10 @@ export class GitSnapshotManager {
    * base the snapshot never came from.
    */
   async #requireAncestor(worktree: string, baseCommit: GitCommit): Promise<void> {
-    const ancestry = await this.#runner(["merge-base", "--is-ancestor", baseCommit, "HEAD"], worktree);
+    const ancestry = await this.#runner(
+      ["merge-base", "--is-ancestor", baseCommit, "HEAD"],
+      worktree,
+    );
     if (ancestry.code === 1) throw new GitSnapshotError("stale_base");
     if (ancestry.code !== 0) throw new GitSnapshotError("git_failed");
   }

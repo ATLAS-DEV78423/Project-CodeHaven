@@ -17,7 +17,11 @@ import { createAccountService } from "../src/credentials/accounts.ts";
 import { createRecordingEmailPort, type RecordingEmailPort } from "../src/credentials/email.ts";
 import { OTP_LENGTH } from "../src/credentials/otp.ts";
 import { createArgon2Hasher } from "../src/credentials/password.ts";
-import { DEVELOPMENT_SEED_EMAIL, DevelopmentSeedRefused, seedDevelopment } from "../src/dev-seed.ts";
+import {
+  DEVELOPMENT_SEED_EMAIL,
+  DevelopmentSeedRefused,
+  seedDevelopment,
+} from "../src/dev-seed.ts";
 
 /**
  * The development seed's gate.

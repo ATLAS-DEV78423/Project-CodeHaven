@@ -178,10 +178,7 @@ export class GitApplyManager {
    * for "could not ask", and the two are not the same refusal.
    */
   async #requireAncestor(cwd: string, ancestor: GitCommit, descendant: string): Promise<void> {
-    const ancestry = await this.#runner(
-      ["merge-base", "--is-ancestor", ancestor, descendant],
-      cwd,
-    );
+    const ancestry = await this.#runner(["merge-base", "--is-ancestor", ancestor, descendant], cwd);
     if (ancestry.code === 1) throw new GitApplyError("stale_base");
     if (ancestry.code !== 0) throw new GitApplyError("git_failed");
   }
@@ -240,10 +237,7 @@ export class GitApplyManager {
   }
 
   async #conflictedPaths(target: string): Promise<ApplyResult["conflictedPaths"]> {
-    const result = await this.#runner(
-      ["diff", "--name-only", "--diff-filter=U", "-z"],
-      target,
-    );
+    const result = await this.#runner(["diff", "--name-only", "--diff-filter=U", "-z"], target);
     if (result.code !== 0) throw new GitApplyError("recovery_required");
     const paths = result.stdout.split("\0").filter((value) => value !== "");
     for (const conflictedPath of paths) {

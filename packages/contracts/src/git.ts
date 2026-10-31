@@ -94,9 +94,7 @@ export const localPathSchema = z
  */
 export const recoveryJournalRecordSchema = z
   .strictObject({
-    journalId: z
-      .string()
-      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+    journalId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
     workspaceId: workspaceIdSchema,
     sessionId: sessionIdSchema,
     laneId: laneIdSchema,
@@ -120,7 +118,6 @@ export const recoveryJournalRecordSchema = z
     }
     return record.operation === "apply" || !namesApplyTarget;
   }, "an apply_merge record names its snapshot and target, a worktree record names neither");
-
 
 /** The only worktree data safe to persist outside the bridge. */
 export const laneWorktreeMetadataSchema = z.strictObject({
@@ -261,7 +258,7 @@ export const applyPayloadSchema = z.strictObject({
 export const applyOutcomeAgrees = (outcome: {
   readonly resultCode: "ok" | "conflicted";
   readonly conflictedPaths: readonly string[];
-}): boolean => (outcome.resultCode === "conflicted") === (outcome.conflictedPaths.length > 0);
+}): boolean => (outcome.resultCode === "conflicted") === outcome.conflictedPaths.length > 0;
 
 /**
  * The outcome of an apply: a clean merge, or a conflict a person must resolve.

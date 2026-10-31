@@ -89,7 +89,8 @@ export type LaneRunResult =
  */
 export const LAUNCH_REFUSED: Readonly<Record<"approval_denied" | AgentRefusalReason, string>> = {
   approval_denied: "The launch was not approved, so no agent was started.",
-  not_available: "No agent provider is installed on this machine, so the lane could not be started.",
+  not_available:
+    "No agent provider is installed on this machine, so the lane could not be started.",
   unsupported_capability: "The agent's provider cannot do what this lane asked for.",
   unknown_run: "The agent's run handle does not belong to this lane.",
   already_finished: "That agent run has already finished.",

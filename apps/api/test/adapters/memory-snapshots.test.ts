@@ -76,7 +76,10 @@ test("a publish stores once and a retry returns the same row", async () => {
 
   assert.deepEqual(first, { status: "stored", snapshot: metadata() });
   assert.deepEqual(second, { status: "duplicate", snapshot: metadata() });
-  assert.equal((await snapshots.list({ workspaceId: WORKSPACE, laneId: LANE, limit: 10 })).length, 1);
+  assert.equal(
+    (await snapshots.list({ workspaceId: WORKSPACE, laneId: LANE, limit: 10 })).length,
+    1,
+  );
 });
 
 test("a reused idempotency key with different content is a conflict", async () => {

@@ -187,9 +187,7 @@ const verificationCodeFrom = (delivered: RecordingEmailPort, to: string): string
  * membership hangs off; then the session, opened by the same service the session
  * routes call.
  */
-export const seedDevelopment = async (
-  input: DevelopmentSeedInput,
-): Promise<SeededDevelopment> => {
+export const seedDevelopment = async (input: DevelopmentSeedInput): Promise<SeededDevelopment> => {
   const env = input.env ?? process.env;
   if (env.NODE_ENV === "production") {
     throw new DevelopmentSeedRefused();

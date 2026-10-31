@@ -12,10 +12,7 @@ import {
   type MissionControlRow,
   type MissionControlSnapshot,
 } from "../src/session/mission-control.ts";
-import {
-  applyLaneChange,
-  missionControlFromWire,
-} from "../src/session/mission-control-wire.ts";
+import { applyLaneChange, missionControlFromWire } from "../src/session/mission-control-wire.ts";
 
 /**
  * The realtime lane stream gate: the plan's fake server, the real client.

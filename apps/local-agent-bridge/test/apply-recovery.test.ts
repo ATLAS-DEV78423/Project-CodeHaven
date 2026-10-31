@@ -15,7 +15,11 @@ import {
 } from "@codehaven/contracts";
 import { createGitApplyManager } from "../src/commands/apply.ts";
 import { createGitSnapshotManager } from "../src/commands/snapshot.ts";
-import { createGitRunner, createGitWorktreeManager, type GitRunner } from "../src/commands/worktree.ts";
+import {
+  createGitRunner,
+  createGitWorktreeManager,
+  type GitRunner,
+} from "../src/commands/worktree.ts";
 import { GitRecoveryJournal } from "../src/git-recovery-journal.ts";
 
 const WORKSPACE = workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
@@ -33,8 +37,7 @@ const git = (args: string[], cwd: string): string =>
 // content is what matters here, not the line ending the checkout chose.
 const text = (file: string): string => readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 
-const journalDirectory = (root: string): string =>
-  path.join(root, ".git", "codehaven", "recovery");
+const journalDirectory = (root: string): string => path.join(root, ".git", "codehaven", "recovery");
 
 const repository = (t: TestContext): { root: string; base: string } => {
   const root = mkdtempSync(path.join(tmpdir(), "codehaven-recovery-"));
@@ -47,10 +50,7 @@ const repository = (t: TestContext): { root: string; base: string } => {
 };
 
 const commit = (cwd: string, message: string): void => {
-  git(
-    ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", message],
-    cwd,
-  );
+  git(["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", message], cwd);
 };
 
 const lane = (
@@ -177,8 +177,7 @@ test("findApply returns nothing for a snapshot that was never applied here", asy
 
 test("a second apply of the same snapshot into a mid-merge target is refused as recovery_required", async (t) => {
   const { root, base, target, snapshotCommit } = await conflictingRepository(t);
-  const apply = () =>
-    createGitApplyManager({ root }).apply(applyInput(base, snapshotCommit));
+  const apply = () => createGitApplyManager({ root }).apply(applyInput(base, snapshotCommit));
   const first = await apply();
   assert.equal(first.resultCode, "conflicted");
 

@@ -292,7 +292,10 @@ test("a commit-to-commit diff reports the same counts as the worktree diff of th
   git(["mv", "README.md", "GUIDE.md"], created.path);
   writeFileSync(path.join(created.path, "GUIDE.md"), "base\nlane\n");
   git(["add", "-A"], created.path);
-  git(["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "lane"], created.path);
+  git(
+    ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "lane"],
+    created.path,
+  );
   const head = gitCommitSchema.parse(git(["rev-parse", "HEAD"], created.path).trim());
 
   const commitDiff = await diffLane({
@@ -326,7 +329,10 @@ test("a snapshot diff does not re-report the snapshot's own change after the lan
 
   writeFileSync(path.join(created.path, "later.txt"), "later\n");
   git(["add", "later.txt"], created.path);
-  git(["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "later"], created.path);
+  git(
+    ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "later"],
+    created.path,
+  );
 
   const snapshotDiff = await diffLane({
     runner: createGitRunner(),
