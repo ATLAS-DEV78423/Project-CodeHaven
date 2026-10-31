@@ -9,6 +9,7 @@ import {
   type IncomingChangePreview,
   type IncomingChangesPresentation,
   type IncomingLane,
+  type IncomingLaneState,
   type IncomingSnapshot,
 } from "./incoming-changes.ts";
 
@@ -20,7 +21,7 @@ import {
  * `BridgeClient` has both.
  */
 type IncomingBridge = Pick<BridgeClient, "gitDiff"> &
-  Partial<Pick<BridgeClient, "gitMergePreview">>;
+  Partial<Pick<BridgeClient, "gitMergePreview" | "gitLaneState">>;
 
 /**
  * The read that feeds the incoming-changes model.
@@ -187,6 +188,55 @@ const previewOf = async (
 };
 
 /**
+ * What this machine's own lane is doing, when a row will read it.
+ *
+ * One read for the whole lane, not one per row: `MERGE_HEAD` and the unmerged
+ * set are properties of a worktree, and git allows only one merge in progress
+ * there at a time, so asking per snapshot would cost a subprocess per row to
+ * learn the same two facts.
+ *
+ * Asked only when a snapshot reports an apply or a conflict in this lane,
+ * because those are the only rows that paint an answer. A page of published
+ * work costs no round trip.
+ *
+ * A refusal degrades to no answer rather than ending the read, the same rule
+ * `previewOf` follows: a missing courtesy must not cost the person the list.
+ * The one difference is what absence means — `mergePending: false` is a claim
+ * about the worktree, and an absent answer must not make it.
+ */
+const laneStateOf = async (
+  input: ReadIncomingChangesInput,
+  snapshots: readonly SnapshotMetadata[],
+): Promise<IncomingLaneState | undefined> => {
+  const gitLaneState = input.bridge?.gitLaneState;
+  if (gitLaneState === undefined) {
+    return undefined;
+  }
+  const read = snapshots.some(
+    (snapshot) =>
+      (snapshot.state === "applied" || snapshot.state === "conflicted") &&
+      snapshot.appliedLaneId === input.laneId,
+  );
+  if (!read) {
+    return undefined;
+  }
+  try {
+    const state = await gitLaneState({
+      // The same boundary cast `diffOf` makes, and for the same reason.
+      workspaceId: input.workspaceId as WorkspaceId,
+      sessionId: input.sessionId as SessionId,
+      laneId: input.laneId as LaneId,
+    });
+    return { conflictedPaths: state.conflictedPaths, mergePending: state.mergePending };
+  } catch (error) {
+    if (!(error instanceof BridgeError)) {
+      throw error;
+    }
+    return undefined;
+  }
+};
+
+/**
  * Read every other lane, ask this machine about each actionable snapshot, and
  * derive the presentation.
  *
@@ -219,22 +269,27 @@ export const readIncomingChanges = async (
     published.push(...page.value);
   }
 
-  const snapshots = await Promise.all(
-    published.map(async (snapshot): Promise<IncomingSnapshot> => {
-      if (!actionable(snapshot)) {
-        return { snapshot };
-      }
-      const diff = await diffOf(input, snapshot);
-      // Only a reviewed row can apply, and only a computed diff means this
-      // machine holds the commit a preview would merge. Everywhere else a
-      // preview is a round trip whose answer no row reads.
-      if (snapshot.state !== "reviewed" || diff.kind !== "computed") {
-        return { snapshot, diff };
-      }
-      const preview = await previewOf(input, snapshot);
-      return preview === undefined ? { snapshot, diff } : { snapshot, diff, preview };
-    }),
-  );
+  // Started once the pages are known, in parallel with the diffs: it reads the
+  // same lane the diffs read, and nothing it answers decides whether a diff runs.
+  const [snapshots, laneState] = await Promise.all([
+    Promise.all(
+      published.map(async (snapshot): Promise<IncomingSnapshot> => {
+        if (!actionable(snapshot)) {
+          return { snapshot };
+        }
+        const diff = await diffOf(input, snapshot);
+        // Only a reviewed row can apply, and only a computed diff means this
+        // machine holds the commit a preview would merge. Everywhere else a
+        // preview is a round trip whose answer no row reads.
+        if (snapshot.state !== "reviewed" || diff.kind !== "computed") {
+          return { snapshot, diff };
+        }
+        const preview = await previewOf(input, snapshot);
+        return preview === undefined ? { snapshot, diff } : { snapshot, diff, preview };
+      }),
+    ),
+    laneStateOf(input, published),
+  ]);
 
   return {
     ok: true,
@@ -243,6 +298,7 @@ export const readIncomingChanges = async (
       viewerId: input.viewerId,
       lanes: input.lanes,
       snapshots,
+      ...(laneState === undefined ? {} : { laneState }),
       commands: input.commands,
     }),
   };

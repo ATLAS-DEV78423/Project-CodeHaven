@@ -34,6 +34,10 @@ import {
   gitMergePreviewResultSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
+  type LaneStatePayload,
+  type LaneStateResult,
+  laneStatePayloadSchema,
+  laneStateResultSchema,
   type ProcessLaunchResult,
   type ProcessStopResult,
   parseContract,
@@ -88,6 +92,8 @@ export interface BridgeClient {
   applySnapshot(input: ApplyPayload): Promise<ApplyResult>;
   /** Compute that merge without performing it; the lane is left untouched. */
   gitMergePreview(input: GitMergePreviewPayload): Promise<GitMergePreviewResult>;
+  /** Whether a lane is mid-merge, and which paths still conflict in it. */
+  gitLaneState(input: LaneStatePayload): Promise<LaneStateResult>;
   createWorktree(input: WorktreeCreatePayload): Promise<WorktreeCreateResult>;
   listWorktrees(workspaceId: string): Promise<WorktreeListResult>;
   removeWorktree(input: WorktreeRemovePayload): Promise<WorktreeRemoveResult>;
@@ -484,6 +490,12 @@ export const connectBridge = async (options: {
     return parseResult(() => parseContract(gitMergePreviewResultSchema, payload));
   };
 
+  const gitLaneState = async (input: LaneStatePayload): Promise<LaneStateResult> => {
+    const requestPayload = parseRequest(() => parseContract(laneStatePayloadSchema, input));
+    const payload = await request("git.lane.state", requestPayload);
+    return parseResult(() => parseContract(laneStateResultSchema, payload));
+  };
+
   const createWorktree = async (input: WorktreeCreatePayload): Promise<WorktreeCreateResult> => {
     const requestPayload = parseRequest(() => parseContract(worktreeCreatePayloadSchema, input));
     const payload = await request("git.worktree.create", requestPayload);
@@ -565,6 +577,7 @@ export const connectBridge = async (options: {
     createSnapshot,
     applySnapshot,
     gitMergePreview,
+    gitLaneState,
     createWorktree,
     listWorktrees,
     removeWorktree,

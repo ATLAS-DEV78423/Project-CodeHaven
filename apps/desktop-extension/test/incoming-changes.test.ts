@@ -5,6 +5,7 @@ import {
   deriveIncomingChanges,
   type IncomingChangeCommands,
   type IncomingLane,
+  type IncomingLaneState,
   type IncomingSnapshot,
 } from "../src/session/incoming-changes.ts";
 
@@ -44,12 +45,13 @@ const snapshot = (over: Partial<SnapshotMetadata> = {}): SnapshotMetadata =>
     ...over,
   }) as SnapshotMetadata;
 
-const derive = (snapshots: readonly IncomingSnapshot[]) =>
+const derive = (snapshots: readonly IncomingSnapshot[], laneState?: IncomingLaneState) =>
   deriveIncomingChanges({
     laneId: MY_LANE,
     viewerId: VIEWER,
     lanes: LANES,
     snapshots,
+    ...(laneState === undefined ? {} : { laneState }),
     commands: COMMANDS,
   });
 
@@ -227,6 +229,87 @@ test("a conflict in another lane is information, not a warning", () => {
   assert.equal(row?.description, "Conflicts in another lane");
   assert.equal(row?.warning, false);
   assert.equal(row?.blocked, undefined);
+});
+
+const APPLIED_HERE: IncomingSnapshot = {
+  snapshot: snapshot({ state: "applied", appliedLaneId: MY_LANE, appliedResult: "ok" }),
+};
+
+test("an apply says it is uncommitted only when the worktree confirms it", () => {
+  // `apply` runs `merge --no-commit`, so a clean apply leaves the merge staged:
+  // "Applied to your lane" then describes work that is not in the history yet.
+  const uncommitted = derive([APPLIED_HERE], { conflictedPaths: [], mergePending: true }).rows[0];
+  assert.equal(uncommitted?.description, "Merged into your lane; commit to finish");
+
+  // The person committed, so the old wording is now the true one.
+  const committed = derive([APPLIED_HERE], { conflictedPaths: [], mergePending: false }).rows[0];
+  assert.equal(committed?.description, "Applied to your lane");
+});
+
+test("an unanswerable lane keeps the old wording rather than guessing", () => {
+  // No bridge, so nobody can say whether the merge was committed. The row may
+  // claim only what the server recorded; a sentence that guessed would be worse
+  // than the one it replaced.
+  const [row] = derive([APPLIED_HERE]).rows;
+  assert.equal(row?.description, "Applied to your lane");
+  assert.equal(row?.tooltip.includes("commit to finish"), false);
+});
+
+test("a conflict in the person's lane names the files still unmerged", () => {
+  const conflicted: IncomingSnapshot = {
+    snapshot: snapshot({
+      state: "conflicted",
+      appliedLaneId: MY_LANE,
+      appliedResult: "conflicted",
+    }),
+  };
+  const [row] = derive([conflicted], {
+    conflictedPaths: ["src/a.ts", "src/b.ts"],
+    mergePending: true,
+  }).rows;
+  assert.equal(row?.tooltip.includes("2 unmerged files"), true);
+  assert.equal(row?.tooltip.includes("src/a.ts, src/b.ts"), true);
+  // The stored record still says conflicted, so the advice does not change.
+  assert.equal(
+    row?.blocked,
+    "Resolve the conflicted files in your lane; this record stays conflicted.",
+  );
+});
+
+test("a conflict whose files are all resolved says the commit is what is left", () => {
+  const conflicted: IncomingSnapshot = {
+    snapshot: snapshot({
+      state: "conflicted",
+      appliedLaneId: MY_LANE,
+      appliedResult: "conflicted",
+    }),
+  };
+  const staged = derive([conflicted], { conflictedPaths: [], mergePending: true }).rows[0];
+  assert.equal(staged?.tooltip.includes("Every conflicted file is resolved"), true);
+
+  // No merge on disk at all: the record is stale, and the row says so instead
+  // of leaving a person looking for files that are not unmerged.
+  const none = derive([conflicted], { conflictedPaths: [], mergePending: false }).rows[0];
+  assert.equal(none?.tooltip.includes("no merge in progress and no unmerged files"), true);
+});
+
+test("a conflict in another lane is never described by this lane's worktree", () => {
+  // The lane state is a fact about the person's own worktree; attaching it to
+  // somebody else's row would attribute their files to it.
+  const [row] = derive(
+    [
+      {
+        snapshot: snapshot({
+          state: "conflicted",
+          appliedLaneId: OTHER_LANE,
+          appliedResult: "conflicted",
+        }),
+      },
+    ],
+    { conflictedPaths: ["src/a.ts"], mergePending: true },
+  ).rows;
+  assert.equal(row?.tooltip.includes("unmerged"), false);
+  assert.equal(row?.description, "Conflicts in another lane");
 });
 
 test("a merged row is information: no verbs, and nothing to say about it", () => {

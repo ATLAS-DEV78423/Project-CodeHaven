@@ -22,6 +22,7 @@ import {
   worktreeListPayloadSchema,
   worktreeRemovePayloadSchema,
 } from "../src/bridge.ts";
+import { laneStateResultSchema } from "../src/git.ts";
 
 const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 const TOKEN = "0123456789abcdef0123456789abcdef";
@@ -461,6 +462,48 @@ test("a git status result needs a lowercase commit hash", () => {
   });
 
   assert.equal(result.success, false);
+});
+
+test("the lane-state command is in both lists and its payload is strict", () => {
+  // `bridgeCommandSchema` and the request union live in one file, and a name in
+  // only one is a command the server can never receive.
+  assert.equal(bridgeCommandSchema.safeParse("git.lane.state").success, true);
+  const payload = { workspaceId: UUID, sessionId: UUID, laneId: UUID };
+  assert.equal(
+    bridgeRequestSchema.safeParse({ id: "r1", command: "git.lane.state", payload }).success,
+    true,
+  );
+  // A caller cannot smuggle a commit in: the read describes a worktree, and a
+  // commit in the payload would be a request for something else.
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.lane.state",
+      payload: { ...payload, baseCommit: COMMIT },
+    }).success,
+    false,
+  );
+});
+
+test("a lane-state result carries both facts and nothing else", () => {
+  const result = {
+    workspaceId: UUID,
+    sessionId: UUID,
+    laneId: UUID,
+    conflictedPaths: ["src/index.ts"],
+    mergePending: true,
+  };
+  assert.equal(laneStateResultSchema.safeParse(result).success, true);
+  // An empty path list is a real answer: the files were resolved, or nothing
+  // was ever unmerged. It is not an absence.
+  assert.equal(
+    laneStateResultSchema.safeParse({ ...result, conflictedPaths: [] }).success,
+    true,
+  );
+  assert.equal(laneStateResultSchema.safeParse({ ...result, mergePending: undefined }).success, false);
+  // Strict: a field the contract does not name is a field no client can read,
+  // so it is refused rather than carried along.
+  assert.equal(laneStateResultSchema.safeParse({ ...result, extra: 1 }).success, false);
 });
 
 test("the snapshot and apply commands have strict bridge request payloads", () => {

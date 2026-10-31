@@ -11,6 +11,10 @@ import {
   gitMergePreviewPayloadSchema,
   gitMergePreviewResultSchema,
   type LaneId,
+  type LaneStatePayload,
+  type LaneStateResult,
+  laneStatePayloadSchema,
+  laneStateResultSchema,
   parseContract,
   repoRelativePathSchema,
   type SessionId,
@@ -145,6 +149,36 @@ export class GitApplyManager {
     const conflictedPaths = await this.#conflictedPaths(target);
     if (conflictedPaths.length === 0) throw new GitApplyError("recovery_required");
     return this.#result(payload, "conflicted", conflictedPaths);
+  }
+
+  /**
+   * The two facts about a lane that only its worktree can answer.
+   *
+   * `--diff-filter=U` is the unmerged set — exactly what `git status` shows
+   * under "Unmerged paths", which is what a person resolving the conflict will
+   * see — and `-z` because a path may contain a newline, so a line split would
+   * invent a file. `MERGE_HEAD` is the state itself rather than a record of one:
+   * `merge --no-commit` writes it and a commit or `merge --abort` removes it.
+   *
+   * Both reads are of the worktree, so a failure is a real failure: the caller
+   * gets an error rather than an empty answer that would read as "resolved".
+   */
+  async laneState(input: LaneStatePayload): Promise<LaneStateResult> {
+    const payload = parseContract(laneStatePayloadSchema, input);
+    const root = await this.#repositoryRoot();
+    const target = await this.#target(root, payload.sessionId, payload.laneId);
+    const diff = await this.#runner(["diff", "--name-only", "--diff-filter=U", "-z"], target);
+    if (diff.code !== 0) throw new GitApplyError("git_failed");
+    return parseContract(laneStateResultSchema, {
+      workspaceId: payload.workspaceId,
+      sessionId: payload.sessionId,
+      laneId: payload.laneId,
+      conflictedPaths: diff.stdout.split("\0").filter((entry) => entry !== ""),
+      // Reused rather than re-read: `rev-parse --verify` answers 1 for "no
+      // merge" and anything else non-zero for "could not ask", and reporting
+      // the second as `false` would tell a person their merge is gone.
+      mergePending: await this.#mergeInProgress(target),
+    });
   }
 
   /**

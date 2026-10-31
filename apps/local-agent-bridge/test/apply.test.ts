@@ -408,3 +408,84 @@ test("a record whose merge was abandoned is stale", async (t) => {
     undefined,
   );
 });
+
+const stateInput = (laneId: typeof SOURCE | typeof TARGET) => ({
+  workspaceId: WORKSPACE,
+  sessionId: SESSION,
+  laneId,
+});
+
+test("a clean apply is still pending until the person commits it", async (t) => {
+  const { root, base } = repository(t);
+  const source = await lane(root, SOURCE, base, "lane-source");
+  const target = await lane(root, TARGET, base, "lane-target");
+  writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
+  const snapshot = await snapshotOf(root, base);
+
+  const manager = createGitApplyManager({ root });
+  const before = git(["status", "--porcelain=v1"], target.path);
+  await manager.apply(applyInput(base, snapshot.metadata.commit));
+  const after = git(["status", "--porcelain=v1"], target.path);
+
+  // `merge --no-commit` leaves MERGE_HEAD, which is exactly what the state
+  // reports: the work is in the lane, the history does not have it yet.
+  const pending = await manager.laneState(stateInput(TARGET));
+  assert.equal(pending.mergePending, true);
+  assert.deepEqual(pending.conflictedPaths, []);
+  assert.equal(pending.laneId, TARGET);
+  // The read changed nothing: the same porcelain, only what the merge wrote.
+  assert.equal(before, "");
+  assert.notEqual(after, "");
+
+  commit(target.path, "finish the merge");
+  const settled = await manager.laneState(stateInput(TARGET));
+  assert.equal(settled.mergePending, false);
+  assert.deepEqual(settled.conflictedPaths, []);
+});
+
+test("a conflicted lane reports MERGE_HEAD and the unmerged paths", async (t) => {
+  const { root, base } = repository(t);
+  const source = await lane(root, SOURCE, base, "lane-source");
+  const target = await lane(root, TARGET, base, "lane-target");
+  writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
+  const snapshot = await snapshotOf(root, base);
+  writeFileSync(path.join(target.path, "README.md"), "base\ntarget\n");
+  git(["add", "README.md"], target.path);
+  commit(target.path, "target work");
+
+  const manager = createGitApplyManager({ root });
+  await manager.apply(applyInput(base, snapshot.metadata.commit));
+  const state = await manager.laneState(stateInput(TARGET));
+  assert.equal(state.mergePending, true);
+  // The same set `git status` shows under "Unmerged paths", which is the list a
+  // person resolving the conflict is working from.
+  assert.deepEqual(state.conflictedPaths, ["README.md"]);
+});
+
+test("a lane with no merge at all says so, and the source lane is readable too", async (t) => {
+  const { root, base } = repository(t);
+  await lane(root, SOURCE, base, "lane-source");
+  await lane(root, TARGET, base, "lane-target");
+
+  const manager = createGitApplyManager({ root });
+  const clean = await manager.laneState(stateInput(TARGET));
+  assert.equal(clean.mergePending, false);
+  assert.deepEqual(clean.conflictedPaths, []);
+
+  // A lane whose worktree exists is answerable whether or not anything landed
+  // in it: the read describes the worktree, not the snapshot.
+  const source = await manager.laneState(stateInput(SOURCE));
+  assert.equal(source.mergePending, false);
+  assert.deepEqual(source.conflictedPaths, []);
+});
+
+test("a lane that does not exist is not_found, not an empty answer", async (t) => {
+  const { root, base } = repository(t);
+  await lane(root, TARGET, base, "lane-target");
+
+  // An absent lane is a different fact from a clean one, and reporting it as
+  // "no conflicts, no merge" would tell a person their lane is fine.
+  await assert.rejects(createGitApplyManager({ root }).laneState(stateInput(SOURCE)), {
+    code: "not_found",
+  });
+});

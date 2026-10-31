@@ -5,6 +5,7 @@ import {
   gitDiffPayloadSchema,
   gitDiffResultSchema,
   gitMergePreviewPayloadSchema,
+  laneStatePayloadSchema,
   snapshotCreatePayloadSchema,
   snapshotFetchPayloadSchema,
   snapshotPushPayloadSchema,
@@ -54,6 +55,7 @@ export const bridgeCommandSchema = z.enum([
   "git.worktree.remove",
   "git.snapshot.create",
   "git.apply",
+  "git.lane.state",
   "git.merge.preview",
   "git.push",
   "git.fetch",
@@ -401,6 +403,11 @@ export const bridgeRequestSchema = z.discriminatedUnion("command", [
     id: requestIdSchema,
     command: z.literal("git.apply"),
     payload: applyPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.lane.state"),
+    payload: laneStatePayloadSchema,
   }),
   z.strictObject({
     id: requestIdSchema,

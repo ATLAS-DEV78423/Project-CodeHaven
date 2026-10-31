@@ -353,6 +353,36 @@ export const gitMergePreviewPayloadSchema = z.strictObject({
   snapshotCommit: gitCommitSchema,
 });
 
+/** What a caller must supply to read the state of one lane's worktree. */
+export const laneStatePayloadSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  sessionId: sessionIdSchema,
+  laneId: laneIdSchema,
+});
+
+/**
+ * The two facts about a lane that only its own worktree can answer.
+ *
+ * `git.status` reports the repository root, not a lane, so it cannot answer
+ * either: a lane is a worktree and these are properties of that worktree.
+ *
+ * `conflictedPaths` is derived here rather than stored on the server, because a
+ * conflicted path is a fact about files on one machine — and a stored copy would
+ * go stale the moment the person resolved the first file.
+ *
+ * `mergePending` is `MERGE_HEAD` being present. It is the difference between
+ * "your lane contains this work" and "the merge is staged and waiting for you to
+ * commit it", and `apply` runs `merge --no-commit` on purpose, so every clean
+ * apply leaves it true until the person commits.
+ */
+export const laneStateResultSchema = z.strictObject({
+  workspaceId: workspaceIdSchema,
+  sessionId: sessionIdSchema,
+  laneId: laneIdSchema,
+  conflictedPaths: z.array(repoRelativePathSchema).max(4096),
+  mergePending: z.boolean(),
+});
+
 /** The most snapshots one list answers; a larger `limit` is clamped, not an error. */
 export const SNAPSHOT_PAGE_LIMIT = 100;
 
@@ -495,3 +525,5 @@ export type ApplyPayload = z.infer<typeof applyPayloadSchema>;
 export type ApplyResult = z.infer<typeof applyResultSchema>;
 export type GitMergePreviewPayload = z.infer<typeof gitMergePreviewPayloadSchema>;
 export type GitMergePreviewResult = z.infer<typeof gitMergePreviewResultSchema>;
+export type LaneStatePayload = z.infer<typeof laneStatePayloadSchema>;
+export type LaneStateResult = z.infer<typeof laneStateResultSchema>;

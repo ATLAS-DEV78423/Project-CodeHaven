@@ -152,6 +152,23 @@ export interface IncomingSnapshot {
   readonly preview?: IncomingChangePreview;
 }
 
+/**
+ * What this machine's own lane is doing, read from its worktree.
+ *
+ * Only the worktree can answer either half: a lane is a worktree, and a
+ * conflicted path is a fact about files on one machine that a stored list would
+ * lose the moment the person resolved the first file.
+ *
+ * `mergePending` is `MERGE_HEAD`. It is the difference between "your lane
+ * contains this work" and "the merge is staged and waiting for you to commit
+ * it", and `apply` runs `merge --no-commit` on purpose — so a clean apply
+ * leaves it true until the person commits.
+ */
+export interface IncomingLaneState {
+  readonly conflictedPaths: readonly string[];
+  readonly mergePending: boolean;
+}
+
 /** Everything the model is allowed to know. */
 export interface IncomingChangesInput {
   /** The lane the person is working in: snapshots from it are not incoming. */
@@ -160,6 +177,15 @@ export interface IncomingChangesInput {
   readonly viewerId: string;
   readonly lanes: readonly IncomingLane[];
   readonly snapshots: readonly IncomingSnapshot[];
+  /**
+   * Absent when no bridge is running, or when it could not be asked.
+   *
+   * Optional rather than defaulted to `mergePending: false`, because "no merge
+   * is pending" and "nobody could tell" are different facts and only the first
+   * may be painted. Absent keeps the old wording, which claims only what the
+   * server recorded.
+   */
+  readonly laneState?: IncomingLaneState;
   readonly commands: IncomingChangeCommands;
 }
 
@@ -179,6 +205,16 @@ const BLOCKED_UNREAD = "Apply is unavailable: this machine could not read the sn
 const BLOCKED_STALE_BASE =
   "This snapshot's base is not in your lane; applying it would be refused";
 const BLOCKED_CONFLICT = "Resolve the conflicted files in your lane; this record stays conflicted.";
+/**
+ * A clean apply leaves the merge staged and uncommitted, so "applied" alone
+ * describes work that is not in the lane's history yet. This is the sentence
+ * that says so, and it is only painted when the worktree confirmed it.
+ */
+const MERGED_UNCOMMITTED = "Merged into your lane; commit to finish";
+/** The lane holds no merge at all: the apply was committed, or the merge aborted. */
+const UNMERGED_NONE = "Your lane has no merge in progress and no unmerged files.";
+/** Every side is resolved and only the commit is left. */
+const UNMERGED_STAGED = "Every conflicted file is resolved; the merge is staged, so commit to finish it.";
 
 /** How many changed paths a tooltip names before it counts the rest. */
 const TOOLTIP_PATHS = 5;
@@ -201,6 +237,8 @@ interface Decision {
   /** True for a conflict this person has to resolve in their own lane. */
   readonly conflictInMyLane: boolean;
   readonly blocked?: string;
+  /** What the lane's own worktree says is still unmerged. Tooltip only. */
+  readonly unmerged?: string;
 }
 
 /** The sentence an absent diff implies, in the bridge's own vocabulary. */
@@ -216,6 +254,25 @@ const blockedFor = (why: "commit_not_local" | "bridge_unavailable" | "git_failed
 };
 
 /**
+ * What the lane's worktree says is left, or nothing when nobody could ask.
+ *
+ * Three facts, three sentences: files still unmerged, everything resolved but
+ * the merge staged, and no merge at all. The last is not an absence — the
+ * record still says `conflicted`, so a lane with no merge on disk was committed
+ * or aborted, and a person reading the row should be told which state they are
+ * actually in rather than left with a record that reads as unresolved.
+ */
+const unmergedSentence = (laneState: IncomingLaneState | undefined): string | undefined => {
+  if (laneState === undefined) {
+    return undefined;
+  }
+  if (laneState.conflictedPaths.length > 0) {
+    return `Your lane still has ${counted(laneState.conflictedPaths.length, "unmerged file")}: ${listed(laneState.conflictedPaths)}.`;
+  }
+  return laneState.mergePending ? UNMERGED_STAGED : UNMERGED_NONE;
+};
+
+/**
  * The rules table, as one function.
  *
  * One branch per state the server can return, in the order a person meets them:
@@ -224,6 +281,10 @@ const blockedFor = (why: "commit_not_local" | "bridge_unavailable" | "git_failed
  * on purpose — no transition writes `merged`, and a `local` snapshot never
  * leaves the machine that took it — so both are information with no verbs
  * rather than a fifth set of rules to keep in step.
+ *
+ * `laneState` may only refine a row, never create one: it is this machine's
+ * answer about its own lane, so it can say what is left to do after an apply or
+ * a conflict, and it says nothing at all when no bridge answered.
  */
 const decide = (
   snapshot: SnapshotMetadata,
@@ -231,6 +292,7 @@ const decide = (
   viewerId: string,
   diff: IncomingSnapshot["diff"],
   preview: IncomingChangePreview | undefined,
+  laneState: IncomingLaneState | undefined,
 ): Decision => {
   switch (snapshot.state) {
     case "published":
@@ -275,9 +337,17 @@ const decide = (
     }
     case "applied": {
       const mine = snapshot.appliedLaneId === laneId;
+      // Only the lane's own worktree can say whether the merge was committed,
+      // and only an absent answer may fall back to the wording that claims no
+      // more than the server recorded.
+      const uncommitted = mine && laneState?.mergePending === true;
       return {
         verbs: [],
-        description: mine ? "Applied to your lane" : "Applied to another lane",
+        description: !mine
+          ? "Applied to another lane"
+          : uncommitted
+            ? MERGED_UNCOMMITTED
+            : "Applied to your lane",
         iconId: "check",
         warning: false,
         conflictInMyLane: false,
@@ -285,22 +355,25 @@ const decide = (
     }
     case "conflicted": {
       const mine = snapshot.appliedLaneId === laneId;
-      return mine
-        ? {
-            verbs: [],
-            description: "Conflicted in your lane",
-            iconId: "warning",
-            warning: true,
-            conflictInMyLane: true,
-            blocked: BLOCKED_CONFLICT,
-          }
-        : {
-            verbs: [],
-            description: "Conflicts in another lane",
-            iconId: "warning",
-            warning: false,
-            conflictInMyLane: false,
-          };
+      if (!mine) {
+        return {
+          verbs: [],
+          description: "Conflicts in another lane",
+          iconId: "warning",
+          warning: false,
+          conflictInMyLane: false,
+        };
+      }
+      const unmerged = unmergedSentence(laneState);
+      return {
+        verbs: [],
+        description: "Conflicted in your lane",
+        iconId: "warning",
+        warning: true,
+        conflictInMyLane: true,
+        blocked: BLOCKED_CONFLICT,
+        ...(unmerged === undefined ? {} : { unmerged }),
+      };
     }
     default:
       return {
@@ -378,6 +451,9 @@ const rowOf = (
       ...(diff === undefined || diff.kind !== "computed" ? [] : changedSentence(diff)),
       ...(snapshot.reviewedBy === null ? [] : [`Reviewed by ${snapshot.reviewedBy}.`]),
       ...(decision.blocked === undefined ? [] : [decision.blocked]),
+      // The lane's own answer goes last: it is the only clause that describes
+      // the files on this machine right now rather than what was recorded.
+      ...(decision.unmerged === undefined ? [] : [decision.unmerged]),
     ].join(" "),
     iconId: decision.iconId,
     warning: decision.warning,
@@ -429,6 +505,7 @@ export const deriveIncomingChanges = (input: IncomingChangesInput): IncomingChan
       input.viewerId,
       entry.diff,
       entry.preview,
+      input.laneState,
     );
     conflict = conflict || decision.conflictInMyLane;
     return rowOf(entry, labelOf(entry.snapshot.laneId), decision);

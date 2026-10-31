@@ -21,6 +21,7 @@ import {
   gitStatusResultSchema,
   handshakeResultSchema,
   type Logger,
+  laneStateResultSchema,
   parseContract,
   processLaunchResultSchema,
   processStopResultSchema,
@@ -784,6 +785,19 @@ export const createBridgeServer = (options: {
             gitMergePreviewResultSchema,
             await manager.preview(payload),
           );
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "git.lane.state": {
+          const manager = applyManagerFor(payload.workspaceId);
+          if (manager === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          // A read, like the preview: a lane mid-merge is a state to report,
+          // not a failure. It shares the apply manager because the facts it
+          // answers live in the worktree the manager already resolves.
+          const result = parseContract(laneStateResultSchema, await manager.laneState(payload));
           send(socket, { id: requestId, status: "ok", payload: result });
           return;
         }

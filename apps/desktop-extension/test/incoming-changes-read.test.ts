@@ -379,3 +379,121 @@ test("a stale-base preview withholds apply and paints the refusal", async () => 
   // Absent from `verbs`, not present-and-disabled.
   assert.deepEqual(row?.verbs, []);
 });
+
+/** One applied-in-my-lane page: the only kind of page a lane-state read is for. */
+const appliedPage = {
+  readSnapshots: async () => ({
+    ok: true as const,
+    value: [snapshot({ state: "applied", appliedLaneId: MY_LANE, appliedResult: "ok" })],
+  }),
+};
+
+test("an applied row is answered by this lane's worktree, once for the page", async () => {
+  const asked: { laneId: string; workspaceId: string }[] = [];
+  const result = await readIncomingChanges({
+    ...base,
+    client: appliedPage,
+    bridge: {
+      gitDiff: async () => {
+        throw new BridgeError("internal", "an applied snapshot must not be diffed");
+      },
+      gitMergePreview: unusedPreview,
+      gitLaneState: async (input) => {
+        asked.push({ laneId: input.laneId, workspaceId: input.workspaceId });
+        return {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          laneId: input.laneId,
+          conflictedPaths: [],
+          mergePending: true,
+        };
+      },
+    },
+  });
+  // The person's own lane, not the snapshot's: `MERGE_HEAD` is a fact about the
+  // worktree the merge landed in, and only one read is spent on it.
+  assert.deepEqual(asked, [{ laneId: MY_LANE, workspaceId: base.workspaceId }]);
+  const row = result.ok ? result.value.rows[0] : undefined;
+  assert.equal(row?.description, "Merged into your lane; commit to finish");
+});
+
+test("a page with nothing to ask about costs no lane-state read", async () => {
+  let asked = 0;
+  const result = await readIncomingChanges({
+    ...base,
+    client: reviewedPage,
+    bridge: {
+      gitDiff: computedDiff,
+      gitMergePreview: async (input) => previewResult(input),
+      gitLaneState: async () => {
+        asked += 1;
+        throw new BridgeError("internal", "no row reads this answer");
+      },
+    },
+  });
+  assert.equal(asked, 0);
+  assert.equal(result.ok, true);
+});
+
+test("an applied snapshot in another lane is not this lane's business", async () => {
+  let asked = 0;
+  await readIncomingChanges({
+    ...base,
+    client: {
+      readSnapshots: async () => ({
+        ok: true,
+        value: [snapshot({ state: "applied", appliedLaneId: OTHER_LANE, appliedResult: "ok" })],
+      }),
+    },
+    bridge: {
+      gitDiff: async () => {
+        throw new BridgeError("internal", "an applied snapshot must not be diffed");
+      },
+      gitMergePreview: unusedPreview,
+      gitLaneState: async () => {
+        asked += 1;
+        throw new BridgeError("internal", "another lane's row does not read this");
+      },
+    },
+  });
+  assert.equal(asked, 0);
+});
+
+test("a refused lane-state read keeps the old wording instead of guessing", async () => {
+  const result = await readIncomingChanges({
+    ...base,
+    client: appliedPage,
+    bridge: {
+      gitDiff: async () => {
+        throw new BridgeError("internal", "an applied snapshot must not be diffed");
+      },
+      gitMergePreview: unusedPreview,
+      gitLaneState: async () => {
+        throw new BridgeError("internal", "the lane could not be read");
+      },
+    },
+  });
+  assert.equal(result.ok, true);
+  const row = result.ok ? result.value.rows[0] : undefined;
+  // `mergePending: false` would be a claim about the worktree; a refusal is not
+  // one, so the row falls back to what the server recorded.
+  assert.equal(row?.description, "Applied to your lane");
+
+  // And a bug is still a bug: it must not be dressed as "no merge pending".
+  await assert.rejects(
+    readIncomingChanges({
+      ...base,
+      client: appliedPage,
+      bridge: {
+        gitDiff: async () => {
+          throw new BridgeError("internal", "an applied snapshot must not be diffed");
+        },
+        gitMergePreview: unusedPreview,
+        gitLaneState: async () => {
+          throw new TypeError("a bug, not a refusal");
+        },
+      },
+    }),
+    TypeError,
+  );
+});

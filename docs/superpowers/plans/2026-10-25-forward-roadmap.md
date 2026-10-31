@@ -25,7 +25,7 @@ two gaps, then turning the result into something a stranger can install.
 | CP3 — sessions, plans, lanes, activity, comments, presence | live-proven; two servers over one database | the second desktop client |
 | CP4 — index, context, preview | index, retrieval, preview, local merge | an agent being given the package (E.3) |
 | CP5 — adapters and the lane surface | OpenCode live; Codex and Claude written, never observed; provider selectable per lane | one live probe per provider |
-| CP6 — Git worktrees, snapshots, send/receive | **local and server halves**, plus **S3a's bare-remote transport** (`push`/`fetch`, create-only refs), plus **S2's evidence, model and read** (the view and the manual run are not done) | **a Git host** (S3b), the incoming-changes **view** (UI lane), and one **manual** run of list/review/apply |
+| CP6 — Git worktrees, snapshots, send/receive | **local and server halves**, plus **S3a's bare-remote transport** (`push`/`fetch`, create-only refs), plus **S2's evidence, model and read**, plus **S4's merge preview, fault injection, conflict resolution and lane state** (four of five exit criteria met — `docs/evidence/2026-10-31-s4-close-cp6.md`) | **a Git host** (S3b), the incoming-changes **view** (UI lane), and one **manual** run of list/review/apply |
 | CP7 — memory, overlap, notifications, polish | memory fabric and role policy; the realtime lane stream end to end | review queue, notifications, overlap UI, accessibility |
 | CP8 — hardening, packaging, beta | nothing | the whole ring |
 
@@ -193,6 +193,16 @@ crossing that `fetch` implies arrives with S3b; and "conflicts show both version
 is met for the sides and the base *commit* but not the base *content*, which is patch text and
 explicitly a later slice.
 
+**Landed 2026-10-31**, six tasks, evidence `docs/evidence/2026-10-31-s4-close-cp6.md`. What it closed
+that the prose above did not name: a clean apply leaves the merge **staged and uncommitted** — that is
+`merge --no-commit`'s design, not an oversight — so S2's row said "Applied to your lane" about work
+that was not in the lane's history yet, and a second apply was refused as `recovery_required` while
+`MERGE_HEAD` stood. Task 6 reads `MERGE_HEAD` and the unmerged set from the worktree and says so. Two
+further findings are recorded rather than fixed: the aggregate bridge suite **stalls** on this machine
+(per-file runs complete, and their sum matches the baseline), and adding a required-nullable field to
+`snapshotMetadataSchema` broke six fixtures in four files that only failed where the fixture crossed
+`parseContract` — fixed in `c534e8af`, with no test preventing the next one.
+
 ### S5 — Provider honesty: the two live probes (parallel, person-gated)
 
 **Why.** Every Codex and Claude matrix row says "documented", because no model call was made from this
@@ -258,7 +268,7 @@ These are not stages. Each one blocks a claim, and most are not code.
 | Item | Why it is blocked |
 |---|---|
 | **E.3, the first watched run** | needs a display and a person. Must never be ticked on an agent's report |
-| **S2's manual run of list/review/apply** | same class: a driven test proves the three verbs work end to end, but the gate asked for a run a person watched, and no view paints it yet |
+| **S2's manual run of list/review/apply** | same class: a driven test proves the three verbs work end to end, but the gate asked for a run a person watched, and no view paints it yet. **S4 does not change this** — it adds a preview, a resolution and a lane-state sentence to a model nobody has painted |
 | **The Git host choice** | determines S3b's credential, ref, lease and branch-protection behaviour |
 | **A real email provider** | the delivery port is a recorder; a production deployment is refused at startup rather than promising a code it cannot send |
 | **CI as a required check** | `403 Upgrade to GitHub Pro or make this repository public` |
