@@ -1,45 +1,7 @@
 import { Command } from "cmdk";
 import { useEffect } from "react";
 import { navigate } from "../lib/router.ts";
-
-/**
- * The route table, in the order `App.tsx` registers it. It is repeated here because
- * `App.tsx` does not export `PAGES` and this file may not import the route module:
- * the day `PAGES` is exported, this array is deleted and the import replaces it.
- */
-const PAGES: ReadonlyArray<readonly [path: string, label: string, group: string]> = [
-  ["/sign-up", "Sign up", "Front door"],
-  ["/verify-email", "Verify email", "Front door"],
-  ["/sign-in", "Sign in", "Front door"],
-  ["/sign-in/code", "Sign in with a code", "Front door"],
-  ["/sign-in/code/verify", "Enter your code", "Front door"],
-  ["/forgot-password", "Forgot password", "Front door"],
-  ["/reset-password", "Reset password", "Front door"],
-  ["/invite/demo", "Invitation", "Front door"],
-  ["/signed-out", "Signed out", "Front door"],
-  ["/no-workspace", "No workspace", "Front door"],
-  ["/onboarding/workspace", "Onboarding — step 2", "Onboarding"],
-  ["/onboarding/profile", "Onboarding — step 3", "Onboarding"],
-  ["/workspaces", "Choose a workspace", "Onboarding"],
-  ["/workspaces/new", "Create a workspace", "Onboarding"],
-  ["/workspaces/demo/repository", "Link a repository", "Onboarding"],
-  ["/settings", "Workspace settings", "Settings"],
-  ["/settings/members", "Members", "Settings"],
-  ["/settings/invitations", "Invitations", "Settings"],
-  ["/settings/repository", "Repository settings", "Settings"],
-  ["/settings/audit", "Audit log", "Settings"],
-  ["/account", "Account", "Account"],
-  ["/account/password", "Change password", "Account"],
-  ["/account/devices", "Devices", "Account"],
-  ["/account/notifications", "Notifications", "Account"],
-  ["/dashboard", "Workspace dashboard", "Editor"],
-  ["/session", "Lane surface", "Editor"],
-  ["/incoming-changes", "Incoming changes", "Editor"],
-  ["/memory-queue", "Memory review", "Editor"],
-];
-
-/** Groups are whatever the route list says they are: no second list to keep. */
-const GROUPS: readonly string[] = [...new Set(PAGES.map(([, , group]) => group))];
+import { GROUPS, ROUTES } from "../lib/routes.ts";
 
 const ITEM =
   "ring-focus flex h-8 cursor-default select-none items-center gap-3 rounded-[6px] px-2 text-[12.5px] text-fg-3 data-[selected=true]:bg-white/8 data-[selected=true]:text-fg";
@@ -87,7 +49,7 @@ export const CommandPalette = ({ open, onOpenChange }: CommandPaletteProps) => {
         />
         <Command.List className="max-h-[52vh] overflow-y-auto p-1.5">
           <Command.Empty className="px-3 py-6 text-center text-[12.5px] leading-relaxed text-fg-3">
-            No page matches that. Clear the field to see all {PAGES.length} pages.
+            No page matches that. Clear the field to see all {ROUTES.length} pages.
           </Command.Empty>
           {GROUPS.map((group) => (
             <Command.Group
@@ -95,7 +57,7 @@ export const CommandPalette = ({ open, onOpenChange }: CommandPaletteProps) => {
               heading={group}
               className="mb-1 last:mb-0 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[0.08em] [&_[cmdk-group-heading]]:text-fg-4"
             >
-              {PAGES.filter(([, , entryGroup]) => entryGroup === group).map(([path, label]) => (
+              {ROUTES.filter((route) => route.group === group).map(({ path, label }) => (
                 <Command.Item
                   key={path}
                   value={label}
