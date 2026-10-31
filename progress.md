@@ -2987,6 +2987,51 @@ lock is the real answer and is not in this slice.
 
 ---
 
+### 6.49 The baseline was never green, and one snapshot now crosses a machine boundary
+
+**Written:** 2026-10-31, after §6.48. **Commits:** `cadcd4bb` (the install allow-list), `71596a66` (the
+roadmap restated), `6c9c84bd` (the 31-file formatting fix), `a2e5ed73` (the migration test owns its
+database), `bd3a2665` (the transport wire shapes), `f8ec0994` (the transport), `c7907676` (a push
+leases its ref). **Measured at `f8ec0994` on Windows 11, node `v22.22.2`:** unit suite **1937 tests —
+1792 pass, 55 fail, 0 cancelled, 90 skip**; `tsc --build` and `tsc -p tsconfig.test.json` exit 0;
+`biome check --formatter-enabled=false .` exit 0 over 360 files.
+
+**The first finding was that nobody had run CI.** Both PR checks were failing at
+`pnpm install --frozen-lockfile` with `ERR_PNPM_IGNORED_BUILDS` for
+`@embedded-postgres/{linux,windows}-x64`: the live-database helper's build was never approved, so no
+test had run on this head at all. Fixing it alone exposed the second: `pnpm format:check` was red on
+**31 files**, because the local `lint` script passes `--formatter-enabled=false` and no local run had
+ever checked formatting. Fixing that exposed the third: with `DATABASE_URL` set, `node --test` runs
+files concurrently, and `migrations.test.ts` asserted "an empty database gets the schema" against the
+**shared** database the adapter suites migrate — on Linux it saw zero applied and failed for a reason
+that had nothing to do with migrations. It now creates and drops a database of its own. **Both checks
+pass at `a2e5ed73`**, the first green CI on this branch.
+
+**The transport.** `snapshotRefFor` is now the single ref definition — `refs/cosession/<session>/<lane>/<snapshot>`,
+derived from the ids and never carried — and `snapshot.ts` was moved onto it. The remote is a
+**configured name**: `git remote get-url` must answer for it, so no payload can name a destination,
+and the strict schema refuses `path`, `url`, `ref` and `source`. `push` refuses a local ref that
+names another commit (`stale_ref`), refuses a remote ref that names another one, and then writes with
+`--force-with-lease=<ref>:` — an empty lease, which is Git's own "this ref must not exist". `fetch`
+refuses a local ref that would move, and otherwise runs `git fetch --no-tags <remote> <ref>:<ref>`,
+which moves one ref and never a working tree. Seven tests in `transport.test.ts` cover two clones, the
+retry, both stale refs, an unconfigured remote, a missing local object and an absent remote snapshot.
+
+**Two brief defects the implementers caught, both ruled on.** The fetch payload cannot carry `commit`
+— fetch exists to learn it — so the test line that fed it one was fixed, not the schema. And a bare
+repository has no objects, so `update-ref` cannot name a commit that was never pushed; the stale-ref
+fixture now pushes the base into the remote first, which is what "someone else published this id at
+the base commit" actually means. A third finding came from review: the push had a TOCTOU window
+between `ls-remote` and `push`, closed by the lease; a lost race now surfaces as `git_failed` rather
+than `stale_ref`, because the pre-check has already passed. The ref does not move either way.
+
+**What this does not prove.** No host adapter exists — credentials, real compare-and-swap, branch
+protection and rejection are S3b, blocked on a person's choice. The two new frames have **no socket
+test** (a recorded ruling: they are eight-line mirrors of the six beside them, and the manager is the
+tested surface). Nothing was fault-injected: a process killed mid-push is S4. The fetch side keeps the
+same narrower race. And **no person has watched any of it** — E.3 is still open, and the product is
+still 0% demonstrated.
+
 ## 7. Verification
 
 ### 7.1 What has been run

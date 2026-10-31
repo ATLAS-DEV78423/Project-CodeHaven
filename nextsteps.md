@@ -40,6 +40,7 @@ launch that consumes a ready lane-start handoff.
 | API routes | **59** |
 | Migrations | **16** (RLS on every tenant table) |
 | Test files | **157** (146 in packages+apps, 11 in `tests/`) |
+| Unit suite — **Windows, Node `v22.22.2`, no `DATABASE_URL`, measured 2026-10-31 at `f8ec0994` (S3a)** | **1937 — 1792 pass, 55 fail, 0 cancelled, 90 skip** |
 | Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, per directory, measured 2026-10-31 at `1a1a6b82`** | **1927 — 1783 pass, 54 fail, 0 cancelled, 90 skip** |
 | Unit suite — **prior measurement, Windows, Node `v24.19.0`, per directory, 2026-10-31 at `3558b64e`** | **1922 — 1780 pass, 54 fail, 0 cancelled, 88 skip** |
 | Unit suite — **prior baseline, Windows, Node `v24.19.0`, per directory, 2026-10-30** | **1860 — 1728 pass, 54 fail, 0 cancelled, 78 skip** |
