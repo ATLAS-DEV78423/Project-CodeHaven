@@ -50,6 +50,17 @@ export const ResetPassword = () => (
       <Button type="submit" block>
         Update password
       </Button>
+
+      <p className="text-center text-[12px] leading-relaxed text-fg-4">
+        Already used this link?{" "}
+        <a
+          href="#/forgot-password"
+          className="ring-focus rounded-[4px] text-fg-3 underline-offset-4 hover:text-fg hover:underline"
+        >
+          Request a new one
+        </a>
+        .
+      </p>
     </form>
   </AuthShell>
 );

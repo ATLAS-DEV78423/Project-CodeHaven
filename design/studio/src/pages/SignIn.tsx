@@ -55,12 +55,12 @@ export const SignIn = () => (
 
       <p className="text-center text-[12px] leading-relaxed text-fg-4">
         Prefer a code?{" "}
-        <button
-          type="button"
+        <a
+          href="#/sign-in/code"
           className="ring-focus rounded-[4px] text-fg-3 underline-offset-4 hover:text-fg hover:underline"
         >
           Email me a sign-in code
-        </button>
+        </a>
       </p>
     </form>
   </AuthShell>

@@ -1,7 +1,13 @@
 import { Lock } from "lucide-react";
 import { AuthShell } from "../layouts/AuthShell.tsx";
 import { Button } from "../ui/Button.tsx";
+import { navigate } from "../lib/router.ts";
 
+/**
+ * The invitation landing. It deliberately does not name the workspace: the
+ * preview route authenticates first, so before sign-in there is no safe name to
+ * show, and guessing one would be a lie a forwarded link could repeat.
+ */
 export const Invite = () => (
   <AuthShell
     headline="You have been invited"
@@ -15,15 +21,15 @@ export const Invite = () => (
           <Lock aria-hidden size={13} />
         </span>
         <p className="text-[12.5px] leading-relaxed text-fg-3">
-          The workspace name is not shown until you are signed in. An unauthenticated preview could
-          be used to confirm that a workspace exists, so the API does not offer one.
+          Sign in first and this page will show you which workspace the invitation is for. A link
+          that anyone can forward should not be able to answer that on its own.
         </p>
       </div>
 
-      <Button block onClick={() => (window.location.hash = "#/sign-up")}>
+      <Button block onClick={() => navigate("/sign-up")}>
         Create an account
       </Button>
-      <Button variant="secondary" block onClick={() => (window.location.hash = "#/sign-in")}>
+      <Button variant="secondary" block onClick={() => navigate("/sign-in")}>
         I already have an account
       </Button>
 
