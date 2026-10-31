@@ -742,6 +742,9 @@ test("snapshots stores the state machine with its evidence", () => {
     body,
     /check \(state <> 'merged' or \(applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'ok'\)\)/,
   );
+  // Evidence of where a snapshot was applied outlives the lane row: the FK
+  // refuses the delete at statement end instead of nulling the target.
+  assert.match(body, /applied_lane_id uuid references lanes\(id\) on delete no action/);
   assert.match(body, /alter table snapshots enable row level security/);
   assert.match(body, /alter table snapshots force row level security/);
   assert.match(body, /create policy snapshots_workspace_read/);
