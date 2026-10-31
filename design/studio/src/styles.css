@@ -1,4 +1,8 @@
 @import "tailwindcss";
+/* CSS requires every @import before the first rule, so the compat layer loads
+ * here rather than at the end of the file. Unlayered rules still outrank
+ * Tailwind's utilities, which is the precedence the layer needs. */
+@import "./system/compat.css";
 
 /*
  * Tokens are the contract in docs/design/design-system.md.

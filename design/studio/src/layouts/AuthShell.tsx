@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { motion } from "motion/react";
-import { Stepper } from "../ui/Stepper.tsx";
+import { Stepper } from "../components/reactbits/Stepper.tsx";
 import { Wordmark } from "../ui/Wordmark.tsx";
 
 const GoogleGlyph = () => (

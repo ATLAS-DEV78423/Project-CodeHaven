@@ -3,6 +3,8 @@ import { useRoute, navigate } from "./lib/router.ts";
 import { SignUp } from "./pages/SignUp.tsx";
 import { VerifyEmail } from "./pages/VerifyEmail.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
+import { SignInCode } from "./pages/SignInCode.tsx";
+import { SignInCodeVerify } from "./pages/SignInCodeVerify.tsx";
 import { ForgotPassword } from "./pages/ForgotPassword.tsx";
 import { ResetPassword } from "./pages/ResetPassword.tsx";
 import { Invite } from "./pages/Invite.tsx";
@@ -10,14 +12,35 @@ import { NoWorkspace } from "./pages/NoWorkspace.tsx";
 import { SignedOut } from "./pages/SignedOut.tsx";
 import { OnboardingWorkspace } from "./pages/OnboardingWorkspace.tsx";
 import { OnboardingProfile } from "./pages/OnboardingProfile.tsx";
+import { Workspaces } from "./pages/Workspaces.tsx";
+import { WorkspaceNew } from "./pages/WorkspaceNew.tsx";
+import { WorkspaceRepository } from "./pages/WorkspaceRepository.tsx";
+import { Settings } from "./pages/settings/Settings.tsx";
+import { Members } from "./pages/settings/Members.tsx";
+import { Invitations } from "./pages/settings/Invitations.tsx";
+import { SettingsRepository } from "./pages/settings/SettingsRepository.tsx";
+import { Audit } from "./pages/settings/Audit.tsx";
+import { Account } from "./pages/account/Account.tsx";
+import { AccountPassword } from "./pages/account/AccountPassword.tsx";
+import { Devices } from "./pages/account/Devices.tsx";
+import { Notifications } from "./pages/account/Notifications.tsx";
 import { Dashboard } from "./pages/Dashboard.tsx";
 import { Session } from "./pages/Session.tsx";
+import { IncomingChanges } from "./pages/IncomingChanges.tsx";
+import { MemoryQueue } from "./pages/MemoryQueue.tsx";
 import { cn } from "./lib/cn.ts";
 
 const PAGES = [
   { path: "/sign-up", label: "Sign up", group: "Front door", render: () => <SignUp /> },
   { path: "/verify-email", label: "Verify email", group: "Front door", render: () => <VerifyEmail /> },
   { path: "/sign-in", label: "Sign in", group: "Front door", render: () => <SignIn /> },
+  { path: "/sign-in/code", label: "Sign in with a code", group: "Front door", render: () => <SignInCode /> },
+  {
+    path: "/sign-in/code/verify",
+    label: "Enter your code",
+    group: "Front door",
+    render: () => <SignInCodeVerify />,
+  },
   { path: "/forgot-password", label: "Forgot password", group: "Front door", render: () => <ForgotPassword /> },
   { path: "/reset-password", label: "Reset password", group: "Front door", render: () => <ResetPassword /> },
   { path: "/invite/demo", label: "Invitation", group: "Front door", render: () => <Invite /> },
@@ -25,9 +48,31 @@ const PAGES = [
   { path: "/no-workspace", label: "No workspace", group: "Front door", render: () => <NoWorkspace /> },
   { path: "/onboarding/workspace", label: "Onboarding — step 2", group: "Onboarding", render: () => <OnboardingWorkspace /> },
   { path: "/onboarding/profile", label: "Onboarding — step 3", group: "Onboarding", render: () => <OnboardingProfile /> },
+  { path: "/workspaces", label: "Choose a workspace", group: "Onboarding", render: () => <Workspaces /> },
+  { path: "/workspaces/new", label: "Create a workspace", group: "Onboarding", render: () => <WorkspaceNew /> },
+  {
+    path: "/workspaces/demo/repository",
+    label: "Link a repository",
+    group: "Onboarding",
+    render: () => <WorkspaceRepository />,
+  },
+  { path: "/settings", label: "Workspace settings", group: "Settings", render: () => <Settings /> },
+  { path: "/settings/members", label: "Members", group: "Settings", render: () => <Members /> },
+  { path: "/settings/invitations", label: "Invitations", group: "Settings", render: () => <Invitations /> },
+  { path: "/settings/repository", label: "Repository settings", group: "Settings", render: () => <SettingsRepository /> },
+  { path: "/settings/audit", label: "Audit log", group: "Settings", render: () => <Audit /> },
+  { path: "/account", label: "Account", group: "Account", render: () => <Account /> },
+  { path: "/account/password", label: "Change password", group: "Account", render: () => <AccountPassword /> },
+  { path: "/account/devices", label: "Devices", group: "Account", render: () => <Devices /> },
+  { path: "/account/notifications", label: "Notifications", group: "Account", render: () => <Notifications /> },
   { path: "/dashboard", label: "Workspace dashboard", group: "Editor", render: () => <Dashboard /> },
   { path: "/session", label: "Lane surface", group: "Editor", render: () => <Session /> },
+  { path: "/incoming-changes", label: "Incoming changes", group: "Editor", render: () => <IncomingChanges /> },
+  { path: "/memory-queue", label: "Memory review", group: "Editor", render: () => <MemoryQueue /> },
 ] as const;
+
+/** Groups are whatever the route table says they are: no second list to keep. */
+const GROUPS: readonly string[] = [...new Set(PAGES.map((page) => page.group))];
 
 /** A review aid, not product chrome: jump to any page without editing the URL. */
 const PageIndex = ({ current }: { readonly current: string }) => {
@@ -38,9 +83,9 @@ const PageIndex = ({ current }: { readonly current: string }) => {
       {open && (
         <nav
           aria-label="All pages"
-          className="pop-shadow mr-3 w-64 overflow-hidden rounded-[14px] border border-line bg-ink-850 p-1.5"
+          className="pop-shadow mr-3 max-h-[80vh] w-64 overflow-y-auto rounded-[14px] border border-line bg-ink-850 p-1.5"
         >
-          {["Front door", "Onboarding", "Editor"].map((group) => (
+          {GROUPS.map((group) => (
             <div key={group} className="mb-1 last:mb-0">
               <p className="px-2 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-fg-4">
                 {group}

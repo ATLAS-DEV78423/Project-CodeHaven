@@ -1,0 +1,134 @@
+/* Vendored from react-bits src/content/Components/Stepper/Stepper.css. MIT.
+ * source: DavidHDev/react-bits/src/content/Components/Stepper/Stepper.css
+ * Trimmed to the vertical rail the auth shell uses: frame, well, tiles,
+ * badges. Every colour comes from a compat.css variable, never a literal. */
+
+.stepper {
+  --stepper-radius: 14px;
+  --stepper-inset: 8px;
+  position: relative;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border-radius: min(var(--stepper-radius), 24px);
+  color: var(--stepper-text);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.stepper--framed {
+  padding: var(--stepper-inset);
+  background: var(--stepper-frame);
+  box-shadow: var(--stepper-frame-shadow);
+}
+
+.stepper__rim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 1px var(--stepper-frame-edge),
+    inset 0 1px 0 var(--stepper-frame-highlight);
+  pointer-events: none;
+}
+
+.stepper__track {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border-radius: max(6px, calc(var(--stepper-radius) - 8px));
+  background: var(--stepper-well);
+}
+
+.stepper__segment {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border-radius: max(4px, calc(var(--stepper-radius) - 12px));
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.stepper__segment[data-status="active"] {
+  background: var(--stepper-solid);
+  color: var(--stepper-solid-ink);
+  box-shadow: inset 0 0 0 1px var(--stepper-tile-edge);
+}
+
+.stepper__segment[data-status="complete"] {
+  background: var(--stepper-tile);
+  color: var(--stepper-text-active);
+  box-shadow: inset 0 0 0 1px var(--stepper-tile-edge);
+}
+
+.stepper__segment[data-status="upcoming"] {
+  background: var(--stepper-well);
+  color: var(--stepper-text);
+  box-shadow: inset 0 0 0 1px var(--stepper-tile-edge);
+}
+
+.stepper__badge {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--stepper-hover-fill);
+  color: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.stepper__segment[data-status="active"] .stepper__badge {
+  background: var(--stepper-solid-ink);
+  color: var(--stepper-solid);
+}
+
+.stepper__segment[data-status="complete"] .stepper__badge {
+  background: color-mix(in srgb, var(--color-success) 18%, transparent);
+  color: var(--color-success);
+}
+
+.stepper__text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  text-align: left;
+}
+
+.stepper__title {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stepper__segment[data-status="upcoming"] .stepper__title {
+  color: var(--stepper-text);
+}
+
+.stepper__segment[data-status="complete"] .stepper__title {
+  color: var(--stepper-text-active);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stepper__segment {
+    transition-duration: 1ms;
+  }
+}
