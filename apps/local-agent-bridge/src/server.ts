@@ -24,6 +24,8 @@ import {
   processLaunchResultSchema,
   processStopResultSchema,
   snapshotCreateResultSchema,
+  snapshotFetchResultSchema,
+  snapshotPushResultSchema,
   workspaceListResultSchema,
   worktreeCreateResultSchema,
   worktreeListResultSchema,
@@ -37,6 +39,11 @@ import {
   GitSnapshotError,
   type GitSnapshotManager,
 } from "./commands/snapshot.ts";
+import {
+  createGitTransportManager,
+  GitTransportError,
+  type GitTransportManager,
+} from "./commands/transport.ts";
 import {
   createGitWorktreeManager,
   GitWorktreeError,
@@ -212,6 +219,32 @@ const applyFailureResponse = (
   }
 };
 
+const transportFailureResponse = (
+  error: GitTransportError,
+): Pick<ErrorEnvelope, "code" | "message" | "details"> => {
+  switch (error.code) {
+    case "not_found":
+      return {
+        code: "not_found",
+        message: "the snapshot is not on this machine or that remote",
+      };
+    case "missing_object":
+      return {
+        code: "not_found",
+        message: "the requested Git object was not found",
+        details: { gitCode: "git_missing" },
+      };
+    case "stale_ref":
+      return {
+        code: "conflict",
+        message: "the snapshot ref already names a different commit",
+        details: { gitCode: "git_stale" },
+      };
+    case "git_failed":
+      return { code: "internal", message: "the local Git operation failed" };
+  }
+};
+
 /** The request id of a frame, or a generated one when the frame carries none. */
 const readId = (frame: unknown): string => {
   if (typeof frame === "object" && frame !== null) {
@@ -269,6 +302,7 @@ export const createBridgeServer = (options: {
   const worktreeManagers = new Map<string, GitWorktreeManager>();
   const snapshotManagers = new Map<string, GitSnapshotManager>();
   const applyManagers = new Map<string, GitApplyManager>();
+  const transportManagers = new Map<string, GitTransportManager>();
   const sockets = new Set<Socket>();
   let server: Server | undefined;
 
@@ -443,6 +477,19 @@ export const createBridgeServer = (options: {
     if (manager === undefined) {
       manager = createGitApplyManager({ root: workspace.root });
       applyManagers.set(workspaceId, manager);
+    }
+    return manager;
+  };
+
+  const transportManagerFor = (workspaceId: string): GitTransportManager | undefined => {
+    const workspace = approvedWorkspace(workspaceId);
+    if (workspace === undefined) {
+      return undefined;
+    }
+    let manager = transportManagers.get(workspaceId);
+    if (manager === undefined) {
+      manager = createGitTransportManager({ root: workspace.root });
+      transportManagers.set(workspaceId, manager);
     }
     return manager;
   };
@@ -730,6 +777,26 @@ export const createBridgeServer = (options: {
           send(socket, { id: requestId, status: "ok", payload: result });
           return;
         }
+        case "git.push": {
+          const manager = transportManagerFor(payload.workspaceId);
+          if (manager === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          const result = parseContract(snapshotPushResultSchema, await manager.push(payload));
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "git.fetch": {
+          const manager = transportManagerFor(payload.workspaceId);
+          if (manager === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          const result = parseContract(snapshotFetchResultSchema, await manager.fetch(payload));
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
         case "git.worktree.create": {
           const manager = managerFor(payload.workspaceId);
           if (manager === undefined) {
@@ -780,6 +847,11 @@ export const createBridgeServer = (options: {
       }
       if (error instanceof GitApplyError) {
         const failure = applyFailureResponse(error);
+        refuse(socket, requestId, failure.code, failure.message, false, failure.details);
+        return;
+      }
+      if (error instanceof GitTransportError) {
+        const failure = transportFailureResponse(error);
         refuse(socket, requestId, failure.code, failure.message, false, failure.details);
         return;
       }

@@ -8,6 +8,7 @@ import {
   type SnapshotCreateResult,
   snapshotCreatePayloadSchema,
   snapshotCreateResultSchema,
+  snapshotRefFor,
 } from "@codehaven/contracts";
 import { GitRecoveryJournal } from "../git-recovery-journal.ts";
 import {
@@ -50,7 +51,7 @@ export interface SnapshotManagerOptions {
 const ZERO_OID = "0".repeat(40);
 
 const snapshotRef = (payload: SnapshotCreatePayload): string =>
-  `refs/cosession/${payload.sessionId}/${payload.laneId}/${payload.snapshotId}`;
+  snapshotRefFor(payload.sessionId, payload.laneId, payload.snapshotId);
 
 const branchFor = (sessionId: string, laneId: string): string => `codehaven/${sessionId}/${laneId}`;
 
