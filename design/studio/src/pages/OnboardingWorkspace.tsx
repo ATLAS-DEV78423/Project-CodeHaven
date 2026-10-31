@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AuthShell } from "../layouts/AuthShell.tsx";
+import { Tree, type TreeViewElement } from "../components/magicui/file-tree.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Field } from "../ui/Field.tsx";
 import { Alert } from "../ui/Alert.tsx";
@@ -13,9 +14,51 @@ const slugify = (value: string): string =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
 
+interface Remote {
+  readonly host: string;
+  readonly owner: string;
+  readonly repo: string;
+}
+
+/** `git@github.com:acme/api.git` and `https://github.com/acme/api` are the same remote. */
+const parseRemote = (raw: string): Remote | null => {
+  const trimmed = raw.trim().replace(/\.git$/i, "").replace(/\/+$/, "");
+  if (trimmed === "") return null;
+  const scp = /^[^@\s]+@([^:\s]+):(.+)$/.exec(trimmed);
+  let url: URL;
+  try {
+    url = new URL(scp === null ? trimmed : `https://${scp[1]}/${scp[2]}`);
+  } catch {
+    return null;
+  }
+  const [owner, repo] = url.pathname.replace(/^\/+/, "").split("/");
+  if (url.hostname === "" || owner === undefined || repo === undefined) return null;
+  if (owner === "" || repo === "") return null;
+  return { host: url.hostname, owner, repo };
+};
+
+/** Only the segments the canonicaliser stores. No invented files. */
+const previewOf = (remote: Remote): TreeViewElement[] => [
+  {
+    id: "host",
+    name: remote.host,
+    type: "folder",
+    children: [
+      {
+        id: "owner",
+        name: remote.owner,
+        type: "folder",
+        children: [{ id: "repo", name: remote.repo, type: "file", isSelectable: false }],
+      },
+    ],
+  },
+];
+
 export const OnboardingWorkspace = () => {
   const [name, setName] = useState("Acme API");
+  const [remoteUrl, setRemoteUrl] = useState("git@github.com:acme/api.git");
   const slug = slugify(name);
+  const remote = parseRemote(remoteUrl);
 
   return (
     <AuthShell
@@ -61,13 +104,42 @@ export const OnboardingWorkspace = () => {
         <Field
           label="Repository URL"
           type="url"
+          value={remoteUrl}
+          onChange={(event) => setRemoteUrl(event.target.value)}
           placeholder="https://github.com/acme/api.git"
           hint="Optional. CodeHaven canonicalises it, so two spellings of one remote match."
         />
 
+        <section
+          aria-label="Repository path preview"
+          className="rounded-[10px] border border-line bg-ink-800"
+        >
+          <div className="flex items-baseline justify-between gap-3 border-b border-line px-3 py-2">
+            <span className="text-[11px] font-medium uppercase tracking-[0.09em] text-fg-4">
+              Stored path
+            </span>
+            <span className="truncate font-mono text-[11px] text-fg-3">
+              {remote === null ? "—" : `${remote.host}/${remote.owner}/${remote.repo}`}
+            </span>
+          </div>
+          {remote === null ? (
+            <p className="px-3 py-4 text-[12px] leading-snug text-fg-4">
+              Paste a repository URL and the path we will store appears here.
+            </p>
+          ) : (
+            <div className="h-[112px] py-1">
+              <Tree
+                elements={previewOf(remote)}
+                initialExpandedItems={["host", "owner"]}
+                indicator
+              />
+            </div>
+          )}
+        </section>
+
         <Alert tone="info">
-          Creating a workspace does not switch this device into it. You will be asked to select it
-          on the next screen.
+          Creating a workspace does not switch this device into it. The device session is bound at
+          sign-in, so your editor stays where it is.
         </Alert>
 
         <Button type="submit" block className="mt-1">

@@ -40,18 +40,22 @@ export const OnboardingProfile = () => {
           navigate("/dashboard");
         }}
       >
-        <div className="flex items-center gap-4 rounded-[10px] border border-line bg-ink-800 px-4 py-3.5">
-          <span
-            aria-hidden
-            className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-violet-500/15 text-[15px] font-semibold text-violet-300"
-          >
-            {initials}
-          </span>
-          <div className="min-w-0">
-            <p className="truncate text-[13px] font-medium text-fg">
-              {displayName === "" ? "Your name" : displayName}
-            </p>
-            <p className="mt-0.5 text-[12px] text-fg-4">No photo required — initials are enough.</p>
+        <div className="rounded-[10px] border border-line bg-ink-800 px-4 py-3.5">
+          <div className="flex items-center gap-4">
+            <span
+              aria-hidden
+              className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-violet-500/15 text-[17px] font-semibold text-violet-300"
+            >
+              {initials}
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-[13px] font-medium text-fg">
+                {displayName === "" ? "Your name" : displayName}
+              </p>
+              <p className="mt-0.5 text-[12px] leading-snug text-fg-4">
+                Initials only — the API has no avatar field, so there is no upload here.
+              </p>
+            </div>
           </div>
         </div>
 
@@ -61,6 +65,7 @@ export const OnboardingProfile = () => {
           onChange={(event) => setDisplayName(event.target.value)}
           placeholder="eg. John Doe"
           autoComplete="name"
+          hint="Initials are drawn from this, live."
           required
         />
 
