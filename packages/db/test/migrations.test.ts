@@ -128,6 +128,7 @@ test("the migrations define the expected tables", () => {
     "memory_anchors",
     "memory_events",
     "memory_items",
+    "notifications",
     "outbox_events",
     "plan_steps",
     "presence",

@@ -79,8 +79,8 @@ test("a server on an empty database creates the schema before it listens", {
   await withFreshDatabase(async (pool) => {
     const outcome = await migrateDatabase(pool);
 
-    assert.equal(outcome.applied.length, 17);
-    assert.equal(outcome.version, 17);
+    assert.equal(outcome.applied.length, 18);
+    assert.equal(outcome.version, 18);
     const tables = await pool.query<{ tablename: string }>(
       "select tablename from pg_tables where schemaname = 'public'",
     );
@@ -93,11 +93,11 @@ test("a second start applies nothing and reports the same version", {
 }, async () => {
   await withFreshDatabase(async (pool) => {
     const first = await migrateDatabase(pool);
-    assert.equal(first.applied.length, 17);
+    assert.equal(first.applied.length, 18);
 
     const second = await migrateDatabase(pool);
     assert.deepEqual(second.applied, []);
-    assert.equal(second.version, 17);
+    assert.equal(second.version, 18);
   });
 });
 
@@ -140,12 +140,12 @@ test("a database ahead of this build is refused before anything is written", {
 
     await pool.query(
       "insert into schema_migrations (version, name, applied_at) " +
-        "values ('0018', 'from_a_newer_build', now())",
+        "values ('0019', 'from_a_newer_build', now())",
     );
     // Leave the run something it could apply: if the refusal happened after
-    // `applyMigrations` — the ordering this test exists to forbid — 0017 would
+    // `applyMigrations` — the ordering this test exists to forbid — 0018 would
     // be applied and its ledger row would come back.
-    await pool.query("delete from schema_migrations where version = '0017'");
+    await pool.query("delete from schema_migrations where version = '0018'");
 
     await assert.rejects(migrateDatabase(pool), (error: unknown) => {
       assert.ok(error instanceof SchemaBehindError);
@@ -158,11 +158,11 @@ test("a database ahead of this build is refused before anything is written", {
     });
 
     const ledger = await pool.query<{ version: string }>(
-      "select version from schema_migrations where version in ('0017', '0018') order by version",
+      "select version from schema_migrations where version in ('0018', '0019') order by version",
     );
     assert.deepEqual(
       ledger.rows.map((row) => row.version),
-      ["0018"],
+      ["0019"],
     );
   });
 });

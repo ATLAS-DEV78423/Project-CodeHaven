@@ -61,6 +61,11 @@ const TABLES_WITH_POLICIES = [
   // update the adapter issues, so the policy repeats the tenant predicate in
   // `with check` rather than leaving the command unpoliced.
   "snapshots",
+  // Migration 0018: notifications. The table is workspace-scoped for the
+  // append (the drain writes inside the workspace whose queue it is) but a
+  // notification is addressed to one person, so two of its three policies read
+  // `codehaven.user_id` and are registered as exemptions below.
+  "notifications",
 ];
 
 /**
@@ -196,6 +201,19 @@ const BOOTSTRAP_POLICIES: Readonly<
     table: "invitations",
     command: "update",
     predicate: "token_hash = current_setting('codehaven.invitation_token_hash', true)",
+  },
+  notifications_recipient_read: {
+    table: "notifications",
+    command: "select",
+    // A notification belongs to one person, not to the workspace that caused
+    // it: the tenant predicate alone would let any member of a workspace read
+    // every other member's list. `nullif(..., '')` for the reason 0008 records.
+    predicate: "recipient_id = nullif(current_setting('codehaven.user_id', true), '')::uuid",
+  },
+  notifications_recipient_acknowledge: {
+    table: "notifications",
+    command: "update",
+    predicate: "recipient_id = nullif(current_setting('codehaven.user_id', true), '')::uuid",
   },
 };
 
