@@ -43,13 +43,11 @@ import {
  * give. `baseCommit..headCommit` is the only diff that can describe one, and it
  * is why `git.diff` takes `headCommit` at all.
  *
- * ONE PAGE, THE ROUTE'S OWN
+ * ONE PAGE OF TEN, PER LANE
  *
- * The plan for this file asked for one page of ten per lane. `readSnapshots`
- * sends no `limit`, so the route's default applies — and that is the same rule
- * `control-plane.ts` follows for its replay pages: asking for a number here
- * would be a second clamp that could drift from the server's. A smaller page
- * would be one optional parameter on the client, not a second number here.
+ * The page is this read's decision to ask for — `readSnapshots` takes a `limit`
+ * — while the ceiling stays the server's, which clamps whatever number it is
+ * handed. Ten is small on purpose; `PAGE` below says what a page costs.
  */
 export interface ReadIncomingChangesInput {
   readonly client: Pick<ApiClient, "readSnapshots">;
@@ -63,6 +61,15 @@ export interface ReadIncomingChangesInput {
   readonly lanes: readonly IncomingLane[];
   readonly commands: IncomingChangeCommands;
 }
+
+/**
+ * One page per lane.
+ *
+ * Every snapshot on the page that could still be acted on costs one `git.diff`
+ * round trip, and this read runs on a paint. The route's default of 50 would
+ * make a lane with twenty unreviewed snapshots twenty subprocesses per paint.
+ */
+const PAGE = 10;
 
 /** A snapshot whose state still has something to do to it. */
 const actionable = (snapshot: SnapshotMetadata): boolean =>
@@ -136,6 +143,7 @@ export const readIncomingChanges = async (
         input.workspaceId,
         input.sessionId,
         lane.laneId,
+        PAGE,
       ),
     ),
   );

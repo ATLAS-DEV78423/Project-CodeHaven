@@ -262,17 +262,20 @@ export type ApiClient = {
   /**
    * Reads one lane's snapshots, newest first.
    *
-   * No `limit`: the route's own clamp is `SNAPSHOT_PAGE_LIMIT`, and asking for a
-   * number here would be a second clamp that can silently differ from the
-   * server's. The page is parsed by the contract's list schema, so a row this
-   * build cannot read — including one missing its review and apply evidence — is
-   * `malformed` rather than a row the surface would paint as "no reviewer".
+   * `limit` is a request, not a clamp: the route's own `SNAPSHOT_PAGE_LIMIT`
+   * stays the ceiling, so a caller that asks for more than the server allows
+   * gets the server's page rather than a second number agreed here. Omitted, the
+   * route's default applies. The page is parsed by the contract's list schema, so
+   * a row this build cannot read — including one missing its review and apply
+   * evidence — is `malformed` rather than a row the surface would paint as "no
+   * reviewer".
    */
   readonly readSnapshots: (
     accessToken: string,
     workspaceId: string,
     sessionId: string,
     laneId: string,
+    limit?: number,
   ) => Promise<ApiResult<readonly SnapshotMetadata[]>>;
   /**
    * Records that this device reviewed a snapshot.
@@ -859,11 +862,11 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
         },
       ),
 
-    readSnapshots: (accessToken, workspaceId, sessionId, laneId) =>
+    readSnapshots: (accessToken, workspaceId, sessionId, laneId, limit) =>
       requestParsed(
         {
           method: "GET",
-          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/snapshots`,
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/snapshots${limit === undefined ? "" : `?limit=${limit}`}`,
           accessToken,
         },
         (value) => {
