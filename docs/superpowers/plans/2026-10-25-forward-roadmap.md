@@ -184,6 +184,15 @@ termination and provider failures having a deterministic resume or repair path. 
 demoable prototype.** The one criterion that names a real host — "one tested Git host" — closes with
 S3b.
 
+**Planned 2026-10-31**: `docs/superpowers/plans/2026-10-31-s4-close-cp6.md`, six tasks. Reading the
+code before planning it changed the ordering: S2's gate ran against a **stub bridge**, so the git in
+this path is unproven and Task 1 removes the stub before anything else touches it. Two of the five
+criteria are narrower than the sentence suggests — **the `fetch` leg is vacuous inside one
+workspace**, because a lane is a worktree of the workspace root and shares its object store, so the
+crossing that `fetch` implies arrives with S3b; and "conflicts show both versions and common base"
+is met for the sides and the base *commit* but not the base *content*, which is patch text and
+explicitly a later slice.
+
 ### S5 — Provider honesty: the two live probes (parallel, person-gated)
 
 **Why.** Every Codex and Claude matrix row says "documented", because no model call was made from this
