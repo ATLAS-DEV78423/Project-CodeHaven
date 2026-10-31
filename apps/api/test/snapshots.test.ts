@@ -310,6 +310,18 @@ test("a non-positive or non-integer limit is invalid", async () => {
   }
 });
 
+test("a list against an absent lane is not found", async () => {
+  const { service } = await setup();
+  const result = await service.list({
+    actorUserId: OWNER,
+    workspaceId: WORKSPACE,
+    sessionId: SESSION,
+    laneId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" as LaneId,
+    limit: 10,
+  });
+  assert.deepEqual(result, { ok: false, reason: "not_found" });
+});
+
 test("list clamps to SNAPSHOT_PAGE_LIMIT", async () => {
   const { service } = await setup();
   for (let index = 0; index <= 100; index += 1) {

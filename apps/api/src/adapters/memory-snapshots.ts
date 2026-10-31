@@ -21,7 +21,7 @@ import type { MemoryLanePort } from "./memory-sessions.ts";
  *
  * Same role as the other memory adapters: it is the executable port contract the
  * service tests run against and the behaviour the Postgres adapter is measured
- * against. Three decisions must match the table:
+ * against. Four decisions must match the table:
  *
  * - **One row per `(lane, idempotencyKey)`.** A retry returns the stored row; a
  *   different publication under the same key is `idempotency_key_reused`.
