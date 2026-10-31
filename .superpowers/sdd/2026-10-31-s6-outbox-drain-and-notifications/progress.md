@@ -155,6 +155,33 @@ Slice opened after S4 closed CP6 (`fc1e30dc`).
     unrelated to its name, and the way to find out is to make the condition it claims to
     test impossible and see whether it still passes.
 
+17. **Per-recipient isolation is verified live, which ruling 6 said it was not.** A probe
+    in a throwaway schema, connected as `codehaven` (`rolsuper` false, `rolbypassrls`
+    false), with two notifications in one workspace addressed to two people:
+    - under `user_id = A`: 1 row, A's; under `user_id = B`: 1 row, B's;
+    - under `workspace_id` alone: **0 rows** — a member of the tenant cannot read
+      another member's list, which is the claim the select policy exists for;
+    - A updating B's row: rowCount **0**, so `using` and `with check` both hold;
+    - a tenant-context insert: succeeds, and a superuser connection confirms the row
+      persisted.
+
+    So ruling 6's gap is closed by measurement, not by reading the policy text.
+
+18. **`RETURNING` needs the SELECT policy, and that changes what `append` may run under.**
+    The same tenant-only insert **with `returning id`** fails `42501 new row violates
+    row-level security policy`, because `RETURNING` requires the new row to be visible
+    under the select policy — which is per-recipient. Without `RETURNING` it is fine.
+
+    This is why `append` cannot run under the tenant context alone even though the insert
+    policy is the tenant's: the dedupe needs `on conflict … do nothing returning id` to
+    know whether it wrote, and that read-back is refused. The adapter therefore sets both
+    GUCs for the append. Note the failure mode is the opposite of the reads': this one is
+    loud (`42501`), while a read under the wrong context is silent (zero rows). Both were
+    found by probing rather than by reasoning, and both belong in the evidence bundle.
+
+    It is also a constraint on any future bulk drain that writes for many recipients
+    under a tenant-only context: it can insert, but it cannot read back what it inserted.
+
 ## Tasks
 
 | # | Task | State | Commit |
