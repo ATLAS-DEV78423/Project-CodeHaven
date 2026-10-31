@@ -45,6 +45,12 @@ const LANE_ID = "77777777-7777-4777-8777-777777777777";
 const EVENT_ID = "88888888-8888-4888-8888-888888888888";
 const RUN_ID = "99999999-9999-4999-8999-999999999999";
 
+const SNAPSHOT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const OTHER_LANE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const REVIEWER = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const AUTHOR = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const DEVICE = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+
 const MEMORY_ID = "55555555-5555-4555-8555-555555555555";
 
 const WITHHELD_ID = "66666666-6666-4666-8666-666666666666";
@@ -195,6 +201,33 @@ const LANE_EVENT_PAGE = {
   latest: 2,
   caughtUp: true,
 };
+
+/**
+ * One stored snapshot as the list and the two verbs answer it.
+ *
+ * `reviewedBy`, `appliedLaneId` and `appliedResult` are required-nullable on the
+ * contract, so this fixture carries them even though it is the applied shape:
+ * a body that omitted them is a body this build could not tell "applied to my
+ * lane" from "applied elsewhere" about.
+ */
+const SNAPSHOT = {
+  snapshotId: SNAPSHOT_ID,
+  workspaceId: WORKSPACE,
+  sessionId: SESSION_ID,
+  laneId: LANE_ID,
+  baseCommit: LANE_WORKTREE.baseCommit,
+  commit: "89abcdef0123456789abcdef0123456789abcdef",
+  tree: LANE_WORKTREE.baseCommit,
+  ref: `refs/cosession/${SESSION_ID}/${LANE_ID}/${SNAPSHOT_ID}`,
+  authorId: AUTHOR,
+  deviceId: DEVICE,
+  idempotencyKey: "idem-1",
+  createdAt: "2026-10-31T10:00:00.000Z",
+  state: "applied",
+  reviewedBy: REVIEWER,
+  appliedLaneId: OTHER_LANE,
+  appliedResult: "ok",
+} as const;
 
 const serve = async (
   t: TestContext,
@@ -790,4 +823,124 @@ test("a 501 ticket route is unsupported, not malformed", async (t) => {
   const result = await createApiClient({ baseUrl }).mintRealtimeTicket("access");
   assert.equal(result.ok, false);
   assert.equal(result.ok === false && result.failure.kind, "unsupported");
+});
+
+test("a snapshot list is parsed, and its evidence survives the wire", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    body: { snapshots: [SNAPSHOT] },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.readSnapshots(SESSION.accessToken, WORKSPACE, SESSION_ID, LANE_ID);
+
+  assert.equal(result.ok, true);
+  const row = result.ok ? result.value[0] : undefined;
+  // The three fields the surface needs to tell "applied to my lane" from
+  // "applied elsewhere". A client that dropped them would compile and lie.
+  assert.equal(row?.appliedLaneId, OTHER_LANE);
+  assert.equal(row?.reviewedBy, REVIEWER);
+  assert.equal(row?.appliedResult, "ok");
+
+  // The route's own default page size: asking for a number here would be a
+  // second clamp that can drift from the server's.
+  assert.equal(
+    requests[0]?.url,
+    `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_ID}/lanes/${LANE_ID}/snapshots`,
+  );
+  assert.equal(requests[0]?.method, "GET");
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.equal(requests[0]?.body, "");
+});
+
+test("review and apply are POSTs whose body is the apply record, not a claim", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    body: { snapshot: SNAPSHOT },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const reviewed = await client.reviewSnapshot(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    SNAPSHOT_ID,
+  );
+  const applied = await client.recordSnapshotApply(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    SNAPSHOT_ID,
+    { targetLaneId: OTHER_LANE, resultCode: "ok", conflictedPaths: [] },
+  );
+
+  assert.equal(reviewed.ok, true);
+  assert.equal(applied.ok, true);
+  assert.equal(reviewed.ok ? reviewed.value.reviewedBy : undefined, REVIEWER);
+
+  const prefix = `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_ID}/lanes/${LANE_ID}/snapshots/${SNAPSHOT_ID}`;
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(requests[0]?.url, `${prefix}/review`);
+  // A review names nothing: the reviewer is the authenticated device, and a body
+  // that could name one is a body that could approve a snapshot for someone else.
+  assert.equal(requests[0]?.body, "");
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+
+  assert.equal(requests[1]?.method, "POST");
+  assert.equal(requests[1]?.url, `${prefix}/apply`);
+  // The body is the record the target lane made, not a claim about the snapshot:
+  // the commits and the base are already stored on the row.
+  assert.deepEqual(JSON.parse(requests[1]?.body ?? "{}"), {
+    targetLaneId: OTHER_LANE,
+    resultCode: "ok",
+    conflictedPaths: [],
+  });
+  assert.equal(requests[1]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.equal(requests[1]?.url.includes(SESSION.accessToken), false);
+});
+
+test("a snapshot body this build cannot read is malformed, never a row without its evidence", async (t) => {
+  const unreadable: readonly unknown[] = [
+    // The evidence is required, not optional: an omitted field is a row whose
+    // reader cannot answer the question the field exists for.
+    { snapshots: [{ ...SNAPSHOT, appliedResult: undefined }] },
+    // A state this build does not know.
+    { snapshots: [{ ...SNAPSHOT, state: "published-ish" }] },
+    // `snapshots` is a list.
+    { snapshots: "none" },
+  ];
+
+  for (const body of unreadable) {
+    const { baseUrl } = await serve(t, () => ({ status: 200, body }));
+    const client = createApiClient({ baseUrl });
+
+    const result = await client.readSnapshots(SESSION.accessToken, WORKSPACE, SESSION_ID, LANE_ID);
+    assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+  }
+});
+
+test("a refused snapshot verb is typed by status and echoes nothing", async (t) => {
+  // Reviewing one's own snapshot: the server's answer is `forbidden`, and the
+  // client must not read the body that says so.
+  const { baseUrl } = await serve(t, () => ({
+    status: 403,
+    body: { code: "forbidden", message: `snapshot ${SNAPSHOT_ID}` },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.reviewSnapshot(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    SNAPSHOT_ID,
+  );
+
+  assert.equal(result.ok, false);
+  const failure = result.ok ? undefined : result.failure;
+  assert.equal(failure?.kind, "forbidden");
+  assert.equal(JSON.stringify(failure).includes(SNAPSHOT_ID), false);
+  assert.equal(JSON.stringify(failure).includes(SESSION.accessToken), false);
 });

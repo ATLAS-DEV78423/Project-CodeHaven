@@ -13,6 +13,9 @@ import {
   memoryManifestEntrySchema,
   providerIdSchema,
   type SessionId,
+  type SnapshotMetadata,
+  snapshotListResultSchema,
+  snapshotResultSchema,
   type WorkspaceRole,
 } from "@codehaven/contracts";
 
@@ -256,6 +259,55 @@ export type ApiClient = {
     laneId: string,
     after: number,
   ) => Promise<ApiResult<LaneEventReplay>>;
+  /**
+   * Reads one lane's snapshots, newest first.
+   *
+   * No `limit`: the route's own clamp is `SNAPSHOT_PAGE_LIMIT`, and asking for a
+   * number here would be a second clamp that can silently differ from the
+   * server's. The page is parsed by the contract's list schema, so a row this
+   * build cannot read — including one missing its review and apply evidence — is
+   * `malformed` rather than a row the surface would paint as "no reviewer".
+   */
+  readonly readSnapshots: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    laneId: string,
+  ) => Promise<ApiResult<readonly SnapshotMetadata[]>>;
+  /**
+   * Records that this device reviewed a snapshot.
+   *
+   * No body: the reviewer is the authenticated device, and the route accepts
+   * nothing else — a body that could name a reviewer could approve a snapshot on
+   * someone else's behalf.
+   */
+  readonly reviewSnapshot: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    laneId: string,
+    snapshotId: string,
+  ) => Promise<ApiResult<SnapshotMetadata>>;
+  /**
+   * Records that the target lane applied a snapshot locally.
+   *
+   * The body is the outcome the target lane observed: the lane it landed in,
+   * what the merge did, and which paths conflicted. The commits and the base are
+   * not repeated — the server already stores them from the publish, and a body
+   * that could restate them is a body that could disagree with the row.
+   */
+  readonly recordSnapshotApply: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    sourceLaneId: string,
+    snapshotId: string,
+    body: {
+      readonly targetLaneId: string;
+      readonly resultCode: "ok" | "conflicted";
+      readonly conflictedPaths: readonly string[];
+    },
+  ) => Promise<ApiResult<SnapshotMetadata>>;
   /**
    * Mints the credential the realtime stream connects with.
    *
@@ -676,6 +728,17 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
     return parsed === undefined ? failure("malformed") : { ok: true, value: parsed };
   };
 
+  /** A snapshot verb: both answer `{ snapshot }` and both refuse with a reason. */
+  const snapshotVerb = (
+    accessToken: string,
+    path: string,
+    body?: unknown,
+  ): Promise<ApiResult<SnapshotMetadata>> =>
+    requestParsed({ method: "POST", path, accessToken, body }, (value) => {
+      const parsed = snapshotResultSchema.safeParse(value);
+      return parsed.success ? parsed.data.snapshot : undefined;
+    });
+
   return {
     signIn: (credentials) =>
       requestParsed({ method: "POST", path: "/v1/auth/sign-in", body: credentials }, parseSession),
@@ -794,6 +857,34 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
           const page = laneEventReplaySchema.safeParse(value);
           return page.success ? page.data : undefined;
         },
+      ),
+
+    readSnapshots: (accessToken, workspaceId, sessionId, laneId) =>
+      requestParsed(
+        {
+          method: "GET",
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/snapshots`,
+          accessToken,
+        },
+        (value) => {
+          const page = snapshotListResultSchema.safeParse(value);
+          return page.success ? page.data.snapshots : undefined;
+        },
+      ),
+
+    reviewSnapshot: (accessToken, workspaceId, sessionId, laneId, snapshotId) =>
+      snapshotVerb(
+        accessToken,
+        `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/snapshots/${encodeURIComponent(snapshotId)}/review`,
+      ),
+
+    // The source lane, not the target: the snapshot lives under the lane that
+    // published it, and the lane it landed in travels in the body.
+    recordSnapshotApply: (accessToken, workspaceId, sessionId, sourceLaneId, snapshotId, body) =>
+      snapshotVerb(
+        accessToken,
+        `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(sourceLaneId)}/snapshots/${encodeURIComponent(snapshotId)}/apply`,
+        body,
       ),
 
     // No body: the workspace comes from the token's binding, and a body would be
