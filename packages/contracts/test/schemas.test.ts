@@ -50,6 +50,7 @@ const snapshotMetadata = {
   reviewedBy: null,
   appliedLaneId: null,
   appliedResult: null,
+  resolvedAt: null,
 };
 
 test("workspaceRoleSchema accepts the canonical workspace roles", () => {

@@ -98,6 +98,7 @@ const cases: { name: string; schema: z.ZodType; valid: unknown; invalid: unknown
       reviewedBy: null,
       appliedLaneId: null,
       appliedResult: null,
+      resolvedAt: null,
     },
     invalid: {
       snapshotId: UUID,
@@ -116,6 +117,7 @@ const cases: { name: string; schema: z.ZodType; valid: unknown; invalid: unknown
       reviewedBy: null,
       appliedLaneId: null,
       appliedResult: null,
+      resolvedAt: null,
       extra: true,
     },
   },

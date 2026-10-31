@@ -233,6 +233,7 @@ const snapshotMetadata = {
   reviewedBy: null,
   appliedLaneId: null,
   appliedResult: null,
+  resolvedAt: null,
 };
 
 const snapshotPayload = {
@@ -485,6 +486,7 @@ test("a snapshot result and a snapshot list carry metadata only", () => {
     reviewedBy: null,
     appliedLaneId: null,
     appliedResult: null,
+    resolvedAt: null,
   };
   assert.equal(snapshotResultSchema.safeParse({ snapshot }).success, true);
   assert.equal(snapshotListResultSchema.safeParse({ snapshots: [snapshot] }).success, true);

@@ -227,6 +227,9 @@ const SNAPSHOT = {
   reviewedBy: REVIEWER,
   appliedLaneId: OTHER_LANE,
   appliedResult: "ok",
+  // A clean apply, so nothing was resolved: `null`, not absent, because the
+  // server always knows the answer.
+  resolvedAt: null,
 } as const;
 
 const serve = async (
