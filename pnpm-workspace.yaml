@@ -3,6 +3,10 @@ packages:
   - "apps/*"
   - "tests/*"
 
-# esbuild ships a postinstall script that installs the platform binary.
+# esbuild and embedded-postgres download a platform binary in a postinstall
+# script. The list is per platform because pnpm only links the package this OS
+# installs, and `pnpm install --frozen-lockfile` fails on an unapproved one.
 allowBuilds:
   esbuild: true
+  "@embedded-postgres/linux-x64": true
+  "@embedded-postgres/windows-x64": true
