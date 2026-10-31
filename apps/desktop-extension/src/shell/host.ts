@@ -1,5 +1,6 @@
 import type { ContextPreviewPresentation } from "../session/context-preview.ts";
 import type { SecretStore } from "../session/credential.ts";
+import type { IncomingChangesPresentation } from "../session/incoming-changes.ts";
 import type { LaunchApprovalPresentation } from "../session/launch-approval.ts";
 import type { MissionControlPresentation } from "../session/mission-control.ts";
 import type { ExclusionStore } from "./exclusions.ts";
@@ -8,6 +9,7 @@ import type { ShellViewItem, StatusBarPresentation } from "./model.ts";
 export type {
   ContextPreviewPresentation,
   ExclusionStore,
+  IncomingChangesPresentation,
   MissionControlPresentation,
   ShellViewItem,
   StatusBarPresentation,
@@ -86,6 +88,17 @@ export interface ShellHost {
   setContextPreview(presentation: ContextPreviewPresentation): void;
   /** Brings the context preview view into focus. */
   revealContextPreview(): void;
+  /**
+   * Paints the incoming-changes view: what other lanes have published, what each
+   * one changes, and which of them this machine can apply.
+   *
+   * Optional while the view is not contributed, and honest about why: a host
+   * with no such view has nothing to paint, and the shell must not fail to
+   * start because a surface is missing. It becomes a required method in the same
+   * change that contributes the view — the UI lane's, per
+   * `docs/handoffs/2026-10-31-ui-lane.md` §3.
+   */
+  setIncomingChanges?(presentation: IncomingChangesPresentation): void;
   /** Shows an information message. */
   showInformation(message: string): void;
   /** Shows a warning message. */
