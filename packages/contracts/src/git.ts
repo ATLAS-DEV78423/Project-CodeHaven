@@ -329,7 +329,7 @@ export type SnapshotConflict = z.infer<typeof snapshotConflictSchema>;
 
 /**
  * What a caller publishes: the bridge's metadata minus the three ids the path
- * already names and minus `state`, which the server sets.
+ * already names and minus `state` and its evidence, which the server sets.
  *
  * Derived from `snapshotMetadataSchema` rather than restated, so a field added
  * to the metadata cannot be silently omitted from the publish body.
@@ -339,6 +339,11 @@ export const snapshotPublishPayloadSchema = snapshotMetadataSchema.omit({
   sessionId: true,
   laneId: true,
   state: true,
+  // The server sets the evidence, exactly as it sets `state`: a body that could
+  // name its own reviewer is a body that could approve itself.
+  reviewedBy: true,
+  appliedLaneId: true,
+  appliedResult: true,
 });
 
 /** The stored snapshot, after any transition. */

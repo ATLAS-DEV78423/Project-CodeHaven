@@ -83,6 +83,21 @@ export const snapshotMetadataSchema = z.strictObject({
   idempotencyKey: z.string().min(1).max(128),
   createdAt: isoTimestampSchema,
   state: z.enum(["local", "published", "reviewed", "applied", "merged", "conflicted"]),
+  /**
+   * The evidence each transition leaves behind.
+   *
+   * All three are null until the transition that sets them, and they are
+   * required-nullable rather than optional on purpose: the server always knows
+   * the answer, so an adapter that forgets one is a compile error rather than a
+   * row that silently reads as "no reviewer". `0016_snapshots.sql` is the
+   * authority on which states may carry which: `published` carries none,
+   * `applied`/`conflicted`/`merged` carry all of them, and `reviewed_by` can
+   * still be null on a reviewed row because a deleted user sets it to null —
+   * the `state` is the fact, the id is the attribution.
+   */
+  reviewedBy: userIdSchema.nullable(),
+  appliedLaneId: laneIdSchema.nullable(),
+  appliedResult: z.enum(["ok", "conflicted"]).nullable(),
 });
 
 export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>;

@@ -280,6 +280,11 @@ export class GitSnapshotManager {
         idempotencyKey: payload.idempotencyKey,
         createdAt,
         state: "local",
+        // A local snapshot has never left this machine: nobody has reviewed it
+        // and it has not been applied anywhere.
+        reviewedBy: null,
+        appliedLaneId: null,
+        appliedResult: null,
       },
       resultCode: "ok",
     });

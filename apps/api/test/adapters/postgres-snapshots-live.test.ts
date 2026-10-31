@@ -31,9 +31,9 @@ import { createPostgresSnapshotPort } from "../../src/adapters/postgres-snapshot
  * The load-bearing assertions are the transitions: `review` matches only
  * `published` and `recordApply` only `reviewed`, so a retry is told from a
  * conflict by the columns the UPDATE stamped — `reviewed_by`, `applied_lane_id`
- * and `applied_result`. Those columns are read back with SQL, because the wire
- * shape cannot carry them and an adapter that forgot to stamp one would still
- * answer the right word from the wrong evidence.
+ * and `applied_result`. Those columns are read back with SQL as well as through
+ * the wire: an adapter that forgot to stamp one would still answer the right
+ * word from the wrong evidence.
  *
  * WHAT IT DOES NOT CLAIM
  *
@@ -236,6 +236,9 @@ const publication = (scope: Scope, overrides: Record<string, unknown> = {}) => (
   idempotencyKey: `publish-${randomUUID()}`,
   createdAt: START,
   state: "published" as const,
+  reviewedBy: null,
+  appliedLaneId: null,
+  appliedResult: null,
   ...overrides,
 });
 
@@ -568,6 +571,49 @@ test("an ok apply records the applied state with its evidence", { skip: SKIP_REA
   });
   assert.equal(evidence?.applied_lane_id, scope.targetLaneId);
   assert.equal(evidence?.applied_result, "ok");
+});
+
+test("a review and an apply come back with their evidence", { skip: SKIP_REASON }, async () => {
+  // The read used to answer `state` and nothing else, which made "applied to my
+  // lane" and "applied elsewhere" the same row on the surface. These are the
+  // three columns 0016 stores and the wire used to drop.
+  const scope = await seed();
+  const port = createPostgresSnapshotPort(db());
+  const snapshot = publication(scope);
+  await port.publish({ metadata: snapshot as never });
+
+  const reviewed = await port.review({
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    laneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    reviewerId: scope.reviewerId,
+  });
+  assert.equal(reviewed?.status, "reviewed");
+  assert.equal(
+    reviewed?.status === "reviewed" ? reviewed.snapshot.reviewedBy : "",
+    scope.reviewerId,
+  );
+  // A publish carries none of the evidence, and says so rather than omitting it.
+  assert.equal(reviewed?.status === "reviewed" ? reviewed.snapshot.appliedLaneId : "", null);
+  assert.equal(reviewed?.status === "reviewed" ? reviewed.snapshot.appliedResult : "", null);
+
+  const applied = await port.recordApply({
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    sourceLaneId: scope.laneId,
+    snapshotId: snapshot.snapshotId,
+    targetLaneId: scope.targetLaneId,
+    resultCode: "ok",
+    conflictedPaths: [],
+  });
+  assert.equal(applied?.status, "recorded");
+  assert.equal(
+    applied?.status === "recorded" ? applied.snapshot.appliedLaneId : "",
+    scope.targetLaneId,
+  );
+  assert.equal(applied?.status === "recorded" ? applied.snapshot.appliedResult : "", "ok");
+  assert.equal(applied?.status === "recorded" ? applied.snapshot.reviewedBy : "", scope.reviewerId);
 });
 
 test("a lane in another workspace cannot publish into this one", {

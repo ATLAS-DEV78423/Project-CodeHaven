@@ -228,6 +228,9 @@ const snapshotMetadata = {
   idempotencyKey: "snapshot-1",
   createdAt: "2026-10-30T10:00:00.000Z",
   state: "local" as const,
+  reviewedBy: null,
+  appliedLaneId: null,
+  appliedResult: null,
 };
 
 const snapshotPayload = {
@@ -429,6 +432,18 @@ test("a publish payload refuses a state, a scope and a path", () => {
     snapshotPublishPayloadSchema.safeParse({ ...PUBLISHED, path: "src/index.ts" }).success,
     false,
   );
+  // The evidence is the server's to stamp: a body that could name its own
+  // reviewer is a body that could approve itself.
+  for (const evidence of [
+    { reviewedBy: "8f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55" },
+    { appliedLaneId: "6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55" },
+    { appliedResult: "ok" },
+  ]) {
+    assert.equal(
+      snapshotPublishPayloadSchema.safeParse({ ...PUBLISHED, ...evidence }).success,
+      false,
+    );
+  }
 });
 
 test("an apply record names its paths exactly when it is conflicted", () => {
@@ -465,6 +480,9 @@ test("a snapshot result and a snapshot list carry metadata only", () => {
     sessionId: "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
     laneId: "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
     state: "published",
+    reviewedBy: null,
+    appliedLaneId: null,
+    appliedResult: null,
   };
   assert.equal(snapshotResultSchema.safeParse({ snapshot }).success, true);
   assert.equal(snapshotListResultSchema.safeParse({ snapshots: [snapshot] }).success, true);

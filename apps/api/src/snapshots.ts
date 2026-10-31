@@ -43,9 +43,11 @@ import type {
  *
  * WHAT MAY TRAVEL
  *
- * `snapshotPublishPayloadSchema` is the metadata minus the path's three ids and
- * minus `state`: no source, no diff, no prompt, no path. The service stamps the
- * state the transition produces. A refused value is never echoed.
+ * `snapshotPublishPayloadSchema` is the metadata minus the path's three ids,
+ * minus `state` and minus the evidence `reviewedBy`/`appliedLaneId`/
+ * `appliedResult`: no source, no diff, no prompt, no path, and no self-review.
+ * The service stamps the state the transition produces, and a publish stamps
+ * the evidence as three nulls. A refused value is never echoed.
  */
 
 export type SnapshotRejection = "forbidden" | "not_found" | "invalid";
@@ -219,6 +221,12 @@ export const createSnapshotService = (options: SnapshotServiceOptions): Snapshot
         sessionId: input.sessionId,
         laneId: input.laneId,
         state: "published",
+        // The payload cannot name these, so the service says what is true of a
+        // snapshot that has just been published: nobody has reviewed it and it
+        // has not been applied anywhere.
+        reviewedBy: null,
+        appliedLaneId: null,
+        appliedResult: null,
       },
     });
     return settle(stored);

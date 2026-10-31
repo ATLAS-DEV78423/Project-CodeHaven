@@ -130,6 +130,11 @@ test("the lane's editor publishes, and the stored state is published", async () 
   assert.equal(result.ok, true);
   assert.equal(result.ok ? result.value.state : "", "published");
   assert.equal(result.ok ? result.value.authorId : "", EDITOR);
+  // A body cannot name its own evidence, so the service stamps what is true of
+  // a snapshot nobody has reviewed and nowhere has applied.
+  assert.equal(result.ok ? result.value.reviewedBy : "", null);
+  assert.equal(result.ok ? result.value.appliedLaneId : "", null);
+  assert.equal(result.ok ? result.value.appliedResult : "", null);
 });
 
 test("a viewer cannot publish", async () => {

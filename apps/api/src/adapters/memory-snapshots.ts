@@ -50,17 +50,6 @@ export const createMemorySnapshotPort = (options: {
   readonly now: () => Date;
 }): MemorySnapshotPort => {
   const rows: SnapshotMetadata[] = [];
-  // Who reviewed each row. The contract has no `reviewedBy`, so the adapter
-  // keeps the fact where the table keeps `reviewed_by`: alongside the row, not
-  // inside the wire shape every adapter must answer with.
-  const reviewers = new Map<SnapshotId, UserId>();
-  // What each applied row's apply recorded, mirroring the table's
-  // `applied_lane_id` and `applied_result` columns. A retry is a duplicate only
-  // when it names the same target and the same result.
-  const applications = new Map<
-    SnapshotId,
-    { readonly targetLaneId: LaneId; readonly resultCode: "ok" | "conflicted" }
-  >();
 
   const laneInScope = (
     workspaceId: WorkspaceId,
@@ -157,16 +146,19 @@ export const createMemorySnapshotPort = (options: {
     if (current.state === "reviewed") {
       // The same reviewer retrying is the idempotent case; anyone else meeting
       // an already-reviewed row is the conflict the contract names.
-      return reviewers.get(current.snapshotId) === input.reviewerId
+      return current.reviewedBy === input.reviewerId
         ? { status: "duplicate", snapshot: current }
         : { status: "conflict", reason: "already_reviewed" };
     }
     if (current.state !== "published") {
       return { status: "conflict", reason: "not_published" };
     }
-    const reviewed: SnapshotMetadata = { ...current, state: "reviewed" };
+    const reviewed: SnapshotMetadata = {
+      ...current,
+      state: "reviewed",
+      reviewedBy: input.reviewerId,
+    };
     rows[index] = reviewed;
-    reviewers.set(current.snapshotId, input.reviewerId);
     return { status: "reviewed", snapshot: reviewed };
   };
 
@@ -184,10 +176,8 @@ export const createMemorySnapshotPort = (options: {
     }
     const current = rows[index] as SnapshotMetadata;
     if (current.state === "applied" || current.state === "conflicted") {
-      const prior = applications.get(current.snapshotId);
-      return prior !== undefined &&
-        prior.targetLaneId === input.targetLaneId &&
-        prior.resultCode === input.resultCode
+      return current.appliedLaneId === input.targetLaneId &&
+        current.appliedResult === input.resultCode
         ? { status: "duplicate", snapshot: current }
         : { status: "conflict", reason: "already_applied" };
     }
@@ -197,12 +187,10 @@ export const createMemorySnapshotPort = (options: {
     const applied: SnapshotMetadata = {
       ...current,
       state: input.resultCode === "ok" ? "applied" : "conflicted",
+      appliedLaneId: input.targetLaneId,
+      appliedResult: input.resultCode,
     };
     rows[index] = applied;
-    applications.set(current.snapshotId, {
-      targetLaneId: input.targetLaneId,
-      resultCode: input.resultCode,
-    });
     return { status: "recorded", snapshot: applied };
   };
 

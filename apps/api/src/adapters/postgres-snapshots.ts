@@ -30,10 +30,10 @@ import { inWorkspace } from "./postgres-context.ts";
  * both). A row whose `session_id` is not the caller's is out of scope and the
  * answer is `undefined`, not a conflict. That read is not a second decision:
  * the update already decided, and the read explains it. The reviewed and
- * applied columns are read because the wire shape cannot carry them:
- * `reviewed_by`, `applied_lane_id` and `applied_result` are how this adapter
- * distinguishes a retry from a conflict, exactly as the memory adapter's
- * private maps do.
+ * applied columns are read because they are the evidence the transition
+ * stamped: `reviewed_by`, `applied_lane_id` and `applied_result` are how this
+ * adapter distinguishes a retry from a conflict, and they travel on the wire
+ * so a reader can tell "applied to my lane" from "applied to someone else's".
  *
  * WHY THE PUBLISH READS BEFORE IT WRITES
  *
@@ -82,6 +82,12 @@ const toMetadata = (row: SnapshotRow): SnapshotMetadata => ({
   idempotencyKey: row.idempotency_key,
   createdAt: row.created_at.toISOString(),
   state: row.state,
+  // The columns were always selected; they were dropped here. `?? null` because
+  // `pg` answers an absent column as `null` and a missing row as `undefined`,
+  // and the wire has exactly one spelling for "no reviewer".
+  reviewedBy: (row.reviewed_by as UserId | null) ?? null,
+  appliedLaneId: (row.applied_lane_id as LaneId | null) ?? null,
+  appliedResult: (row.applied_result as "ok" | "conflicted" | null) ?? null,
 });
 
 /**

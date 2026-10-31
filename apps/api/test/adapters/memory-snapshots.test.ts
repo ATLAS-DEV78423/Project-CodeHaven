@@ -36,6 +36,9 @@ const metadata = (overrides: Record<string, unknown> = {}) => ({
   idempotencyKey: "publish-1",
   createdAt: START.toISOString(),
   state: "published",
+  reviewedBy: null,
+  appliedLaneId: null,
+  appliedResult: null,
   ...overrides,
 });
 

@@ -47,6 +47,9 @@ const snapshotMetadata = {
   idempotencyKey: "idem-1",
   createdAt: "2026-10-19T10:00:00.000Z",
   state: "published",
+  reviewedBy: null,
+  appliedLaneId: null,
+  appliedResult: null,
 };
 
 test("workspaceRoleSchema accepts the canonical workspace roles", () => {
@@ -118,6 +121,42 @@ test("snapshotMetadataSchema rejects unknown states and short commits", () => {
     snapshotMetadataSchema.safeParse({ ...snapshotMetadata, baseCommit: "deadbeef" }).success,
     false,
   );
+});
+
+test("a stored snapshot carries the evidence its transitions left behind", () => {
+  // The three facts the read used to drop. A published snapshot has none of
+  // them, and that is `null`, not absent: the server always knows the answer.
+  const published = snapshotMetadataSchema.safeParse({
+    ...snapshotMetadata,
+    state: "published",
+    reviewedBy: null,
+    appliedLaneId: null,
+    appliedResult: null,
+  });
+  assert.equal(published.success, true);
+
+  // A reviewed row names its reviewer; an applied row names the lane it landed
+  // in and what the merge did. `applied_lane_id` is the only way a surface can
+  // tell "applied to my lane" from "applied to someone else's".
+  const applied = snapshotMetadataSchema.safeParse({
+    ...snapshotMetadata,
+    state: "applied",
+    reviewedBy: UUID,
+    appliedLaneId: UUID,
+    appliedResult: "ok",
+  });
+  assert.equal(applied.success, true);
+
+  // The evidence is required, not optional: a snapshot that omits it is a
+  // snapshot whose reader cannot answer the question this field exists for.
+  const { appliedResult: _dropped, ...withoutEvidence } = {
+    ...snapshotMetadata,
+    state: "applied" as const,
+    reviewedBy: UUID,
+    appliedLaneId: UUID,
+    appliedResult: "ok" as const,
+  };
+  assert.equal(snapshotMetadataSchema.safeParse(withoutEvidence).success, false);
 });
 
 test("isoTimestampSchema accepts UTC timestamps only", () => {
