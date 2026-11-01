@@ -1043,3 +1043,129 @@ Run `impeccable audit <route>` before a phase closes; its findings are ranked P0
 **Type consistency.** `renderToHtml` is defined in Task 3 and used unchanged in every later test. `AuthShell`'s `beam?: boolean` is introduced in Task 5 and not contradicted. `library.ts` is the single import point from Task 3 onward, so no page imports a vendored path directly.
 
 **One gap I am naming rather than hiding:** Task 4 may end with Bklit not adopted. If that happens, `StatCardLine`, `LiveLineChart` and `HeatmapChart` in Tasks 8 and 10 have no implementation, and the plan needs a follow-up task to hand-draw them. I have not written that task, because writing it now would be inventing detail for a path that may not be taken — but it is a known cost of the risk, not an omission.
+
+---
+
+## 10. Wiring: what changed when the pages became real
+
+The plan above builds the design artefact. This section records what happened when the front
+door was connected to a real identity provider, because three of its decisions did not survive
+contact and one of them was wrong on purpose.
+
+### 10.1 Hash routing was a preview convenience, and it had to go
+
+The router used `#/sign-in` because a built page opened from the filesystem needs no server to
+route. That property was only ever useful to the preview. A shipped app needs the opposite: an
+invitation link, a Supabase confirmation redirect, and a reload on `/settings/members` all have to
+reach the same page, and a server has no fallback for a fragment.
+
+`lib/router.ts` now uses `pushState` plus **one delegated click listener**, so the 14 `<a href>`
+sites became `/path` and no `Link` component had to be threaded through the pages or the vendored
+blocks. `base` went `./` → `/`: a relative base resolves `./assets/x.js` against
+`/settings/members`.
+
+**The lesson is about the test, not the router.** Four tests pinned the hash form
+(`href="#/settings/audit"`). They passed for as long as the wrong behaviour was the behaviour —
+which is what a pinning test does. They were updated, not deleted, because what they assert
+(settings nav reaches its sections) is still worth asserting.
+
+### 10.2 The pages call a module, not a prop
+
+Every auth page is a **module-level client call on submit**, with no props, no context and no
+provider. Two reasons, and the second is the one that decided it:
+
+1. `renderToStaticMarkup` is how the studio tests pages. A page that reads a context would need a
+   provider in every test, and 81 tests would grow a wrapper.
+2. The studio is still the design artefact. Without a provider its forms simply fail, which is an
+   honest state for a preview — the alternative, a mock that "succeeds", is a preview that lies.
+
+`lib/session.ts` is the whole client contract and it names no provider. The browser calls
+`/bff/auth/*`; Supabase, its key and its token format stop at the BFF.
+
+### 10.3 `apps/web` imports the studio; it does not copy it
+
+One copy of each surface, so the screenshot in the review and the page in production cannot
+drift. Three things make that work and each is load-bearing:
+
+| Setting | Why |
+|---|---|
+| `resolve.dedupe: ["react", "react-dom"]` | the studio has its own npm tree; two Reacts means every hook throws |
+| `server.fs.allow: [repoRoot]` | the studio source is a sibling, and Vite refuses to serve outside the root |
+| `@source "../../../design/studio/src"` in `app.css` | Tailwind scans from the Vite root; without this it emits **no utilities at all** and the page renders unstyled |
+
+`apps/web` is deliberately **outside the pnpm workspace** (`!apps/web`). Adding it would force a
+`pnpm install`, and that install re-verifies and prunes the hand-made `node_modules` junctions this
+repository depends on. It installs with npm, like the studio.
+
+### 10.4 Two defects the live probes found
+
+Neither was visible from the type system, and both were the API lying about what happened:
+
+- **Wrong credentials answered `400`**, because that is what GoTrue says. A client branching on
+  status reads 400 as "malformed form". Known codes now carry their real status — `invalid_credentials`
+  and `email_not_confirmed` are 401, `user_already_exists` 409, `weak_password` 422 — and a rate
+  limit stays 429, because the page has a state for it.
+- **A down `apps/api` answered `500`**, which says this server is broken. It is `502 api_unreachable`.
+  The thing that failed is named.
+
+### 10.5 What was proven, and what was not
+
+Proven against the live project, in a real browser, by driving the actual form over the DevTools
+protocol (`apps/web/drive.mjs` — no Playwright, no dependency):
+
+```
+sign-up  → 201 verification_required → /verify-email?email=…
+sign-in, unconfirmed     → "Confirm your address first — the link is in your inbox."
+sign-in, unknown account → "That email and password do not match an account."
+cookieVisible: true      → the page reads ch_csrf and the request carries it
+```
+
+**Not proven: the confirmation step itself.** `mailer_autoconfirm` is false on this project, so
+completing it needs the token from the email, which is not readable from here.
+`POST /bff/auth/verify-email` is tested against an injected port and calls GoTrue's OTP path — and
+that has a consequence for configuration:
+
+> The Supabase email template must carry **`{{ .Token }}`**, not only `{{ .ConfirmationURL }}`.
+> The URL form lands on `SITE_URL` with the session in the fragment, which hands the browser the
+> token this whole design exists to keep away from it.
+
+**Still open, and it is architectural, not a task:** a Supabase identity is not an `apps/api` user
+id. The BFF forwards the access token and `apps/api` answers 401 — the honest answer until a route
+verifies it. Until that route exists, `/` can only resolve *signed in* vs *signed out*; it cannot
+resolve *in a workspace*.
+
+### 10.6 Gates at the time of writing
+
+| Gate | Result |
+|---|---|
+| `apps/bff` tests | **31 / 31** |
+| studio tests | **81 / 81** |
+| `tsc --build` (root), `tsc -p tsconfig.test.json` | 0 errors |
+| `apps/web` typecheck, both bundles | clean, both build |
+| `biome check --formatter-enabled=false` | clean over the touched trees |
+| repo suite (Windows) | **1999 tests — 1853 pass, 54 fail, 92 skip**; all 54 in `apps/local-agent-bridge` (37 `EACCES`, 5 `EPERM`, SIGKILL/mode), **0 in any tree this work touched** |
+
+### 10.7 Running it
+
+```bash
+cd apps/web && npm install && npm run build     # the product bundle, into apps/web/dist
+cp apps/bff/.env.example apps/bff/.env.local    # then fill in SUPABASE_URL and the publishable key
+node --env-file=apps/bff/.env.local apps/bff/src/main.ts
+# open http://127.0.0.1:4300
+```
+
+The BFF serves the bundle and the API from one origin, which is the whole reason it exists —
+`apps/api` sends no CORS headers. `npm run dev` in `apps/web` gives a hot-reloading app on Vite's
+port; point it at a running BFF and the cookies still work, because both are `127.0.0.1`.
+
+To check the browser half without a human, with the BFF running:
+
+```bash
+node apps/bff/src/main.ts &                              # or in its own terminal
+chrome --headless=new --remote-debugging-port=9222 about:blank &
+cd apps/web && npm run drive -- http://127.0.0.1:4300/sign-in you@example.com a-password
+```
+
+It fills the form by `autocomplete` rather than by index — sign-up has four fields and sign-in has
+two, and an index-based fill silently puts the password in the surname box. It was written that
+way after it did exactly that.
