@@ -1,0 +1,8 @@
+@import "../../../design/studio/src/styles.css";
+
+/*
+ * Tailwind detects sources from the Vite project root, which is `apps/web`. Every
+ * class in this app is written in the studio, so the studio has to be named or
+ * the build emits no utilities at all and the page renders unstyled.
+ */
+@source "../../../design/studio/src";

@@ -1,0 +1,164 @@
+/* Vendored from react-bits. MIT.
+ * source: DavidHDev/react-bits — public/r/CallChip-JS-CSS.json
+ * The done wash is a background colour over the fill; nothing clips or
+ * blurs. Only opacity, transform and background-color transition. */
+
+.call-chip {
+  --cc-size: 30px;
+  --cc-font: 13px;
+  --cc-pad: 11px;
+  --cc-gap: 7px;
+  --cc-radius: 10px;
+  --cc-color: currentColor;
+  --cc-surface: var(--color-ink-800);
+  --cc-progress: currentColor;
+  --cc-progress-pct: 8%;
+  --cc-done: var(--color-success);
+  --cc-error: var(--color-danger);
+  --cc-wash-pct: 14%;
+  --cc-expected: 2500ms;
+  --cc-ease: cubic-bezier(0.2, 0.6, 0.2, 1);
+
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cc-gap);
+  box-sizing: border-box;
+  height: var(--cc-size);
+  padding: 0 var(--cc-pad);
+  border-radius: var(--cc-radius);
+  overflow: hidden;
+  background: var(--cc-surface);
+  color: var(--cc-color);
+  font-size: var(--cc-font);
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: transform 120ms var(--cc-ease);
+}
+
+.call-chip[data-status="error"] {
+  cursor: pointer;
+}
+
+.call-chip[data-pressed] {
+  transform: scale(0.97);
+}
+
+.call-chip__fill {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--cc-progress) var(--cc-progress-pct), transparent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  pointer-events: none;
+  transition: background-color 180ms var(--cc-ease);
+}
+
+.call-chip[data-status="running"] .call-chip__fill {
+  transition:
+    transform var(--cc-expected) linear,
+    background-color 180ms var(--cc-ease);
+}
+
+.call-chip[data-status="done"] .call-chip__fill {
+  background: color-mix(in srgb, var(--cc-done) var(--cc-wash-pct), transparent);
+}
+
+.call-chip[data-status="error"] .call-chip__fill {
+  background: color-mix(in srgb, var(--cc-error) var(--cc-wash-pct), transparent);
+}
+
+.call-chip__slot {
+  position: relative;
+  flex: none;
+  width: calc(var(--cc-font) + 2px);
+  height: calc(var(--cc-font) + 2px);
+  overflow: hidden;
+}
+
+.call-chip__glyph {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transform: translateY(70%);
+  transition:
+    opacity 180ms var(--cc-ease),
+    transform 180ms var(--cc-ease);
+}
+
+.call-chip__glyph[data-state="in"] {
+  opacity: 1;
+  transform: none;
+}
+
+.call-chip__glyph[data-state="out"] {
+  transform: translateY(-70%);
+}
+
+.call-chip[data-status="done"] .call-chip__glyph[data-state="in"] {
+  color: var(--cc-done);
+}
+
+.call-chip[data-status="error"] .call-chip__glyph[data-state="in"] {
+  color: var(--cc-error);
+}
+
+.call-chip__name,
+.call-chip__arg,
+.call-chip__timer {
+  position: relative;
+}
+
+.call-chip__name {
+  font-weight: 500;
+}
+
+.call-chip__arg {
+  opacity: 0.72;
+}
+
+.call-chip__timer {
+  min-width: 6ch;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  opacity: 0.5;
+}
+
+.call-chip__retry {
+  position: absolute;
+  inset: -5px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cc-radius);
+  background: transparent;
+  appearance: none;
+  cursor: pointer;
+  outline: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.call-chip__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call-chip__glyph {
+    transform: none;
+  }
+
+  .call-chip[data-pressed] {
+    transform: none;
+  }
+}

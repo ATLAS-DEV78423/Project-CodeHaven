@@ -146,9 +146,13 @@ export {
   type VerifyEmailResult,
 } from "./credentials/accounts.ts";
 export {
+  createFileEmailPort,
   createRecordingEmailPort,
+  createResendEmailPort,
+  type FileEmailPort,
   normalizeEmail,
   type RecordingEmailPort,
+  type ResendOptions,
 } from "./credentials/email.ts";
 export {
   generateOtpCode,

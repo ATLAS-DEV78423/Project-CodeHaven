@@ -17,6 +17,7 @@ export type AuditAction =
   | "invite.revoke"
   | "member.remove"
   | "member.add"
+  | "member.role.update"
   | "workspace.create"
   | "repository.link"
   | "session.create"

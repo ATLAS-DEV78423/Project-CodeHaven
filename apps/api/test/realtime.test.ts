@@ -404,6 +404,7 @@ test("a membership that disappears between authentication and the mint is refuse
       return reads === 1 ? store.findMembership(userId, workspaceId) : undefined;
     },
     listOwners: (workspaceId) => store.listOwners(workspaceId),
+    listMemberships: (workspaceId) => store.listMemberships(workspaceId),
   };
   const api = await startApi(t, SECRET, vanishing);
   const session = await mintSession(api, { workspaceId: WORKSPACE, role: "editor" });

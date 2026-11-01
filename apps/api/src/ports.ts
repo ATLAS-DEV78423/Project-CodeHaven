@@ -76,6 +76,8 @@ export type StoredMembership = {
   readonly workspaceId: WorkspaceId;
   readonly role: WorkspaceRole;
   readonly removedAt?: string;
+  /** When the row was created, when the store knows. The members list shows it. */
+  readonly createdAt?: string;
 };
 
 /**
@@ -112,6 +114,19 @@ export type TokenPort = {
   readonly bindDevice: (
     deviceId: DeviceId,
     binding: { readonly workspaceId: WorkspaceId; readonly role: WorkspaceRole },
+  ) => Promise<void>;
+  /**
+   * Rewrite the role snapshot on every device this user holds in one workspace.
+   *
+   * `authenticate` builds the actor from the device row, so a role change that
+   * did not touch these rows would leave a demoted member with their old
+   * permissions until they signed in again — the defect the role-change route
+   * would otherwise make real.
+   */
+  readonly updateRoleForUser: (
+    userId: UserId,
+    workspaceId: WorkspaceId,
+    role: WorkspaceRole,
   ) => Promise<void>;
   /**
    * Replace the device's token pair, but only if the row still carries the
@@ -152,6 +167,13 @@ export type MembershipPort = {
    * someone who has no access to the memory it names.
    */
   readonly listOwners: (workspaceId: WorkspaceId) => Promise<readonly UserId[]>;
+  /**
+   * Every live membership in one workspace, oldest first.
+   *
+   * A removed row is not a member, so it is excluded here rather than filtered
+   * by the route: two places that decide who is a member is one too many.
+   */
+  readonly listMemberships: (workspaceId: WorkspaceId) => Promise<readonly StoredMembership[]>;
 };
 
 /**
@@ -169,6 +191,17 @@ export type MembershipWritePort = {
     userId: UserId,
     workspaceId: WorkspaceId,
     at: string,
+  ) => Promise<void>;
+  /**
+   * Change one live membership's role.
+   *
+   * Only a live row moves: a removed member has no role to change, and the route
+   * answers `not_found` for one, so this deliberately does not resurrect a row.
+   */
+  readonly updateRole: (
+    userId: UserId,
+    workspaceId: WorkspaceId,
+    role: WorkspaceRole,
   ) => Promise<void>;
 };
 
@@ -482,6 +515,14 @@ export type StoredChallenge = {
  */
 export type AccountPort = {
   readonly findByNormalizedEmail: (normalizedEmail: string) => Promise<StoredAccount | undefined>;
+  /**
+   * One account by id.
+   *
+   * A session carries a user id and never an address, so this is the only way a
+   * signed-in request can read its own profile without the client supplying the
+   * address — which would be a client-supplied identity.
+   */
+  readonly findById: (userId: UserId) => Promise<StoredAccount | undefined>;
   readonly createAccount: (input: {
     readonly userId: UserId;
     readonly normalizedEmail: string;
@@ -489,6 +530,19 @@ export type AccountPort = {
     readonly at: string;
   }) => Promise<StoredAccount>;
   readonly markEmailVerified: (userId: UserId, at: string) => Promise<StoredAccount>;
+  /**
+   * Replace the one profile field the API owns.
+   *
+   * `displayName` is the only editable field: the address is the identity and
+   * `avatar_url` has no upload path, so neither is written here. A missing row
+   * is answered by throwing, the way `markEmailVerified` does — a session always
+   * implies an account, so it is unreachable through the route.
+   */
+  readonly updateProfile: (input: {
+    readonly userId: UserId;
+    readonly displayName: string;
+    readonly at: string;
+  }) => Promise<StoredAccount>;
 };
 
 /**

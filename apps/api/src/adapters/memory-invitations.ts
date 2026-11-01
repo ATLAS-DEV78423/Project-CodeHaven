@@ -114,6 +114,16 @@ export const createMemoryMembershipWritePort = (
     }
     memberships.set(key, { ...current, removedAt: at });
   },
+  updateRole: async (userId, workspaceId, role) => {
+    const key = membershipKey(userId, workspaceId);
+    const current = memberships.get(key);
+    // Only a live row moves. The route answers `not_found` for a removed or
+    // unknown member, so silently doing nothing here is the same answer.
+    if (current === undefined || current.removedAt !== undefined) {
+      return;
+    }
+    memberships.set(key, { ...current, role });
+  },
 });
 
 /** An `AuditPort` that appends to one array: append-only by construction. */

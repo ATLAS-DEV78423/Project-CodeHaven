@@ -52,6 +52,14 @@ export class IdentityConfigurationRefused extends Error {
 
 const SHORT_KEY_MESSAGE = `the ${HMAC_KEY_VARIABLE} environment variable must be at least ${MIN_HMAC_KEY_LENGTH} characters`;
 
+/** The variable the trusted peer presents on `POST /v1/auth/federated` (ADR-0010). */
+const FEDERATION_KEY_VARIABLE = "CODEHAVEN_FEDERATION_KEY";
+
+/** A compared secret gets the same floor as a hashed one; see `federationKeyOf`. */
+const MIN_FEDERATION_KEY_LENGTH = 32;
+
+const SHORT_FEDERATION_KEY_MESSAGE = `the ${FEDERATION_KEY_VARIABLE} environment variable must be at least ${MIN_FEDERATION_KEY_LENGTH} characters`;
+
 /**
  * The recorder is the only delivery port in this tree, and it is a lie outside
  * development: a code it "sends" lands in an array and nowhere else. Wiring it
@@ -103,4 +111,30 @@ export const identityPortsOf = (options: {
     email: options.email,
     hmacKey,
   };
+};
+
+/**
+ * The key a trusted peer presents to mint a session (ADR-0010).
+ *
+ * Same three rules as the HMAC key, for the same reasons: blank is absent (the
+ * federated route answers `unsupported`), short is a refusal rather than a
+ * weaker secret, and no message here ever echoes the value. The length floor is
+ * the same 32 because the key is compared, not hashed: a short one is not
+ * brute-forced, it is simply not a secret worth the name.
+ *
+ * This key is the whole authorization on `POST /v1/auth/federated` — a peer
+ * holding it can mint a session for any address — so it must live only in the
+ * environment of the process that legitimately needs it.
+ */
+export const federationKeyOf = (
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined => {
+  const key = env[FEDERATION_KEY_VARIABLE];
+  if (key === undefined || key.trim() === "") {
+    return undefined;
+  }
+  if (key.length < MIN_FEDERATION_KEY_LENGTH) {
+    throw new IdentityConfigurationRefused(SHORT_FEDERATION_KEY_MESSAGE);
+  }
+  return key;
 };

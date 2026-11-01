@@ -10,6 +10,7 @@
     { "path": "packages/db" },
     { "path": "apps/local-agent-bridge" },
     { "path": "apps/api" },
+    { "path": "apps/bff" },
     { "path": "apps/desktop-extension" }
   ]
 }

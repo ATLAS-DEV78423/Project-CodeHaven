@@ -210,6 +210,8 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
+  apps/bff: {}
+
   apps/desktop-extension:
     dependencies:
       '@codehaven/agent-core':
