@@ -43,7 +43,7 @@ Five things this bundle does **not** claim — the full list is §12:
 | Item | Result |
 |---|---|
 | OS | Windows 11, Git Bash, commands run from the repository root |
-| Node | **`v24.19.0`** — note this is **not** the `v22.22.2` baseline in `AGENTS.md` §3; the numbers here are Node 24 numbers |
+| Node | **`v24.19.0`** — the same version `AGENTS.md` §3 records now; the numbers here are Node 24 numbers |
 | `DATABASE_URL` | **unset** in the shell — no Postgres was available for any run in this bundle |
 | Editor / display | none used |
 | Working copy | **CRLF** (`core.autocrlf=true`), the index is LF. `pnpm format:check` over the working copy reports the whole tree; that is the trap in `AGENTS.md` §6.3, not a defect, and no formatter was run over the tree |
@@ -164,22 +164,22 @@ $ pnpm typecheck
 exit 0
 
 $ pnpm lint
-exit 0 (468 files)
+exit 0 (405 files)
 
 $ node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"
-# tests 2153
-# pass 1985
-# fail 55
-# cancelled 0
-# skipped 113
+ℹ tests 2153
+ℹ pass 1985
+ℹ fail 55
+ℹ cancelled 0
+ℹ skipped 113
 exit 1
 
 $ node --test "tests/integration/**/*.test.ts"
-# tests 62
-# pass 48
-# fail 14
-# cancelled 0
-# skipped 0
+ℹ tests 62
+ℹ pass 48
+ℹ fail 14
+ℹ cancelled 0
+ℹ skipped 0
 exit 1
 ```
 
@@ -192,6 +192,12 @@ The integration suite's 14 failures are all in the two live-bridge suites —
 integration file fails.
 
 ## 6. The 55 unit failures, by file and by cause
+
+Both tables below are the output of
+`.superpowers/sdd/2026-11-01-lane-landing/classify_final.py` over the capture
+`tap-final.txt`, written to `classification-final.txt` beside it. **Both live in this slice's
+scratch tree, which `.gitignore` excludes** — a clone has neither, so the tables are reproduced
+here and the classifier is what produced them.
 
 By the file each failure came from:
 
@@ -210,7 +216,7 @@ By the cause, re-measured one by one:
 ```text
 37  unix-domain-socket listen EACCES
  5  symlink EPERM (no Developer Mode — AGENTS.md §6.1)
- 5  timeouts downstream of a socket that never bound
+ 5  the bridge never started (it never printed its session file)
  4  POSIX file mode 666 vs 700/600
  3  signal escalation
  1  Windows rmSync in an `after` hook
@@ -275,8 +281,13 @@ HEAD 49627ee8 (after)   →  Found 0 errors
 `DIFFERENT=0`). Byte-identity with the formatter's own output means no edit can be hiding inside a
 re-wrap.
 
+That gate compares the **staged** blobs against `HEAD`, so it is a staging-time measurement and
+nothing more: re-run it now, with nothing staged, and it compares an empty set and prints
+`BYTE_IDENTICAL=0`. The claim that survives into the commit is the format-gate measurement —
+17 errors before, 0 after — and the 17 files are named in the table above.
+
 The unit suite after the formatting is **identical** to the suite before it: tests 2153, pass 1985,
-fail 55, cancelled 0, skipped 113 — the same 55 failures in the same six files. `tsc --build
+fail 55, cancelled 0, skipped 113 — the same 55 failures in the same five files. `tsc --build
 --force` and `tsc -p tsconfig.test.json` both exit 0 on the committed tree. The probe commit after it
 (`69c4c0b1`) did not reopen the gate: the same measurement over `69c4c0b1` is `BIOME_EXIT=0`,
 `Checked 405 files … No fixes applied`.
@@ -305,12 +316,16 @@ blobs, removed the `"!design/studio"` exclusion, and ran Biome over them: **148 
 `apps/web` (10 tracked files — the manifest, its lockfile and 8 source/config files) is in the same
 position, by the `!apps/web` exclusion in `pnpm-workspace.yaml`.
 
-### A 569-line live Postgres suite that has never executed
+### A 569-line live Postgres suite that has never executed on this branch
 
 `apps/api/test/adapters/postgres-identity-live.test.ts` is 569 lines, and every test in it carries
 `skip: SKIP_REASON`, where `SKIP_REASON = !DATABASE_URL && "DATABASE_URL is not set; no Postgres is
 available here"`. There is no `DATABASE_URL` on this machine, so it **skipped** in the unit run
 measured above.
+
+**The UI lane did run it, in its own tree, before the merge** —
+`docs/superpowers/plans/2026-10-31-ui-all-surfaces.md` §11.3 records its cases passing against a real
+Postgres there. **This branch has never run it.**
 
 **CI does set `DATABASE_URL`.** So this suite — including its federated sign-in cases — will execute
 **for the first time** on this branch, in CI, on a branch nobody has run against a database. This is
@@ -416,7 +431,7 @@ is quoted.
 |---|---|---|
 | The two lanes are one branch | **measured** | `git log -1 --format='%H %P' fb85e2c2` — parents `0ae13c51` and `3a842697`, merge base `73c53eb7`, 189 files changed |
 | The merged tree compiles | **pass** | `pnpm typecheck` → exit 0; `tsc --build --force` and `tsc -p tsconfig.test.json` exit 0 |
-| The merged tree lints clean | **pass** | `pnpm lint` → exit 0 over 468 files |
+| The merged tree lints clean | **pass** | `pnpm lint` → exit 0 over 405 files |
 | The lockfile gained one importer and nothing else | **measured** | `git diff 0ae13c51 fb85e2c2 -- pnpm-lock.yaml` → `+  apps/bff: {}` and nothing else |
 | The conflict set was three files, not the two the plan named | **measured** | `git merge-tree --write-tree 0ae13c51 3a842697` — conflicts in `adapters/memory.ts`, `adapters/postgres.ts`, `ports.ts`; `server.ts` and `main.ts` auto-merged |
 | Both sides survived the conflicts | **measured** | `listOwners` and `listMemberships` both in `ports.ts` and in both adapters |
@@ -441,7 +456,7 @@ is quoted.
    live on this machine on 2026-11-01 (§9). The two must stay apart — a green OpenCode probe is not
    "the providers work".
 3. **The UI has not been validated.** The web front door (`design/studio`, `apps/web`, `apps/bff`)
-   exists, and the UI lane drove its pages in a real browser over the DevTools protocol
+   exists, and the UI lane drove its pages in headless Chrome over the DevTools protocol
    (`docs/superpowers/plans/2026-10-31-ui-all-surfaces.md` §10.5 and §11.3, `apps/web/drive.mjs` and
    `apps/web/drive-signup.mjs`). But **no person has confirmed what it renders**, and **no browser
    session was part of this merge's evidence** — the merge's evidence is typecheck, lint, the unit
@@ -455,11 +470,12 @@ is quoted.
    `tsc --build`, not `pnpm test`, not `pnpm install`. The exclusion is load-bearing: lifting the
    Biome exclusion today produces 148 diagnostics across 11 files. Whatever CI says about this branch
    is a statement about the workspace packages only.
-6. **A 569-line live Postgres suite has never executed.**
+6. **A 569-line live Postgres suite has never executed on this branch.**
    `apps/api/test/adapters/postgres-identity-live.test.ts` skipped in the run measured here (no
-   `DATABASE_URL` on this machine). CI *does* set `DATABASE_URL`, so it will run there **for the
-   first time** — including its federated sign-in cases — on a branch nobody has run against a
-   database.
+   `DATABASE_URL` on this machine). It **did** run against a real Postgres in the UI lane's own tree
+   before the merge — `docs/superpowers/plans/2026-10-31-ui-all-surfaces.md` §11.3 records its cases
+   passing there — but this branch has never run it. CI *does* set `DATABASE_URL`, so it will execute
+   here **for the first time** — including its federated sign-in cases.
 7. **The 55 unit failures are a platform class, not a proof of correctness.** They pass on Linux;
    that is a claim about the platform, and this bundle does not re-establish the Linux run.
 8. **The merge is a Git-level integration.** It does not prove the two lanes work *together* at
@@ -506,9 +522,13 @@ git diff --stat 0ae13c51 fb85e2c2 -- apps/local-agent-bridge/src/ apps/local-age
 grep -c 'authenticate(request, { tokens })' apps/api/src/server.ts   # 0
 grep -c 'authenticateRequest(request)' apps/api/src/server.ts         # 27
 
-# the format gate, on blobs rather than on the CRLF working copy
-.superpowers/sdd/2026-11-01-lane-landing/blobfmt.sh HEAD
-.superpowers/sdd/2026-11-01-lane-landing/indexfmt.sh
+# the format gate, on blobs rather than on the CRLF working copy.
+# The harness scripts live in .superpowers/, which .gitignore excludes, so a
+# clone does not have them. This is the same gate, by hand:
+REPO="$PWD"; TMP="$(mktemp -d)"
+git -c core.autocrlf=false archive --format=tar HEAD | tar -x -C "$TMP"
+git cat-file blob HEAD:biome.json > "$TMP/biome.json"
+( cd "$TMP" && "$REPO/node_modules/.bin/biome" check --linter-enabled=false --formatter-enabled=true . )
 
 # the live probe (spends nothing but does start a real provider)
 node --test packages/agent-core/test/opencode-live.ts
@@ -525,3 +545,6 @@ A count that differs is a finding. Record it with the OS, the Node version, and 
 
 The scripts in `.superpowers/sdd/2026-11-01-lane-landing/` are the measurement harness, not part of
 the product; they are quoted here so a reader can re-run the same gate rather than trust a number.
+**They are not in the repository** — `.gitignore` excludes `.superpowers/`, so a clone has no
+`blobfmt.sh`, no `indexfmt.sh` and no `format-identity.sh`. The commands above are the gate; the
+scripts were how it was measured here.

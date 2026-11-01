@@ -42,30 +42,30 @@ launch that consumes a ready lane-start handoff.
 | API routes | **67** route cases over **55** distinct paths — both counts are in `apps/api/src/server.ts`, and they are two different things |
 | Migrations | **18** (RLS on every tenant table) |
 | Test files | **179** (167 in packages+apps, 12 in `tests/`) |
-| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, measured 2026-11-01 at `69c4c0b1` (the merged tree)** | **2153 — 1985 pass, 55 fail, 0 cancelled, 113 skip** |
+| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, measured 2026-11-01 at `fb85e2c2` (the merged tree)** | **2153 — 1985 pass, 55 fail, 0 cancelled, 113 skip** |
 | Unit suite — **Windows, Node `v22.22.2`, no `DATABASE_URL`, measured 2026-10-31 at `f8ec0994` (S3a)** | **1937 — 1792 pass, 55 fail, 0 cancelled, 90 skip** |
 | Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, per directory, measured 2026-10-31 at `1a1a6b82`** | **1927 — 1783 pass, 54 fail, 0 cancelled, 90 skip** |
 | Unit suite — **prior measurement, Windows, Node `v24.19.0`, per directory, 2026-10-31 at `3558b64e`** | **1922 — 1780 pass, 54 fail, 0 cancelled, 88 skip** |
 | Unit suite — **prior baseline, Windows, Node `v24.19.0`, per directory, 2026-10-30** | **1860 — 1728 pass, 54 fail, 0 cancelled, 78 skip** |
 | Unit suite — **prior baseline, Windows, Node `v22.22.2`, single glob, `2d646580`** | **1787 — 1659 pass, 51 fail, 0 cancelled, 77 skip** |
-| The 54 failures | the 51 documented socket/POSIX failures **plus three new socket-dependent wire tests** for B.5 (`server.test.ts` ×2, `client.test.ts` ×1), which pass only on Linux |
+| The 54 failures (the two 2026-10-31 rows) | the 51 documented socket/POSIX failures **plus three new socket-dependent wire tests** for B.5 (`server.test.ts` ×2, `client.test.ts` ×1), which pass only on Linux |
 | Unit suite — **Linux, no `DATABASE_URL`, branch `e8.2-first-watched-run`** | **1787 — 1710 pass, 0 fail, 77 skip** (2026-10-29, node `v26.7.0`); not re-run at this head |
 | Unit suite — **Linux, `DATABASE_URL` set (Docker PostgreSQL 16)** | **1787 — 1785 pass, 1 fail, 1 skip** (2026-10-29), the failure being the known isolation one in `packages/db/test/migrations.test.ts`, which is **25/25 alone on a fresh database** (§3.2) |
 | Integration — **Linux, `DATABASE_URL` set** | **60 — 60 pass** (2026-10-29) |
 | Live adapters — **Windows, `DATABASE_URL` set** | **121 — 121 pass, 0 fail** (2026-10-28) |
 | Live provider probe — **Windows, Node `v24.19.0`, 2026-11-01 at `69c4c0b1`** | **OpenCode 2.0.32: 2 — 2 pass, 0 fail** (`node --test packages/agent-core/test/opencode-live.ts`, 26.5 s). **Codex and Claude: no model call made.** The limits are in §2.1 |
-| Integration — **Windows** | 60 — 46 pass, 14 fail (the Unix socket) |
+| Integration — **Windows** | 62 — 48 pass, 14 fail (the Unix socket) |
 | Integration — **Linux CI** | 60 — 60 pass |
 | Editor-hosted smoke tests | **4 — pass under Xvfb in CI** |
 | CI | **not re-run on this merge** — the last green run is `40262947619`, `40263288036`, on an earlier commit; **not a required check**. The branch merged into `main` at `f51694cf`; the wave after that is on `cp5.7-lane-manifest` and has not been pushed |
-| ADRs / evidence bundles | 9 / **16** |
+| ADRs / evidence bundles | 10 / **22** |
 | MVP by scope | **~55%** — and **0% demonstrated end to end** |
 
 **The unit-suite rows are the same command on different platforms, and that is the point.** Earlier
 versions of this table printed one number without saying where it came from, which is how four
-documents ended up disagreeing (§7.1 of `progress.md`). The 51 Windows failures are the documented
-bridge/socket/POSIX class — the Unix domain socket answering `EACCES`, POSIX modes, symlinks — and
-the same tests pass on Linux: 1659 + 51 = 1710. **0 cancelled** is this wave's change: the nine
+documents ended up disagreeing (§7.1 of `progress.md`). The 51 Windows failures of the `2d646580`
+baseline row are the documented bridge/socket/POSIX class — the Unix domain socket answering
+`EACCES`, POSIX modes, symlinks — and the same tests pass on Linux: 1659 + 51 = 1710. **0 cancelled** is this wave's change: the nine
 `cancelled` were a `timer.unref()`ed deadline in `packages/agent-core/test/opencode.test.ts`, and
 they were a pending promise, not a pass (§6.39).
 
@@ -79,10 +79,10 @@ they were a pending promise, not a pass (§6.39).
 
 - [P] `packages/contracts` — the wire-shape authority: zod schemas for identity, sessions, plan,
       activity, comments, presence, memory, memory events, coordination, agent capabilities, bridge
-      frames, lane worktree metadata, Git worktree frames and durable lane events. 18 test files. Only
+      frames, lane worktree metadata, Git worktree frames and durable lane events. 19 test files. Only
       runtime dependency is `zod`.
 - [P] `packages/collaboration-domain` — the pure coordination engine: claims, handoffs, checkpoints,
-      resource overlap, deterministic replay. 9 test files.
+      resource overlap, deterministic replay. 10 test files.
 - [P] `packages/memory-core` — the memory domain, anchor freshness, the agent-start prompt package,
       MemPalace import/export, and `collectLocalWorkspaceState` (ADR-0007). 8 test files.
 - [P] `packages/context-core` — memory selection and rendering, index hits in the manifest, the
@@ -92,7 +92,7 @@ they were a pending promise, not a pass (§6.39).
       disposable SQLite cache. 10 test files, 83 tests.
 - [P] `packages/agent-core` — the frozen six-method `AgentAdapter`, the capability gate table, the
       deterministic fake provider covering the roadmap's ten scenarios, and the ACP/OpenCode adapter
-      with its injected process port. 5 test files. **OpenCode ran live on the adapter path** —
+      with its injected process port. 8 test files. **OpenCode ran live on the adapter path** —
       `node --test packages/agent-core/test/opencode-live.ts` → 2/2 (2026-11-01, `69c4c0b1`):
       OpenCode 2.0.32 completed a run through the bridge-owned ACP transport, and `session/cancel`
       returned `{ state: "cancelled", graceful: true }`. **Three limits:** the **adapter path only**
@@ -102,7 +102,7 @@ they were a pending promise, not a pass (§6.39).
       (a standalone child was still alive 985 s after spawn) and only the test harness kills it, so
       a production lane would still leak an `opencode.exe`; and **this is not E.3** — nobody has
       watched a run in a product surface.
-- [P] `packages/db` — migrations and the SQL helpers. 3 test files; 4 of its tests spawn `psql`, which
+- [P] `packages/db` — migrations and the SQL helpers. 4 test files; 4 of its tests spawn `psql`, which
       this machine does not have (CI runs them).
 
 **Apps**
@@ -111,29 +111,33 @@ they were a pending promise, not a pass (§6.39).
       refresh, sign-out, `me`), workspaces, invitations (create/preview/accept/regenerate/revoke),
       members, repository identity, sessions, lanes, plan steps and dependencies, activity, SSE events,
       realtime tickets, comments, presence, memory (5 routes), agent-start, lane worktrees, and lane
-      events (ingest and replay). 41 test files.
+      events (ingest and replay). 60 test files.
 - [P] `apps/local-agent-bridge` — authenticated NDJSON IPC over a Unix socket, process launch/stop
       with cwd containment and a **closed environment allowlist**, Git status/identity/diff/worktree
-      commands, recovery journaling, and interactive agent transport.
+      commands, recovery journaling, and interactive agent transport. 13 test files.
 - [P] `apps/desktop-extension` — activation, **eight** commands (connect/disconnect bridge, sign in/out,
       Mission Control, context preview, context-exclusion toggle, lane start), status bar, collaboration
       view, sign-in and sign-out with `SecretStorage`, Mission Control over the real routes, the context
       preview, the checkout observer, per-workspace exclusions, the bridge manager, and the lane-start
-      provisioning composition, and the bridge-backed agent transport. 20 test files.
+      provisioning composition, and the bridge-backed agent transport. 28 test files.
 - [P] `apps/bff` — the browser-side gateway: it proxies the API for the front door, holds the CSRF
       token a browser cannot forge, and federates GitHub sign-in through Supabase GoTrue (ADR-0010).
       3 test files, and it is a workspace package, so `pnpm test` runs them.
 - [W] `apps/web` — the Vite SPA bundle the browser loads. It is **outside** the pnpm workspace
       (`!apps/web` in `pnpm-workspace.yaml`), so **no repository gate reaches it**.
-- [W] `design/studio` — the front door's pages: they exist, they typecheck, and their API calls are
-      real — but **no person has validated what they render**, so this is *written*, not *proven*.
-      It is outside the pnpm workspace and excluded from the root Biome config (`!design/studio`), so
-      **no repository gate reaches it** either.
+- [W] `design/studio` — the front door's pages: they exist and their API calls are real — but **no
+      person has validated what they render**, so this is *written*, not *proven*. Its vitest suite
+      was green in the UI lane's own tree (81/81, `docs/superpowers/plans/2026-10-31-ui-all-surfaces.md`
+      §10.6); **no run of its own `typecheck` script is recorded anywhere**, and there is no
+      `design/studio/node_modules` on this machine to run it with. It is outside the pnpm workspace
+      and excluded from the root Biome config (`!design/studio`), so **no repository gate reaches it**
+      either.
 
 **Decisions and evidence**
 
-- [P] 9 ADRs (`docs/adr/`), each an irreversible choice with its rejected alternatives.
-- [P] 13 evidence bundles (`docs/evidence/`): CP2 exit, CP3 D6, CP3 exit, wave E memory persistence,
+- [P] 10 ADRs (`docs/adr/`), each an irreversible choice with its rejected alternatives.
+- [P] 22 evidence bundles (`docs/evidence/`), of which these are the ones that closed a gate: CP2
+      exit, CP3 D6, CP3 exit, wave E memory persistence,
       wave F index, CP4 preview, CP5.5 adapter, CP5.7 lane surface, CP6.1–6.2 worktrees, E8.2 agent
       transport, E8.2 checkpoint 0 (the baseline a stranger can reproduce), E8.2 checkpoint A (the
       approval a person gave), and E8.2 checkpoint E (the surface — a bundle that records its gate
@@ -147,7 +151,7 @@ they were a pending promise, not a pass (§6.39).
 |---|---|---|
 | Types (sources) | `tsc --build` | [P] clean |
 | Types (tests) | `tsc -p tsconfig.test.json` | [P] clean |
-| Lint | `biome check --formatter-enabled=false .` | [P] clean, 339 files (2026-10-30) |
+| Lint | `biome check --formatter-enabled=false .` | [P] clean, 405 files (2026-11-01, the merged tree's committed blobs) |
 | Unit, no database | `node --test "packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` | [P] **1787 — 1659 pass / 51 fail / 0 cancelled / 77 skip** on Windows (2026-10-30, `2d646580`); 1787 — 1710 / 0 / 77 on Linux (2026-10-29). The 51 are the socket class (§6.2 of `AGENTS.md`) |
 | Unit, with database | the same, `DATABASE_URL=…` | [P] 1548 — 1506 / 41 / 1 *(2026-10-25; not re-run after CP5.4)* |
 | Integration | `node --test "tests/integration/**/*.test.ts"` | [P] 60 — 60 / 0 |
@@ -446,7 +450,7 @@ see `progress.md` §6.40)
       reason above. The embedded `scripts/live-db.mjs` cannot run on this machine: its `initdb` needs
       `libicuuc.so.60` and the box has ICU 78.
 - [ ] **A Windows story for the bridge**, or a recorded statement that Windows is not supported. The
-      50 local failures are explained, not retired.
+      55 local failures are explained, not retired.
 
 ### 3.3 Left to integrate
 
@@ -563,16 +567,18 @@ DATABASE_URL=… node --test "apps/api/test/adapters/*.test.ts"
 node node_modules/@biomejs/biome/bin/biome check --formatter-enabled=false .
 ```
 
-`--force` matters: 11 stale `.tsbuildinfo` files are present, so a green `tsc --build` can mean
+`--force` matters: 12 stale `.tsbuildinfo` files are present, so a green `tsc --build` can mean
 nothing was compiled. `live-db.mjs up` is a foreground supervisor — it belongs in its own terminal,
 and killing it stops the database.
 
-**Expected on this machine today (Windows 11, node `v22.22.2`, measured 2026-10-30 at `dc798402`,
-no `DATABASE_URL`):** unit suite **1818 tests — 1690 pass, 51 fail, 0 cancelled, 77 skip**;
-`biome check --formatter-enabled=false .` clean over **343 files**; `tsc --build --force` and `tsc
--p tsconfig.test.json` both exit 0. The 51 failures are the documented Windows bridge/socket/POSIX
-class — the Unix domain socket answering `EACCES`, POSIX modes, symlinks, signals — 16 in
-`desktop-extension/test/bridge-client/` and 35 in `local-agent-bridge`; they pass on Linux.
+**Expected on this machine today (Windows 11, node `v24.19.0`, measured 2026-11-01 at `fb85e2c2`,
+no `DATABASE_URL`):** unit suite **2153 tests — 1985 pass, 55 fail, 0 cancelled, 113 skip**;
+`biome check --formatter-enabled=false .` clean over **405 files**; `tsc --build --force` and `tsc
+-p tsconfig.test.json` both exit 0. The 55 failures are the documented Windows bridge/socket/POSIX
+class — the Unix domain socket answering `EACCES`, POSIX modes, symlinks, signals — 32 in
+`apps/local-agent-bridge/test/server.test.ts`, 17 in
+`apps/desktop-extension/test/bridge-client/client.test.ts`, and 6 in the bridge's session-file,
+worktree and agent-process suites; they pass on Linux.
 Explained, never weakened. **0 cancelled** is the 2026-10-28 change. `biome format` stays red on a
 CRLF checkout (`core.autocrlf=true`). **On CI (`ubuntu-latest`): all of it green** — most recently
 with the pre-E8.2 wave.

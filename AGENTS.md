@@ -58,8 +58,8 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 | **E8.2 — the loop** | **merged into `main` at `f51694cf`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. The wave in flight is on `cp5.7-lane-manifest`, where **`ui/surface` is merged in at `fb85e2c2` — the two lanes are one branch now**; `nextsteps.md` §3.1 is the list |
 | MVP | **~55% by scope, 0% demonstrated end to end** |
 | The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI. The web front door exists, but nobody has validated what it renders |
-| Tests | **Windows 11, 2026-11-01 (node `v24.19.0`, no `DATABASE_URL`), on `cp5.7-lane-manifest` at `69c4c0b1`** — 2153 unit: **1985 pass, 55 fail, 0 cancelled, 113 skip**; `tsc --build`, `tsc -p tsconfig.test.json` and `biome check --formatter-enabled=false .` (468 files) all exit 0. **CI is green at `a2e5ed73`** (`41202769890`, `41202774020`) — but **CI was not re-run on the merged head**. The 55 are the documented bridge/socket/POSIX/signal class and pass on Linux; the count moves by one between runs on this machine (`agent-process.test.ts`'s SIGKILL escalation is timing-dependent). Detail: `nextsteps.md` §1, `progress.md` §6.47–§6.49, `docs/evidence/2026-11-01-lane-merge.md` |
-| CI | **green** (`40262947619`, `40263288036`) at the merge; **not re-run on this branch**, and **not enforced** — a plan setting, not a commit |
+| Tests | **Windows 11, 2026-11-01 (node `v24.19.0`, no `DATABASE_URL`), on `cp5.7-lane-manifest` at `fb85e2c2`** — 2153 unit: **1985 pass, 55 fail, 0 cancelled, 113 skip**; `tsc --build`, `tsc -p tsconfig.test.json` and `biome check --formatter-enabled=false .` (405 files) all exit 0. **CI is green at `a2e5ed73`** (`41202769890`, `41202774020`) — but **CI was not re-run on the merged head**. The 55 are the documented bridge/socket/POSIX/signal class and pass on Linux; the count moves by one between runs on this machine (`agent-process.test.ts`'s SIGKILL escalation is timing-dependent). Detail: `nextsteps.md` §1, `progress.md` §6.47–§6.49, `docs/evidence/2026-11-01-lane-merge.md` |
+| CI | **green** (`40262947619`, `40263288036`) on an earlier commit; **not re-run on the merged head**, and **not enforced** — a plan setting, not a commit |
 
 Full detail: `nextsteps.md` (state) and `progress.md` §1, §6.47 and §6.48 (record). Do not copy these
 numbers into new documents; they will rot, and rot is this repository's most expensive recurring
@@ -94,15 +94,18 @@ sixteen tasks have landed.
    — ADR-0010.) **The provider is chosen and wired, but no deployment has been configured with a
    key, and no real message has been observed being sent.** That is the residue, and it is still a
    person's decision.
-4. **A realtime lane stream** — the extension holds a ticket and no lane consumes it, so a row refreshes
-   on a read, not when an event lands. The run you start now says when its first event landed and when
-   it settled, and the surface reads at those two points; the stream replaces those reads, it does not
-   supplement them.
+4. **CP6.9's incoming-changes surface** — the server stores a published snapshot and its transitions,
+   but nothing paints one: no editor view shows that a peer's snapshot exists, what the target lane
+   still needs to apply, or the local journal record a restart left behind. It needs a display, so
+   E.3 comes first. (`nextsteps.md` §4 item 4.)
 
 **Done, so do not re-plan it:** CP5.5, CP5.6's adapters and matrices (its live probe is *not* done), CP5.7's approval gate, CP6.1–6.2, E8.2 checkpoint 0, the
 approval gate at the process port, the API composition root and the schema path, the CP5.5 honesty
 lane, the whole-branch review and the checkpoint A bundle, and E8.2's launch, producer, seed, durable
-lane-event port, surface and identity tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2b, P.1).
+lane-event port, surface and identity tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2b, P.1), and **CP7's
+realtime lane stream end to end, including its gate** (`docs/evidence/2026-10-30-cp7-realtime-stream.md`
+— the SSE route `GET /v1/workspaces/:id/events`, the ticket, and the extension's
+`startLaneStream` wired into `apps/desktop-extension/src/shell/activate.ts:449`).
 
 ---
 
@@ -110,12 +113,13 @@ lane-event port, surface and identity tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.
 
 ### 5.1 Things that look like fixes and are regressions
 
-- **Do not weaken, skip, or delete a failing test to make a run green.** On Windows, 51 unit and 14
-  integration tests fail because they need a Unix domain socket or POSIX file modes — 25 in the bridge
-  server, 11 in the extension's bridge client, 3 in the bridge's session-file suite, and the rest in
-  the same class. They pass on Linux, and CI proves it. **The count grows with every new socket
-  test, so re-measure it; the number in this sentence was measured 2026-10-30 and will rot.** A green
-  local run bought by disabling them is a lie that costs someone a day later.
+- **Do not weaken, skip, or delete a failing test to make a run green.** On Windows, 55 unit and 14
+  integration tests fail because they need a Unix domain socket, POSIX file modes, a symlink or a
+  signal — 32 in the bridge server, 17 in the extension's bridge client, 3 in the bridge's
+  session-file suite, 2 in the bridge's worktree suite and 1 in the bridge's agent-process suite.
+  They pass on Linux, and CI proves it. **The count grows with every new socket test, so re-measure
+  it; the number in this sentence was measured 2026-11-01 and will rot.** A green local run bought
+  by disabling them is a lie that costs someone a day later.
 - **Do not conclude the repository is broken when a build fails on Windows with
   `Cannot find module …typescript/bin/tsc`.** That is the environment (see §6.1), not the tree.
 - **Do not "restore" Git LFS** for the 98 fixtures under
@@ -189,10 +193,11 @@ invoke the binary directly. **CI on `ubuntu-latest` is the authority on whether 
 ### 6.2 The socket failures are the platform, not the code
 
 The bridge binds a Unix domain socket and asserts POSIX `0600`/`0700`. Windows refuses with `EACCES`,
-so every suite that needs a live bridge fails there: 25 bridge-server tests, 11 extension bridge-client
-tests, 3 session-file tests, and the 14 integration tests. **Measured 2026-10-30: 51 unit failures and
-14 integration failures on Windows**, against 0 unit and 0 integration on Linux. The count moves
-whenever a socket test is added — re-measure it, do not quote a number from this file. See §5.1.
+so every suite that needs a live bridge fails there: 32 bridge-server tests, 17 extension
+bridge-client tests, 3 session-file tests, 2 worktree tests, 1 agent-process test, and the 14
+integration tests. **Measured 2026-11-01: 55 unit failures and 14 integration failures on
+Windows**, against 0 unit and 0 integration on Linux. The count moves whenever a socket test is
+added — re-measure it, do not quote a number from this file. See §5.1.
 
 ### 6.3 `biome format` is unusable on a CRLF working tree
 
@@ -235,7 +240,7 @@ Rebuilding dirties the tree. Do not commit the rebuild as part of an unrelated c
 pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm test:integration && pnpm build
 ```
 
-Expected on Windows: the 51 unit and 14 integration socket failures, 4 `psql`-dependent tests when
+Expected on Windows: the 55 unit and 14 integration socket failures, 4 `psql`-dependent tests when
 `DATABASE_URL` is set, and `format:check` (CRLF). Everything else green. **On CI, all of it green** —
 and CI is the arbiter.
 

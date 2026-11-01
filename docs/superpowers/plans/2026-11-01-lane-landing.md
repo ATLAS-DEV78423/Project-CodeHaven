@@ -8,7 +8,7 @@
 
 **Tech Stack:** pnpm workspace, TypeScript ESM (`nodenext`, explicit `.ts` relative imports), `node --test` only, Biome only, no new dependencies.
 
-**Spec:** the assessment of 2026-11-01 (attached transcript): recommended sequence "commit both trees → merge the lanes → E.3". Follow-on plans: `2026-11-01-editor-surfaces.md` (incoming-changes + notifications views — NOT in this plan) and E.3 (a human watches one run — not an agent task).
+**Spec:** the assessment of 2026-11-01 (attached transcript): recommended sequence "commit both trees → merge the lanes → E.3". Follow-on plans: `2026-10-31-s2-incoming-changes-surface.md` and `2026-10-31-s6-outbox-drain-and-notifications.md` (the incoming-changes and notifications views — NOT in this plan) and E.3 (a human watches one run — not an agent task).
 
 ## Global Constraints
 
@@ -267,6 +267,14 @@ Run: `git log --oneline -1` in each. Expected: `cp5.7-lane-manifest` at Task-2�
 
 Run (main tree): `git merge ui/surface --no-ff -m "merge(ui): the front door lands on the running branch — identity, bff, studio, api routes"`
 Expected: conflicts in `apps/api/src/server.ts` and possibly `apps/api/src/main.ts` (the only overlapping source files; both sides grew them additively).
+
+> **Superseded — what git actually did.** The merge landed at `fb85e2c2`, and it conflicted in
+> **neither** of the two files named above: `server.ts` and `main.ts` auto-merged, and git conflicted
+> in `apps/api/src/adapters/memory.ts`, `apps/api/src/adapters/postgres.ts` and `apps/api/src/ports.ts`
+> — the ports and the two adapters behind them, where both lanes had added methods. The prediction
+> above was wrong because it assumed the overlap was additive in the dispatch chain; it was additive
+> in the *port interface* instead. `docs/evidence/2026-11-01-lane-merge.md` §4 records the real
+> conflict set and the one consequential hand-edit.
 
 - [ ] **Step 3: Resolve with the both-sides-kept rule**
 
