@@ -1,5 +1,6 @@
 import { Compass } from "lucide-react";
 import { Button } from "../ui/Button.tsx";
+import { FlowButton } from "../ui/FlowButton.tsx";
 import { Mark } from "../ui/Wordmark.tsx";
 import { navigate } from "../lib/router.ts";
 
@@ -37,9 +38,9 @@ export const NotFound = ({ attempted }: { readonly attempted?: string }) => (
       </p>
 
       <div className="mt-6 flex flex-col gap-2.5">
-        <Button block onClick={() => navigate("/dashboard")}>
+        <FlowButton block onClick={() => navigate("/dashboard")}>
           Go to the dashboard
-        </Button>
+        </FlowButton>
         <Button variant="secondary" block onClick={() => navigate("/sign-in")}>
           Sign in
         </Button>

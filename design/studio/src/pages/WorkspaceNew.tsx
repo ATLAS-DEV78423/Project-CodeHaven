@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Alert } from "../ui/Alert.tsx";
-import { Button } from "../ui/Button.tsx";
+import { FlowButton } from "../ui/FlowButton.tsx";
 import { Field } from "../ui/Field.tsx";
 import { Wordmark } from "../ui/Wordmark.tsx";
 import { navigate } from "../lib/router.ts";
@@ -54,9 +54,9 @@ export const WorkspaceNew = () => {
             sign-in, so your editor stays where it is.
           </Alert>
 
-          <Button type="submit" block className="mt-1">
+          <FlowButton type="submit" block className="mt-1">
             Create workspace
-          </Button>
+          </FlowButton>
         </form>
 
         <p className="mt-4 text-[11px] leading-relaxed text-fg-4">

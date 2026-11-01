@@ -1,5 +1,6 @@
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { FlowButton } from "../ui/FlowButton.tsx";
 import { Mark } from "../ui/Wordmark.tsx";
 import { navigate } from "../lib/router.ts";
 
@@ -46,9 +47,9 @@ export const InviteAccept = () => (
         </dl>
 
         <div className="mt-5 flex flex-col gap-2.5">
-          <Button block onClick={() => navigate("/dashboard")}>
+          <FlowButton block onClick={() => navigate("/dashboard")}>
             Accept and open Acme API
-          </Button>
+          </FlowButton>
           <Button variant="secondary" block onClick={() => navigate("/no-workspace")}>
             Not now
           </Button>

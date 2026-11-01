@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AuthShell } from "../layouts/AuthShell.tsx";
 import { Tree, type TreeViewElement } from "../components/magicui/file-tree.tsx";
-import { Button } from "../ui/Button.tsx";
+import { FlowButton } from "../ui/FlowButton.tsx";
 import { Field } from "../ui/Field.tsx";
 import { Alert } from "../ui/Alert.tsx";
 import { navigate } from "../lib/router.ts";
@@ -112,9 +112,9 @@ export const OnboardingWorkspace = () => {
           sign-in, so your editor stays where it is.
         </Alert>
 
-        <Button type="submit" block className="mt-1">
+        <FlowButton type="submit" block className="mt-1">
           Continue
-        </Button>
+        </FlowButton>
       </form>
     </AuthShell>
   );

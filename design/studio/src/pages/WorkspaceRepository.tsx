@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Tree, type TreeViewElement } from "../components/magicui/file-tree.tsx";
 import { Button } from "../ui/Button.tsx";
+import { FlowButton } from "../ui/FlowButton.tsx";
 import { Field } from "../ui/Field.tsx";
 import { Wordmark } from "../ui/Wordmark.tsx";
 import { navigate } from "../lib/router.ts";
@@ -90,9 +91,9 @@ export const WorkspaceRepository = ({
             )}
           </section>
 
-          <Button type="submit" block>
+          <FlowButton type="submit" block>
             Link repository
-          </Button>
+          </FlowButton>
           <Button variant="secondary" block onClick={() => navigate("/dashboard")}>
             Do this later
           </Button>

@@ -1,5 +1,6 @@
 import { AuthShell } from "../layouts/AuthShell.tsx";
 import { Button } from "../ui/Button.tsx";
+import { FlowButton } from "../ui/FlowButton.tsx";
 import { Alert } from "../ui/Alert.tsx";
 import { navigate } from "../lib/router.ts";
 
@@ -24,9 +25,9 @@ export const NoWorkspace = () => (
         with the workspace attached.
       </Alert>
 
-      <Button block onClick={() => navigate("/onboarding/workspace")}>
+      <FlowButton block onClick={() => navigate("/onboarding/workspace")}>
         Create a workspace instead
-      </Button>
+      </FlowButton>
       <Button variant="secondary" block onClick={() => navigate("/signed-out")}>
         Sign out
       </Button>
