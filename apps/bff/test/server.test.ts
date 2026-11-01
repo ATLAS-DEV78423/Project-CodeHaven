@@ -25,6 +25,8 @@ interface Harness {
     readonly url: string;
     readonly method: string;
     readonly authorization: string | null;
+    /** The header names of the forwarded request, lowercased. */
+    readonly headers: readonly string[];
   }>;
   /** Every port method that was reached, in order. */
   readonly calls: string[];
@@ -40,7 +42,12 @@ const start = async (
 ): Promise<Harness> => {
   const calls: string[] = [];
   const received: unknown[][] = [];
-  const seen: Array<{ url: string; method: string; authorization: string | null }> = [];
+  const seen: Array<{
+    url: string;
+    method: string;
+    authorization: string | null;
+    headers: string[];
+  }> = [];
 
   const base: IdentityPort = {
     register: async () => undefined,
@@ -80,10 +87,12 @@ const start = async (
 
   const proxy = apiFetch ?? (async () => new Response("{}", { status: 200 }));
   const wrapped: typeof globalThis.fetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
     seen.push({
       url: String(input),
       method: init?.method ?? "GET",
-      authorization: new Headers(init?.headers).get("authorization"),
+      authorization: headers.get("authorization"),
+      headers: Array.from(headers.keys()),
     });
     return proxy(input, init);
   };
@@ -455,6 +464,15 @@ describe("the proxy", () => {
     assert.equal(harness.seen[0]?.method, "PATCH");
     // The token is this server's business, not the API's: it stops here.
     assert.equal(harness.seen[0]?.authorization, "Bearer access-1");
+    // ...and it stops here in fact, not only in intent. The harness records the
+    // headers it saw, so a pass-through that grew a header would be caught here
+    // instead of leaking the token to the API later.
+    for (const forwarded of harness.seen) {
+      assert.ok(
+        !forwarded.headers.includes("x-csrf-token"),
+        "the CSRF token must not be forwarded to the API",
+      );
+    }
   });
 
   it("relays the upstream status instead of pretending success", async () => {
