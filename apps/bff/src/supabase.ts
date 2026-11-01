@@ -43,7 +43,49 @@ export interface AuthPort {
   verifyEmail(email: string, token: string): Promise<SupabaseSession>;
   /** Sends the confirmation email again. GoTrue answers 200 with no body. */
   resendConfirmation(email: string): Promise<void>;
+  /**
+   * Finishes an OAuth sign-in. The `authCode` arrives on the callback URL and the
+   * `codeVerifier` never left this server, which is what binds the two together.
+   */
+  exchangeCode(authCode: string, codeVerifier: string): Promise<SupabaseSession>;
 }
+
+/** The providers this app offers. An unlisted name is refused before any redirect. */
+export const OAUTH_PROVIDERS = ["github"] as const;
+export type OAuthProvider = (typeof OAUTH_PROVIDERS)[number];
+
+export const isOAuthProvider = (value: string): value is OAuthProvider =>
+  (OAUTH_PROVIDERS as readonly string[]).includes(value);
+
+export interface AuthorizeOptions {
+  readonly supabaseUrl: string;
+  readonly provider: OAuthProvider;
+  /** Where the provider sends the person back to. Must be allow-listed in Supabase. */
+  readonly redirectTo: string;
+  readonly codeChallenge: string;
+}
+
+/**
+ * The provider hand-off URL.
+ *
+ * PKCE, not the implicit flow: implicit returns the session in the URL fragment,
+ * which the browser can read — exactly the token this design keeps in httpOnly
+ * cookies. With PKCE the browser only ever receives a code it cannot spend,
+ * because the verifier is a cookie the page cannot read.
+ */
+export const authorizeUrl = ({
+  supabaseUrl,
+  provider,
+  redirectTo,
+  codeChallenge,
+}: AuthorizeOptions): string => {
+  const url = new URL("/auth/v1/authorize", supabaseUrl);
+  url.searchParams.set("provider", provider);
+  url.searchParams.set("redirect_to", redirectTo);
+  url.searchParams.set("code_challenge", codeChallenge);
+  url.searchParams.set("code_challenge_method", "s256");
+  return url.toString();
+};
 
 /** A failure with the HTTP status the browser should see, and a code it can branch on. */
 export class AuthError extends Error {
@@ -236,6 +278,15 @@ export const createGoTrue = ({ url, publishableKey, fetch: fetchImpl }: GoTrueOp
         method: "POST",
         body: JSON.stringify({ type: "signup", email }),
       });
+    },
+
+    async exchangeCode(authCode, codeVerifier) {
+      // GoTrue names the PKCE grant `pkce` and takes the code as `auth_code`.
+      const body = (await call("/auth/v1/token?grant_type=pkce", {
+        method: "POST",
+        body: JSON.stringify({ auth_code: authCode, code_verifier: codeVerifier }),
+      })) as GoTrueSessionBody;
+      return toSession(body);
     },
   };
 };

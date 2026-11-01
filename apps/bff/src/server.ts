@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   BadRequest,
@@ -13,12 +13,14 @@ import {
   serializeCookie,
 } from "./http.ts";
 import { serveStatic } from "./static.ts";
-import { AuthError, type AuthPort, type SessionUser, type SupabaseSession } from "./supabase.ts";
+import { AuthError, type AuthPort, authorizeUrl, isOAuthProvider, type SessionUser, type SupabaseSession } from "./supabase.ts";
 
 export interface BffConfig {
   readonly supabaseUrl: string;
   readonly supabasePublishableKey: string;
   readonly apiOrigin: string;
+  /** This server's own origin, as the browser sees it. Builds the OAuth `redirect_to`. */
+  readonly origin: string;
   readonly secureCookies: boolean;
   /** The built SPA. `null` in tests, where there is no bundle to serve. */
   readonly staticDir: string | null;
@@ -33,7 +35,23 @@ export interface BffDeps {
 
 const ACCESS_MAX_AGE = 60 * 60;
 const REFRESH_MAX_AGE = 60 * 60 * 24 * 30;
+/** Long enough for a sign-in on a phone, short enough that a leaked cookie ages out. */
+const PKCE_MAX_AGE = 60 * 10;
 const PASSWORD_MIN = 8;
+
+/** A 302 that may also set or clear cookies. `sendJson` cannot carry a redirect. */
+const sendRedirect = (
+  response: ServerResponse,
+  location: string,
+  cookies: readonly string[] = [],
+): void => {
+  response.writeHead(302, {
+    location,
+    "cache-control": "no-store",
+    ...(cookies.length > 0 ? { "set-cookie": [...cookies] } : {}),
+  });
+  response.end();
+};
 
 const sessionCookies = (session: SupabaseSession, secure: boolean): string[] => {
   const names = cookieNames(secure);
@@ -222,6 +240,69 @@ export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
             await auth.signOut(accessToken).catch(() => undefined);
           }
           sendJson(response, 200, { signedOut: true }, clearCookies(config.secureCookies));
+          return;
+        }
+
+        case "GET /bff/auth/oauth/start": {
+          const provider = url.searchParams.get("provider") ?? "";
+          if (!isOAuthProvider(provider)) {
+            sendJson(response, 400, {
+              code: "unknown_provider",
+              message: "that sign-in provider is not offered",
+            });
+            return;
+          }
+
+          // The verifier is generated here and never leaves this server; only its
+          // SHA-256 goes to the provider. The callback proves it holds the original.
+          const verifier = randomBytes(32).toString("base64url");
+          const challenge = createHash("sha256").update(verifier).digest("base64url");
+
+          sendRedirect(
+            response,
+            authorizeUrl({
+              supabaseUrl: config.supabaseUrl,
+              provider,
+              redirectTo: `${config.origin}/bff/auth/oauth/callback`,
+              codeChallenge: challenge,
+            }),
+            [
+              serializeCookie(names.pkce, verifier, {
+                maxAge: PKCE_MAX_AGE,
+                httpOnly: true,
+                secure: config.secureCookies,
+              }),
+            ],
+          );
+          return;
+        }
+
+        case "GET /bff/auth/oauth/callback": {
+          const code = url.searchParams.get("code");
+          const denied = url.searchParams.get("error") ?? url.searchParams.get("error_description");
+          const verifier = parseCookies(request.headers.cookie)[names.pkce];
+          // One round trip, one verifier: it is cleared on every path out, including
+          // the failures, so a replayed callback cannot reuse it.
+          const clearPkce = clearedCookie(names.pkce, config.secureCookies, true);
+
+          if (denied !== null) {
+            sendRedirect(response, "/sign-in?error=oauth_denied", [clearPkce]);
+            return;
+          }
+          if (code === null || verifier === undefined) {
+            // No verifier means the callback arrived in a different browser, or the
+            // cookie expired. Either way there is nothing to prove, so it is refused.
+            sendRedirect(response, "/sign-in?error=oauth_incomplete", [clearPkce]);
+            return;
+          }
+
+          try {
+            const session = await auth.exchangeCode(code, verifier);
+            sendRedirect(response, "/", [...sessionCookies(session, config.secureCookies), clearPkce]);
+          } catch (error) {
+            const code = error instanceof AuthError ? error.code : "oauth_failed";
+            sendRedirect(response, `/sign-in?error=${encodeURIComponent(code)}`, [clearPkce]);
+          }
           return;
         }
 

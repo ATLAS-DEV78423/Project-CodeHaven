@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToHtml } from "../render.tsx";
 import { SignIn } from "../../src/pages/SignIn.tsx";
+import { SignUp } from "../../src/pages/SignUp.tsx";
 import { SignInCode } from "../../src/pages/SignInCode.tsx";
 import { SignInCodeVerify } from "../../src/pages/SignInCodeVerify.tsx";
 import { VerifyEmail } from "../../src/pages/VerifyEmail.tsx";
@@ -17,6 +18,23 @@ describe("the auth routes", () => {
     const html = renderToHtml(<SignIn />);
     expect(html).toContain("/forgot-password");
     expect(html).toContain("/sign-in/code");
+  });
+
+  it("offers GitHub, and only GitHub", () => {
+    const html = renderToHtml(<SignIn />);
+    expect(html).toContain("Continue with GitHub");
+    expect(html).toContain("/bff/auth/oauth/start?provider=github");
+    // Google was removed on request. Pinning its absence is the point: an unused
+    // provider is not a feature, and the button that carried it had no handler.
+    expect(html).not.toContain("Google");
+  });
+
+  it("makes the provider a real link the router must not swallow", () => {
+    const html = renderToHtml(<SignUp />);
+    // The answer to this URL is a 302 to GitHub. Without `data-native` the client
+    // router intercepts it, pushes state, and nothing ever leaves the page.
+    expect(html).toContain("data-native");
+    expect(html).toMatch(/<a[^>]+href="\/bff\/auth\/oauth\/start\?provider=github"/);
   });
 
   it("gives the verification field six labelled digits", () => {

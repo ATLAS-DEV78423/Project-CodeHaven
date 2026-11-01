@@ -2,29 +2,9 @@ import type { ReactNode } from "react";
 import { motion } from "motion/react";
 import { BorderBeam } from "../components/magicui/border-beam.tsx";
 import { Stepper } from "../components/reactbits/Stepper.tsx";
+import { OAUTH_START } from "../lib/session.ts";
 import { prefersReducedMotion } from "../system/motion.ts";
 import { Wordmark } from "../ui/Wordmark.tsx";
-
-const GoogleGlyph = () => (
-  <svg aria-hidden width="16" height="16" viewBox="0 0 48 48">
-    <path
-      fill="#EA4335"
-      d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.6 30.2 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.8 6.1C12.3 13.6 17.6 9.5 24 9.5Z"
-    />
-    <path
-      fill="#4285F4"
-      d="M46.1 24.6c0-1.6-.1-2.8-.4-4.1H24v8.4h12.5c-.3 2.1-1.6 5.2-4.6 7.3l7.6 5.9c4.4-4.1 6.6-10.1 6.6-17.5Z"
-    />
-    <path
-      fill="#FBBC05"
-      d="M10.4 28.7a14.6 14.6 0 0 1 0-9.4l-7.8-6.1a24 24 0 0 0 0 21.6l7.8-6.1Z"
-    />
-    <path
-      fill="#34A853"
-      d="M24 48c6.5 0 11.9-2.1 15.6-5.9l-7.6-5.9c-2 1.4-4.7 2.4-8 2.4-6.4 0-11.7-4.1-13.6-9.9l-7.8 6.1C6.5 42.6 14.6 48 24 48Z"
-    />
-  </svg>
-);
 
 const GithubGlyph = () => (
   <svg aria-hidden width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
@@ -32,23 +12,23 @@ const GithubGlyph = () => (
   </svg>
 );
 
+/**
+ * One provider, and it is a real link.
+ *
+ * `data-native` because the answer to this URL is a 302 to GitHub: the client
+ * router would otherwise intercept it and nothing would leave the page. There is
+ * no Google button — a provider that is not configured is not offered, and a
+ * button with no handler is a worse lie than an absent one.
+ */
 const Socials = () => (
-  <div className="mt-6 grid grid-cols-2 gap-3">
-    <button
-      type="button"
-      className="ring-focus inline-flex h-[46px] items-center justify-center gap-2 rounded-[10px] border border-line bg-ink-800 text-[13px] text-fg transition-colors hover:border-line-2 hover:bg-ink-770"
-    >
-      <GoogleGlyph />
-      Google
-    </button>
-    <button
-      type="button"
-      className="ring-focus inline-flex h-[46px] items-center justify-center gap-2 rounded-[10px] border border-line bg-ink-800 text-[13px] text-fg transition-colors hover:border-line-2 hover:bg-ink-770"
-    >
-      <GithubGlyph />
-      Github
-    </button>
-  </div>
+  <a
+    href={OAUTH_START}
+    data-native
+    className="ring-focus mt-6 inline-flex h-[46px] w-full items-center justify-center gap-2 rounded-[10px] border border-line bg-ink-800 text-[13px] text-fg transition-colors hover:border-line-2 hover:bg-ink-770"
+  >
+    <GithubGlyph />
+    Continue with GitHub
+  </a>
 );
 
 const Divider = () => (

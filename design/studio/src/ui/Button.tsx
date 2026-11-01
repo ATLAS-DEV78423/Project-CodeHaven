@@ -1,15 +1,13 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
 
-type Variant = "primary" | "social" | "secondary" | "danger";
+type Variant = "primary" | "secondary" | "danger";
 type Size = "md" | "lg";
 
 const VARIANT: Record<Variant, string> = {
   // The inverse of the page: the brightest thing on the form side.
   primary:
     "bg-fg text-ink-950 font-semibold hover:bg-white active:translate-y-px disabled:opacity-45 disabled:hover:bg-fg",
-  social:
-    "bg-ink-800 text-fg border border-line hover:bg-ink-770 hover:border-line-2 disabled:opacity-45",
   secondary:
     "bg-transparent text-fg-2 border border-line hover:bg-ink-800 hover:text-fg disabled:opacity-45",
   danger:

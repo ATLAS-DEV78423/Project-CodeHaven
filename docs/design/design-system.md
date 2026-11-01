@@ -20,8 +20,8 @@ Reading the screenshot literally, before interpreting it:
 - The left panel carries **brand, promise and progress**: a small mark plus wordmark, a large
   headline, one sentence of promise, and a **three-step vertical stepper**. The active step is a
   white pill; the others are dark translucent pills.
-- The right panel is **near-black and quiet**: a centred heading, one line of supporting text, two
-  social buttons, an "Or" divider, then the form, then a footer link.
+- The right panel is **near-black and quiet**: a centred heading, one line of supporting text, one
+  provider button, an "Or" divider, then the form, then a footer link.
 - There is **one accent colour** (violet) and it lives only in the gradient. Everything on the form
   side is monochrome: white text, grey labels, near-black fields.
 - The form is **two columns only for the name pair**; everything else is full width.
@@ -180,9 +180,9 @@ The inset top highlight is what stops a black card from looking like a hole.
 | Secondary | 40px | 8px | transparent | `--text-2` | `--line` |
 | Danger | 40px | 8px | transparent | `--danger` | `rgba(248,113,113,0.3)` |
 
-Hover: primary goes `#ffffff` and lifts 1px; social lightens to `--field-hover` and the border goes
-`--line-strong`. Focus is always `0 0 0 2px var(--card), 0 0 0 4px var(--violet-500)` — a ring with a
-gap, so it is visible on any background. Disabled is `opacity: .45` and `cursor: not-allowed`.
+Hover: primary goes `#ffffff` and lifts 1px. Focus is always `0 0 0 2px var(--card), 0 0 0 4px
+var(--violet-500)` — a ring with a gap, so it is visible on any background. Disabled is
+`opacity: .45` and `cursor: not-allowed`.
 
 ### Field
 

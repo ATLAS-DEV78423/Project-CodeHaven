@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AuthError, createGoTrue } from "../src/supabase.ts";
+import { AuthError, authorizeUrl, createGoTrue } from "../src/supabase.ts";
 
 /**
  * `createGoTrue` is the only place that knows GoTrue's dialect, so it is the only
@@ -147,5 +147,34 @@ describe("confirmation", () => {
     const { port, seen } = gotrue(() => new Response(null, { status: 204 }));
     await port.signOut("at-1");
     assert.equal(seen[0]?.headers.get("authorization"), "Bearer at-1");
+  });
+});
+
+describe("the OAuth hand-off", () => {
+  it("asks for PKCE with S256 and names where to come back to", () => {
+    const url = new URL(
+      authorizeUrl({
+        supabaseUrl: "https://identity.invalid",
+        provider: "github",
+        redirectTo: "https://app.invalid/bff/auth/oauth/callback",
+        codeChallenge: "challenge-1",
+      }),
+    );
+
+    assert.equal(url.pathname, "/auth/v1/authorize");
+    assert.equal(url.searchParams.get("code_challenge"), "challenge-1");
+    assert.equal(url.searchParams.get("code_challenge_method"), "s256");
+    assert.equal(url.searchParams.get("redirect_to"), "https://app.invalid/bff/auth/oauth/callback");
+    // The implicit flow would be `?redirect_to=` with no challenge — the session
+    // would come back in the fragment, readable by the page.
+    assert.equal(url.searchParams.get("code_challenge") === null, false);
+  });
+
+  it("exchanges the code as the pkce grant, with the verifier the browser never saw", async () => {
+    const { port, seen } = gotrue(() => session());
+    await port.exchangeCode("auth-code-1", "verifier-1");
+
+    assert.equal(seen[0]?.url, "https://identity.invalid/auth/v1/token?grant_type=pkce");
+    assert.deepEqual(seen[0]?.body, { auth_code: "auth-code-1", code_verifier: "verifier-1" });
   });
 });

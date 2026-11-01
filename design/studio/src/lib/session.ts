@@ -191,6 +191,24 @@ export const describe = (error: unknown): string =>
   error instanceof SessionError ? error.message : "Something went wrong. Try again.";
 
 /**
+ * Where an OAuth sign-in starts. It is a plain link target rather than a fetch:
+ * the answer is a 302 to the provider, so this has to be a real navigation.
+ */
+export const OAUTH_START = "/bff/auth/oauth/start?provider=github";
+
+const OAUTH_FAILURES: Readonly<Record<string, string>> = {
+  oauth_denied: "Sign-in was cancelled at GitHub.",
+  oauth_incomplete: "That sign-in link had expired. Try again.",
+  oauth_failed: "GitHub sign-in did not complete. Try again.",
+  provider_not_enabled: "GitHub sign-in is not enabled for this project yet.",
+  identity_unreachable: "The sign-in service could not be reached. Try again.",
+};
+
+/** A message for a provider failure handed back on the query string. */
+export const oauthError = (code: string): string =>
+  OAUTH_FAILURES[code] ?? "GitHub sign-in did not complete. Try again.";
+
+/**
  * A query parameter, or `null`.
  *
  * The address being confirmed travels in the URL rather than in storage: it

@@ -1169,3 +1169,34 @@ cd apps/web && npm run drive -- http://127.0.0.1:4300/sign-in you@example.com a-
 It fills the form by `autocomplete` rather than by index — sign-up has four fields and sign-in has
 two, and an index-based fill silently puts the password in the surname box. It was written that
 way after it did exactly that.
+
+### 10.8 One provider, and it had to be made real
+
+The reference design carried two social buttons, Google and GitHub, and **neither had a handler** —
+both were `type="button"` with no `onClick`. Google was removed on request; GitHub stayed, which
+meant it had to work, because a button that only looks like a sign-in method is worse than no button.
+
+**PKCE, not the implicit flow.** Implicit returns the session in the URL fragment, which the page can
+read — the exact token this design keeps in httpOnly cookies. With PKCE the browser receives a code
+it cannot spend; the verifier is a `ch_pkce` cookie (httpOnly, 10 minutes) that never leaves the
+server, and `/bff/auth/oauth/callback` exchanges it for a session and then clears it on **every** exit
+path, including failures.
+
+**`data-native` is load-bearing.** The start URL answers with a 302 to the provider, so the client
+router must not intercept it. `lib/router.ts` now skips any `a[data-native]`; without that the router
+calls `pushState`, the SPA renders *not found*, and nothing ever leaves the page. There is a test for
+it, because the failure is silent.
+
+Removed with Google: `Button`'s `social` variant, whose only consumer was that row. An unused variant
+is a claim that something uses it.
+
+**Proven** (Chrome, real clicks): `/sign-in` → `/bff/auth/oauth/start?provider=github` → 302 with
+`code_challenge_method=s256` → Supabase `/auth/v1/authorize` → `github.com/login/oauth/authorize`.
+The click test's own failure is the evidence: the DevTools call never resolved, because a real
+navigation destroyed the JS context.
+
+**Not proven — the return leg.** After GitHub authorizes, Supabase redirects to `redirect_to`, which
+means `http://127.0.0.1:4300/bff/auth/oauth/callback` must be in **Auth → URL Configuration →
+Redirect URLs**. It is not there yet, and that cannot be verified without a GitHub account. Until it
+is added, the flow ends at GitHub. The GitHub provider itself *is* already enabled on the project —
+Supabase answers with a real client id and `scope=user:email`.

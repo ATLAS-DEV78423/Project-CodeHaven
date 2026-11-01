@@ -51,6 +51,10 @@ const start = async (
     resendConfirmation: async () => {
       calls.push("resendConfirmation");
     },
+    exchangeCode: async () => {
+      calls.push("exchangeCode");
+      return SESSION;
+    },
     ...auth,
   };
 
@@ -58,6 +62,7 @@ const start = async (
     supabaseUrl: "https://identity.invalid",
     supabasePublishableKey: "pk",
     apiOrigin: "http://api.invalid",
+    origin: "http://bff.invalid",
     secureCookies: false,
     staticDir: staticDir ?? null,
   };
@@ -349,6 +354,91 @@ describe("confirming an address", () => {
     assert.equal(response.status, 500);
     const body = (await response.json()) as { code: string };
     assert.equal(body.code, "internal_error");
+  });
+});
+
+describe("signing in with GitHub", () => {
+  it("sends the person to the provider with a PKCE challenge, and keeps the verifier", async () => {
+    const harness = await start({});
+    const response = await fetch(`${harness.url}/bff/auth/oauth/start?provider=github`, { redirect: "manual" });
+
+    assert.equal(response.status, 302);
+    const location = new URL(response.headers.get("location") ?? "");
+    assert.equal(location.origin, "https://identity.invalid");
+    assert.equal(location.pathname, "/auth/v1/authorize");
+    assert.equal(location.searchParams.get("provider"), "github");
+    assert.equal(location.searchParams.get("code_challenge_method"), "s256");
+    assert.equal(location.searchParams.get("redirect_to"), "http://bff.invalid/bff/auth/oauth/callback");
+    assert.equal((location.searchParams.get("code_challenge") ?? "").length > 20, true);
+
+    const pkce = cookiesFrom(response).find((cookie) => cookie.startsWith("ch_pkce="));
+    assert.ok(pkce !== undefined, "expected a pkce cookie");
+    // The page must not be able to read the verifier, or PKCE proves nothing.
+    assert.ok(pkce.includes("HttpOnly"), "the pkce cookie must be httpOnly");
+    assert.equal(pkce.includes("Max-Age=600"), true);
+  });
+
+  it("refuses a provider it does not offer, before any redirect", async () => {
+    const harness = await start({});
+    const response = await fetch(`${harness.url}/bff/auth/oauth/start?provider=google`, {
+      redirect: "manual",
+    });
+
+    assert.equal(response.status, 400);
+    assert.equal(response.headers.get("location"), null);
+  });
+
+  it("exchanges the code and lands on the resolver with a session", async () => {
+    const harness = await start({});
+    const response = await fetch(`${harness.url}/bff/auth/oauth/callback?code=auth-code-1`, {
+      headers: { cookie: "ch_pkce=verifier-1" },
+      redirect: "manual",
+    });
+
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("location"), "/");
+    assert.equal(harness.calls.includes("exchangeCode"), true);
+    const setCookies = cookiesFrom(response);
+    assert.ok(setCookies.some((cookie) => cookie.startsWith("ch_at=")));
+    // Cleared on the way out: one code, one verifier.
+    assert.ok(setCookies.some((cookie) => cookie.startsWith("ch_pkce=") && cookie.includes("Max-Age=0")));
+  });
+
+  it("refuses a callback with no verifier, rather than trusting the code", async () => {
+    const harness = await start({});
+    const response = await fetch(`${harness.url}/bff/auth/oauth/callback?code=auth-code-1`, {
+      redirect: "manual",
+    });
+
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("location"), "/sign-in?error=oauth_incomplete");
+    assert.equal(harness.calls.includes("exchangeCode"), false);
+  });
+
+  it("says the sign-in was cancelled instead of showing an error page", async () => {
+    const harness = await start({});
+    const response = await fetch(`${harness.url}/bff/auth/oauth/callback?error=access_denied`, {
+      headers: { cookie: "ch_pkce=verifier-1" },
+      redirect: "manual",
+    });
+
+    assert.equal(response.headers.get("location"), "/sign-in?error=oauth_denied");
+    assert.equal(harness.calls.includes("exchangeCode"), false);
+  });
+
+  it("hands a provider rejection back to the page as a reason, not a stack", async () => {
+    const harness = await start({
+      exchangeCode: async () => {
+        throw new AuthError(400, "provider_not_enabled", "Unsupported provider: provider is not enabled");
+      },
+    });
+    const response = await fetch(`${harness.url}/bff/auth/oauth/callback?code=bad`, {
+      headers: { cookie: "ch_pkce=verifier-1" },
+      redirect: "manual",
+    });
+
+    assert.equal(response.headers.get("location"), "/sign-in?error=provider_not_enabled");
+    assert.ok(cookiesFrom(response).some((cookie) => cookie.startsWith("ch_pkce=")));
   });
 });
 

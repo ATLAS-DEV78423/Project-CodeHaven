@@ -49,6 +49,10 @@ const interceptLinks = (event: MouseEvent): void => {
   if (!(anchor instanceof HTMLAnchorElement)) return;
   if (anchor.target !== "" && anchor.target !== "_self") return;
   if (anchor.hasAttribute("download")) return;
+  // `data-native` opts a same-origin link out of client routing. The OAuth start
+  // is the case that needs it: the answer is a 302 to the provider, so the browser
+  // must actually leave the page rather than have the router intercept it.
+  if (anchor.hasAttribute("data-native")) return;
   const href = anchor.getAttribute("href");
   // Only same-origin absolute paths: `//host` is protocol-relative, and a bare
   // `#anchor` stays the browser's business.

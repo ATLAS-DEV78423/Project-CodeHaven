@@ -11,12 +11,16 @@ const required = (name: string): string => {
   return value;
 };
 
+/** The origin the browser uses. It builds the OAuth `redirect_to`, so it must be exact. */
+const origin = process.env.BFF_ORIGIN ?? "http://127.0.0.1:4300";
+
 const config: BffConfig = {
   supabaseUrl: required("SUPABASE_URL"),
   supabasePublishableKey: required("SUPABASE_PUBLISHABLE_KEY"),
   apiOrigin: process.env.API_ORIGIN ?? "http://127.0.0.1:8080",
+  origin,
   // Secure cookies need HTTPS. Locally they are off, so the plain names are used.
-  secureCookies: (process.env.BFF_ORIGIN ?? "http://127.0.0.1:4300").startsWith("https://"),
+  secureCookies: origin.startsWith("https://"),
   // `apps/web/dist`. `import.meta.url`, not a relative path: this file is run
   // from the repo root, so a relative path would resolve against the wrong place.
   staticDir: process.env.WEB_DIST ?? fileURLToPath(new URL("../../web/dist", import.meta.url)),

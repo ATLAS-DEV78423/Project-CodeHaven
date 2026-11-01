@@ -4,12 +4,18 @@ import { Button } from "../ui/Button.tsx";
 import { Field, PasswordField } from "../ui/Field.tsx";
 import { Alert } from "../ui/Alert.tsx";
 import { navigate } from "../lib/router.ts";
-import { describe, signIn } from "../lib/session.ts";
+import { describe, oauthError, queryParam, signIn } from "../lib/session.ts";
 
 export const SignIn = () => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  // A provider that failed lands back here with `?error=`, so the page has to be
+  // able to say why — otherwise a cancelled GitHub sign-in looks like a dead link.
+  const [providerError] = useState(() => {
+    const code = queryParam("error");
+    return code === null ? null : oauthError(code);
+  });
+  const [error, setError] = useState<string | null>(providerError);
   const [pending, setPending] = useState(false);
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
