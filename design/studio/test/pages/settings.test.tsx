@@ -46,16 +46,16 @@ describe("workspace settings", () => {
   it("the overview links to the four sections and the account", () => {
     const html = renderToHtml(<Settings />);
     for (const path of ["/settings/members", "/settings/invitations", "/settings/repository", "/settings/audit"]) {
-      expect(html).toContain(`href="#${path}"`);
+      expect(html).toContain(`href="${path}"`);
     }
-    expect(html).toContain('href="#/account"');
+    expect(html).toContain('href="/account"');
   });
 
   it("sits in the editor frame, with settings in the sidebar, not a second frame", () => {
     const html = renderToHtml(<Members />);
     expect(html).toContain('aria-label="Activity"');
     expect(html).toContain('aria-label="Breadcrumb"');
-    expect(html).toContain('href="#/settings/audit"');
+    expect(html).toContain('href="/settings/audit"');
     expect(html).toContain('aria-current="page"');
     expect(html).not.toContain("Not built yet");
   });

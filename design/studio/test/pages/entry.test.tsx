@@ -19,7 +19,9 @@ describe("the entry resolver", () => {
   });
 
   it("names the one request it makes", () => {
-    expect(html).toContain("GET /v1/me");
+    // The session is httpOnly, so "am I signed in?" is a request rather than a
+    // read of a token. The page says which one, instead of implying it knows.
+    expect(html).toContain("GET /bff/auth/session");
   });
 
   it("offers no form, because it has nothing to ask", () => {

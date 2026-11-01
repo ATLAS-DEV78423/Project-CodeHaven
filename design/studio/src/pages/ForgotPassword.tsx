@@ -16,7 +16,7 @@ export const ForgotPassword = () => {
       footer={
         <>
           Remembered it?{" "}
-          <a href="#/sign-in" className="font-medium text-fg underline-offset-4 hover:underline">
+          <a href="/sign-in" className="font-medium text-fg underline-offset-4 hover:underline">
             Back to log in
           </a>
         </>
@@ -55,7 +55,7 @@ export const ForgotPassword = () => {
         <p className="text-center text-[12px] leading-relaxed text-fg-4">
           Or sign in with a code instead —{" "}
           <a
-            href="#/sign-in/code"
+            href="/sign-in/code"
             className="ring-focus rounded-[4px] text-fg-3 underline-offset-4 hover:text-fg hover:underline"
           >
             no password needed

@@ -1,2 +1,3 @@
-export { createBffHandler, type BffConfig, type BffDeps } from "./server.ts";
-export { AuthError, createGoTrue, type AuthPort, type SessionUser, type SupabaseSession } from "./supabase.ts";
+export { type BffConfig, type BffDeps, createBffHandler } from "./server.ts";
+export { resolveInside, serveStatic } from "./static.ts";
+export { AuthError, type AuthPort, createGoTrue, type SessionUser, type SupabaseSession } from "./supabase.ts";

@@ -27,11 +27,22 @@ export interface SignUpResult {
   readonly session: SupabaseSession | null;
 }
 
+export interface SignUpInput {
+  readonly email: string;
+  readonly password: string;
+  readonly firstName?: string;
+  readonly lastName?: string;
+}
+
 export interface AuthPort {
-  signUp(email: string, password: string): Promise<SignUpResult>;
+  signUp(input: SignUpInput): Promise<SignUpResult>;
   signIn(email: string, password: string): Promise<SupabaseSession>;
   refresh(refreshToken: string): Promise<SupabaseSession>;
   signOut(accessToken: string): Promise<void>;
+  /** Confirms a sign-up with the numeric token from the email. Returns a session. */
+  verifyEmail(email: string, token: string): Promise<SupabaseSession>;
+  /** Sends the confirmation email again. GoTrue answers 200 with no body. */
+  resendConfirmation(email: string): Promise<void>;
 }
 
 /** A failure with the HTTP status the browser should see, and a code it can branch on. */
@@ -46,6 +57,38 @@ export class AuthError extends Error {
     this.code = code;
   }
 }
+
+/**
+ * GoTrue answers 400 for most rejections, including a wrong password. The status
+ * is not decoration: a client that branches on it would read "bad request" as a
+ * malformed form rather than a failed sign-in. Known codes get their real status.
+ */
+const STATUS_OF: Readonly<Record<string, number>> = {
+  invalid_credentials: 401,
+  email_not_confirmed: 401,
+  phone_not_confirmed: 401,
+  invalid_token: 401,
+  otp_expired: 401,
+  session_not_found: 401,
+  no_authorization: 401,
+  user_already_exists: 409,
+  email_exists: 409,
+  weak_password: 422,
+  over_request_rate_limit: 429,
+  over_email_send_rate_limit: 429,
+  over_sms_send_rate_limit: 429,
+};
+
+const statusFor = (code: string, upstream: number): number => {
+  // A rate limit must survive as 429: the page has a state for it, and any other
+  // status turns "wait a minute" into "something is broken".
+  if (upstream === 429) return 429;
+  const known = STATUS_OF[code];
+  if (known !== undefined) return known;
+  // A provider-side failure is not this server's fault, so it is not a 500.
+  if (upstream >= 500) return 502;
+  return upstream === 401 ? 401 : 400;
+};
 
 interface GoTrueUser {
   readonly id?: unknown;
@@ -128,17 +171,26 @@ export const createGoTrue = ({ url, publishableKey, fetch: fetchImpl }: GoTrueOp
       const detail = typeof body === "object" && body !== null ? (body as GoTrueErrorBody) : {};
       const code = errorCodeOf(detail) ?? "identity_error";
       const message = messageOf(detail) ?? "the identity provider rejected the request";
-      // 429 must survive as 429: the page has a state for it and a 401 would misreport it.
-      throw new AuthError(response.status === 429 ? 429 : response.status === 401 ? 401 : 400, code, message);
+      throw new AuthError(statusFor(code, response.status), code, message);
     }
     return body;
   };
 
   return {
-    async signUp(email, password) {
+    async signUp({ email, password, firstName, lastName }) {
+      // `data` is GoTrue's `user_metadata`. Names are optional and only sent when
+      // present, so a sign-up without them does not store two empty strings.
+      const metadata: Record<string, string> = {};
+      if (firstName !== undefined && firstName !== "") metadata.first_name = firstName;
+      if (lastName !== undefined && lastName !== "") metadata.last_name = lastName;
+
       const body = (await call("/auth/v1/signup", {
         method: "POST",
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({
+          email,
+          password,
+          ...(Object.keys(metadata).length > 0 ? { data: metadata } : {}),
+        }),
       })) as GoTrueSessionBody;
 
       // With confirmations on, GoTrue returns the user and no session. That is not a
@@ -165,6 +217,25 @@ export const createGoTrue = ({ url, publishableKey, fetch: fetchImpl }: GoTrueOp
 
     async signOut(accessToken) {
       await call("/auth/v1/logout", { method: "POST", token: accessToken });
+    },
+
+    async verifyEmail(email, token) {
+      // `type: "signup"` is the OTP confirmation path, which is why the email
+      // template has to carry `{{ .Token }}` and not only `{{ .ConfirmationURL }}`.
+      // The URL form lands on SITE_URL with the session in the fragment, which
+      // would hand the browser a token this design exists to keep away from it.
+      const body = (await call("/auth/v1/verify", {
+        method: "POST",
+        body: JSON.stringify({ type: "signup", email, token }),
+      })) as GoTrueSessionBody;
+      return toSession(body);
+    },
+
+    async resendConfirmation(email) {
+      await call("/auth/v1/resend", {
+        method: "POST",
+        body: JSON.stringify({ type: "signup", email }),
+      });
     },
   };
 };

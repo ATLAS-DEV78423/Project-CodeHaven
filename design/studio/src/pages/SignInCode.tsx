@@ -17,7 +17,7 @@ export const SignInCode = () => (
     footer={
       <>
         Prefer a password?{" "}
-        <a href="#/sign-in" className="font-medium text-fg underline-offset-4 hover:underline">
+        <a href="/sign-in" className="font-medium text-fg underline-offset-4 hover:underline">
           Sign in with one
         </a>
       </>

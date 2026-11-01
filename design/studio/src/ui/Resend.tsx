@@ -11,7 +11,12 @@ const COOLDOWN_SECONDS = 30;
  * the passwordless code step — and two copies would let the cooldown and its
  * accessible name drift apart.
  */
-export const Resend = () => {
+export interface ResendProps {
+  /** Called when the person asks for another email. Absent in the design preview. */
+  readonly onResend?: () => void;
+}
+
+export const Resend = ({ onResend }: ResendProps) => {
   const [remaining, setRemaining] = useState(COOLDOWN_SECONDS);
 
   useEffect(() => {
@@ -39,6 +44,12 @@ export const Resend = () => {
         <button
           type="button"
           disabled={waiting}
+          onClick={() => {
+            // The wait restarts on the click, not on the response: a provider that
+            // is slow must not hand out a second email while the first is in flight.
+            setRemaining(COOLDOWN_SECONDS);
+            onResend?.();
+          }}
           aria-label={waiting ? `Send a new code in ${remaining} seconds` : "Send a new code"}
           className="ring-focus rounded-[6px] text-[12px] font-medium text-fg underline-offset-4 hover:underline disabled:cursor-not-allowed disabled:text-fg-4 disabled:no-underline"
         >

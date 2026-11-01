@@ -13,7 +13,7 @@ export const ResetPassword = () => (
     footer={
       <>
         Changed your mind?{" "}
-        <a href="#/sign-in" className="font-medium text-fg underline-offset-4 hover:underline">
+        <a href="/sign-in" className="font-medium text-fg underline-offset-4 hover:underline">
           Back to log in
         </a>
       </>
@@ -54,7 +54,7 @@ export const ResetPassword = () => (
       <p className="text-center text-[12px] leading-relaxed text-fg-4">
         Already used this link?{" "}
         <a
-          href="#/forgot-password"
+          href="/forgot-password"
           className="ring-focus rounded-[4px] text-fg-3 underline-offset-4 hover:text-fg hover:underline"
         >
           Request a new one

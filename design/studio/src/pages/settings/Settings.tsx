@@ -17,7 +17,7 @@ const LinkCard = ({
   readonly note: string;
 }) => (
   <a
-    href={`#${href}`}
+    href={href}
     className="ring-focus group flex items-start gap-3 rounded-[16px] border border-line bg-ink-850 p-4 transition-colors hover:border-line-2 hover:bg-ink-800"
   >
     <span aria-hidden className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] bg-white/5 text-fg-4">
@@ -110,7 +110,7 @@ export const Settings = () => (
           {ACCOUNT.map((entry) => (
             <a
               key={entry.href}
-              href={`#${entry.href}`}
+              href={entry.href}
               className="ring-focus inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-line bg-ink-850 px-3 text-[12.5px] text-fg-2 transition-colors hover:border-line-2 hover:text-fg"
             >
               {entry.label}

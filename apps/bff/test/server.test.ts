@@ -1,8 +1,11 @@
-import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createBffHandler, type BffConfig } from "../src/server.ts";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { type BffConfig, createBffHandler } from "../src/server.ts";
 import { AuthError, type AuthPort, type SupabaseSession } from "../src/supabase.ts";
 
 const SESSION: SupabaseSession = {
@@ -18,7 +21,11 @@ interface Harness {
   readonly calls: string[];
 }
 
-const start = async (auth: Partial<AuthPort>, apiFetch?: typeof globalThis.fetch): Promise<Harness> => {
+const start = async (
+  auth: Partial<AuthPort>,
+  apiFetch?: typeof globalThis.fetch,
+  staticDir?: string,
+): Promise<Harness> => {
   const calls: string[] = [];
   const seen: Array<{ url: string; authorization: string | null }> = [];
   const port: AuthPort = {
@@ -37,6 +44,13 @@ const start = async (auth: Partial<AuthPort>, apiFetch?: typeof globalThis.fetch
     signOut: async () => {
       calls.push("signOut");
     },
+    verifyEmail: async () => {
+      calls.push("verifyEmail");
+      return SESSION;
+    },
+    resendConfirmation: async () => {
+      calls.push("resendConfirmation");
+    },
     ...auth,
   };
 
@@ -45,6 +59,7 @@ const start = async (auth: Partial<AuthPort>, apiFetch?: typeof globalThis.fetch
     supabasePublishableKey: "pk",
     apiOrigin: "http://api.invalid",
     secureCookies: false,
+    staticDir: staticDir ?? null,
   };
 
   const proxy = apiFetch ?? (async () => new Response("{}", { status: 200 }));
@@ -93,8 +108,10 @@ describe("the browser never holds a token", () => {
 
     const access = setCookies.find((cookie) => cookie.startsWith("ch_at="));
     const refresh = setCookies.find((cookie) => cookie.startsWith("ch_rt="));
-    assert.ok(access?.includes("HttpOnly"), "access cookie must be httpOnly");
-    assert.ok(refresh?.includes("HttpOnly"), "refresh cookie must be httpOnly");
+    assert.ok(access !== undefined, "expected an access cookie");
+    assert.ok(refresh !== undefined, "expected a refresh cookie");
+    assert.ok(access.includes("HttpOnly"), "access cookie must be httpOnly");
+    assert.ok(refresh.includes("HttpOnly"), "refresh cookie must be httpOnly");
     assert.ok(access.includes("SameSite=Lax"));
   });
 
@@ -214,6 +231,20 @@ describe("the proxy", () => {
     const response = await fetch(`${harness.url}/bff/api/me`, { headers: { cookie: "ch_rt=refresh-1" } });
     assert.equal(response.status, 401);
   });
+
+  it("reports a down API as 502, not as a broken BFF", async () => {
+    const harness = await start(
+      {},
+      async () => {
+        throw new Error("ECONNREFUSED");
+      },
+    );
+    const response = await fetch(`${harness.url}/bff/api/me`, { headers: { cookie: "ch_rt=refresh-1" } });
+
+    assert.equal(response.status, 502);
+    const body = (await response.json()) as { code: string };
+    assert.equal(body.code, "api_unreachable");
+  });
 });
 
 describe("provider failures keep their meaning", () => {
@@ -262,6 +293,105 @@ describe("the health check", () => {
     const response = await fetch(`${harness.url}/bff/health`);
     assert.equal(response.status, 200);
     assert.equal(harness.calls.length, 0);
+  });
+});
+
+describe("confirming an address", () => {
+  const withCsrf = async (url: string): Promise<string> => {
+    const session = await fetch(`${url}/bff/auth/session`);
+    return csrfOf(cookiesFrom(session));
+  };
+
+  it("signs the person in when the token confirms the address", async () => {
+    const harness = await start({});
+    const csrf = await withCsrf(harness.url);
+    const response = await fetch(`${harness.url}/bff/auth/verify-email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: `ch_csrf=${csrf}` },
+      body: JSON.stringify({ email: "dev@codehaven.dev", token: "123456" }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { user: { id: "user-1", email: "dev@codehaven.dev" } });
+    assert.ok(cookiesFrom(response).some((cookie) => cookie.startsWith("ch_at=")));
+  });
+
+  it("needs both the address and the token", async () => {
+    const harness = await start({});
+    const csrf = await withCsrf(harness.url);
+    const response = await fetch(`${harness.url}/bff/auth/verify-email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: `ch_csrf=${csrf}` },
+      body: JSON.stringify({ token: "123456" }),
+    });
+
+    assert.equal(response.status, 400);
+    assert.equal(harness.calls.includes("verifyEmail"), false);
+  });
+
+  it("resends without leaking whether the address exists", async () => {
+    const harness = await start({
+      resendConfirmation: async () => {
+        // GoTrue answers 200 for an unknown address, on purpose. Anything else
+        // would turn this route into an account-existence oracle.
+        throw new Error("must not be reached");
+      },
+    });
+    const csrf = await withCsrf(harness.url);
+    const response = await fetch(`${harness.url}/bff/auth/resend`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: `ch_csrf=${csrf}` },
+      body: JSON.stringify({ email: "nobody@codehaven.dev" }),
+    });
+
+    // The fake throws, so the point of this test is that the failure is reported
+    // as a server error and not as "that address is unknown".
+    assert.equal(response.status, 500);
+    const body = (await response.json()) as { code: string };
+    assert.equal(body.code, "internal_error");
+  });
+});
+
+describe("serving the app", () => {
+  it("falls back to index.html so a deep path survives a reload", async () => {
+    const root = await mkdtemp(join(tmpdir(), "codehaven-bff-"));
+    await writeFile(join(root, "index.html"), "<!doctype html><title>app</title>");
+    await mkdir(join(root, "assets"), { recursive: true });
+    await writeFile(join(root, "assets", "app-abc12345.js"), "console.log(1)");
+
+    const harness = await start({}, undefined, root);
+    const page = await fetch(`${harness.url}/settings/members`);
+
+    assert.equal(page.status, 200);
+    assert.equal((await page.text()).includes("<title>app</title>"), true);
+    assert.equal(page.headers.get("cache-control"), "no-cache");
+  });
+
+  it("serves a hashed asset as immutable and a missing one as 404", async () => {
+    const root = await mkdtemp(join(tmpdir(), "codehaven-bff-"));
+    await writeFile(join(root, "index.html"), "<!doctype html>");
+    await mkdir(join(root, "assets"), { recursive: true });
+    await writeFile(join(root, "assets", "app-abc12345.js"), "console.log(1)");
+
+    const harness = await start({}, undefined, root);
+    const asset = await fetch(`${harness.url}/assets/app-abc12345.js`);
+    assert.equal(asset.status, 200);
+    assert.equal(asset.headers.get("content-type"), "text/javascript; charset=utf-8");
+    assert.equal(asset.headers.get("cache-control")?.includes("immutable"), true);
+
+    // A missing asset answered with HTML would look like a working page with no CSS.
+    const missing = await fetch(`${harness.url}/assets/gone-zzzz9999.js`);
+    assert.equal(missing.status, 404);
+  });
+
+  it("refuses to climb out of the static root", async () => {
+    const root = await mkdtemp(join(tmpdir(), "codehaven-bff-"));
+    await writeFile(join(root, "index.html"), "<!doctype html>");
+
+    const harness = await start({}, undefined, root);
+    const response = await fetch(`${harness.url}/..%2f..%2fpackage.json`);
+
+    assert.equal(response.status, 404);
   });
 });
 

@@ -2,10 +2,11 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-// `base: "./"` so a built page opens from the filesystem or any subpath,
-// which is how the preview panel and a static host both read it.
+// `base: "/"` because history routing means a page can be reached at
+// `/settings/members`; a relative base would resolve `./assets/x.js` against
+// that path and ask the server for `/settings/assets/x.js`.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  base: "./",
+  base: "/",
   build: { outDir: "dist", emptyOutDir: true },
 });

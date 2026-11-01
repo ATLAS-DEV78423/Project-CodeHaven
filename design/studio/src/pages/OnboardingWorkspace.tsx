@@ -40,7 +40,7 @@ export const OnboardingWorkspace = () => {
       footer={
         <>
           You can invite teammates once this exists.{" "}
-          <a href="#/dashboard" className="font-medium text-fg underline-offset-4 hover:underline">
+          <a href="/dashboard" className="font-medium text-fg underline-offset-4 hover:underline">
             Skip for now
           </a>
         </>

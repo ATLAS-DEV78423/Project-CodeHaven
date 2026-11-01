@@ -5,12 +5,14 @@ import {
   clearedCookie,
   cookieNames,
   csrfMatches,
+  optionalString,
   parseCookies,
   readJsonBody,
   requireString,
   sendJson,
   serializeCookie,
 } from "./http.ts";
+import { serveStatic } from "./static.ts";
 import { AuthError, type AuthPort, type SessionUser, type SupabaseSession } from "./supabase.ts";
 
 export interface BffConfig {
@@ -18,6 +20,8 @@ export interface BffConfig {
   readonly supabasePublishableKey: string;
   readonly apiOrigin: string;
   readonly secureCookies: boolean;
+  /** The built SPA. `null` in tests, where there is no bundle to serve. */
+  readonly staticDir: string | null;
 }
 
 export interface BffDeps {
@@ -118,7 +122,18 @@ export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
     const hasBody = method !== "GET" && method !== "HEAD";
     const body = hasBody ? await readRawBody(request) : undefined;
 
-    const upstream = await doFetch(target, { method, headers, ...(body === undefined ? {} : { body }) });
+    const upstream = await doFetch(target, { method, headers, ...(body === undefined ? {} : { body }) }).catch(
+      // `apps/api` being down is not a bug in this server, and a 500 would say it
+      // was. 502 names the thing that actually failed.
+      () => null,
+    );
+    if (upstream === null) {
+      sendJson(response, 502, {
+        code: "api_unreachable",
+        message: "the API could not be reached",
+      });
+      return;
+    }
     const text = await upstream.text();
     response.writeHead(upstream.status, {
       "content-type": upstream.headers.get("content-type") ?? "application/json; charset=utf-8",
@@ -162,8 +177,15 @@ export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
           if (password.length < PASSWORD_MIN) {
             throw new BadRequest("weak_password", `password must be at least ${PASSWORD_MIN} characters`);
           }
+          const firstName = optionalString(body, "firstName");
+          const lastName = optionalString(body, "lastName");
 
-          const result = await auth.signUp(email, password);
+          const result = await auth.signUp({
+            email,
+            password,
+            ...(firstName === undefined ? {} : { firstName }),
+            ...(lastName === undefined ? {} : { lastName }),
+          });
           if (result.session === null) {
             // Confirmations are on: this is "check your inbox", not a failure.
             sendJson(response, 201, { status: result.status });
@@ -203,8 +225,47 @@ export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
           return;
         }
 
-        default:
+        case "POST /bff/auth/verify-email": {
+          assertCsrf(request);
+          const body = await readJsonBody(request);
+          const email = requireString(body, "email");
+          const token = requireString(body, "token");
+          const session = await auth.verifyEmail(email, token);
+          // Confirming is signing in: the token proves the address, so there is no
+          // reason to make the person type the password they just chose again.
+          sendJson(
+            response,
+            200,
+            { user: publicUser(session.user) },
+            sessionCookies(session, config.secureCookies),
+          );
+          return;
+        }
+
+        case "POST /bff/auth/resend": {
+          assertCsrf(request);
+          const body = await readJsonBody(request);
+          // GoTrue rate-limits this per address and answers 429; the status is
+          // passed through rather than flattened, because the page has a state for it.
+          await auth.resendConfirmation(requireString(body, "email"));
+          sendJson(response, 202, { sent: true });
+          return;
+        }
+
+        default: {
+          // Everything that is not `/bff/*` belongs to the app. History routing
+          // means `/settings/members` is a real path with no file behind it.
+          if (config.staticDir !== null && !url.pathname.startsWith("/bff/")) {
+            const served = await serveStatic(
+              config.staticDir,
+              url.pathname,
+              request.method ?? "GET",
+              response,
+            );
+            if (served) return;
+          }
           sendJson(response, 404, { code: "not_found" });
+        }
       }
     } catch (error) {
       if (error instanceof BadRequest) {

@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
-import { createBffHandler, type BffConfig } from "./server.ts";
+import { fileURLToPath } from "node:url";
+import { type BffConfig, createBffHandler } from "./server.ts";
 import { createGoTrue } from "./supabase.ts";
 
 const required = (name: string): string => {
@@ -16,6 +17,9 @@ const config: BffConfig = {
   apiOrigin: process.env.API_ORIGIN ?? "http://127.0.0.1:8080",
   // Secure cookies need HTTPS. Locally they are off, so the plain names are used.
   secureCookies: (process.env.BFF_ORIGIN ?? "http://127.0.0.1:4300").startsWith("https://"),
+  // `apps/web/dist`. `import.meta.url`, not a relative path: this file is run
+  // from the repo root, so a relative path would resolve against the wrong place.
+  staticDir: process.env.WEB_DIST ?? fileURLToPath(new URL("../../web/dist", import.meta.url)),
 };
 
 const auth = createGoTrue({

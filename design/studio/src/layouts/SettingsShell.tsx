@@ -34,10 +34,10 @@ const ACCOUNT: ReadonlyArray<NavEntry<AccountSection>> = [
 const isAccount = (section: SettingsSection): section is AccountSection =>
   ACCOUNT.some((entry) => entry.id === section);
 
-/** A hash link shaped like a tree row, so settings nav works without JS state. */
+/** A link shaped like a tree row, so settings nav works without JS state. */
 const NavRow = ({ entry, current }: { readonly entry: NavEntry<string>; readonly current: boolean }) => (
   <a
-    href={`#${entry.path}`}
+    href={entry.path}
     aria-current={current ? "page" : undefined}
     className={cn(
       "ring-focus flex h-7 items-center gap-2 rounded-[6px] px-1.5 text-[12px] transition-colors",

@@ -15,8 +15,8 @@ const digits = (html: string): number => html.match(/Digit \d of 6/g)?.length ??
 describe("the auth routes", () => {
   it("offers password reset and the passwordless route from sign in", () => {
     const html = renderToHtml(<SignIn />);
-    expect(html).toContain("#/forgot-password");
-    expect(html).toContain("#/sign-in/code");
+    expect(html).toContain("/forgot-password");
+    expect(html).toContain("/sign-in/code");
   });
 
   it("gives the verification field six labelled digits", () => {

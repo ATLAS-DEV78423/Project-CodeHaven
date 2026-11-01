@@ -12,7 +12,7 @@ export const NoWorkspace = () => (
     footer={
       <>
         Signed in as someone else?{" "}
-        <a href="#/sign-in" className="font-medium text-fg underline-offset-4 hover:underline">
+        <a href="/sign-in" className="font-medium text-fg underline-offset-4 hover:underline">
           Switch account
         </a>
       </>

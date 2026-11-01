@@ -2,6 +2,12 @@ packages:
   - "packages/*"
   - "apps/*"
   - "tests/*"
+  # `apps/web` is a browser bundle, not a Node package: it is built by Vite and
+  # never imported by anything in the graph. Keeping it out of the workspace is
+  # deliberate — adding it would force a `pnpm install`, and that install
+  # re-verifies and prunes the hand-made `node_modules` junctions this repo
+  # depends on. It installs with npm, like `design/studio`.
+  - "!apps/web"
 
 # esbuild and embedded-postgres download a platform binary in a postinstall
 # script. The list is per platform because pnpm only links the package this OS

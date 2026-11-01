@@ -26,7 +26,7 @@ export const OnboardingProfile = () => {
       footer={
         <>
           Everything here is editable later in{" "}
-          <a href="#/dashboard" className="font-medium text-fg underline-offset-4 hover:underline">
+          <a href="/dashboard" className="font-medium text-fg underline-offset-4 hover:underline">
             settings
           </a>
           .

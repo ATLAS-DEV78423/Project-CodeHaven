@@ -111,3 +111,12 @@ export const requireString = (body: Record<string, unknown>, field: string): str
   }
   return value;
 };
+
+/** A field that may be absent, but must be a string if it is there at all. */
+export const optionalString = (body: Record<string, unknown>, field: string): string | undefined => {
+  const value = body[field];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new BadRequest("invalid_request", `${field} must be a string`);
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+};
