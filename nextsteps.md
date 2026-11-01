@@ -1,9 +1,11 @@
 # Next steps — the roadmap, and what is actually done
 
 **Written:** 2026-10-26 · **Re-audited:** 2026-10-27 (§6.38 of `progress.md`) · **Updated:**
-2026-10-31, after CP6.7–6.9 and its final review (§6.47–§6.48) · **Baseline for the newest
-numbers:** the `cp5.7-lane-manifest` head at `1a1a6b82`, measured per directory on Windows/Node 24 · **Branch:**
-`cp5.7-lane-manifest`; `e8.2-first-watched-run` is merged into `main` at `f51694cf` and pushed
+2026-11-01, after the `ui/surface` lane merged into `cp5.7-lane-manifest`
+(`docs/evidence/2026-11-01-lane-merge.md`) · **Baseline for the newest numbers:** the merged head
+at `69c4c0b1`, measured on Windows/Node `v24.19.0` with no `DATABASE_URL` · **Branch:**
+`cp5.7-lane-manifest`; **`ui/surface` is merged into it at `fb85e2c2` — the two lanes are one
+branch now** — and `e8.2-first-watched-run` is merged into `main` at `f51694cf` and pushed
 **Companions:** `AGENTS.md` (the rules, and what not to do) · `progress.md` (how it was built, session
 by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md` (**the plan for what
 comes next**) · `docs/evidence/` (one bundle per closed gate) ·
@@ -36,10 +38,11 @@ launch that consumes a ready lane-start handoff.
 
 | Measure | Value |
 |---|---|
-| Packages / apps | 7 / 3 |
-| API routes | **59** |
-| Migrations | **16** (RLS on every tenant table) |
-| Test files | **158** (147 in packages+apps, 11 in `tests/`) |
+| Packages / apps | 7 / 5 (the new apps are `apps/bff` and `apps/web`) |
+| API routes | **67** route cases over **55** distinct paths — both counts are in `apps/api/src/server.ts`, and they are two different things |
+| Migrations | **18** (RLS on every tenant table) |
+| Test files | **179** (167 in packages+apps, 12 in `tests/`) |
+| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, measured 2026-11-01 at `69c4c0b1` (the merged tree)** | **2153 — 1985 pass, 55 fail, 0 cancelled, 113 skip** |
 | Unit suite — **Windows, Node `v22.22.2`, no `DATABASE_URL`, measured 2026-10-31 at `f8ec0994` (S3a)** | **1937 — 1792 pass, 55 fail, 0 cancelled, 90 skip** |
 | Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, per directory, measured 2026-10-31 at `1a1a6b82`** | **1927 — 1783 pass, 54 fail, 0 cancelled, 90 skip** |
 | Unit suite — **prior measurement, Windows, Node `v24.19.0`, per directory, 2026-10-31 at `3558b64e`** | **1922 — 1780 pass, 54 fail, 0 cancelled, 88 skip** |
@@ -50,10 +53,11 @@ launch that consumes a ready lane-start handoff.
 | Unit suite — **Linux, `DATABASE_URL` set (Docker PostgreSQL 16)** | **1787 — 1785 pass, 1 fail, 1 skip** (2026-10-29), the failure being the known isolation one in `packages/db/test/migrations.test.ts`, which is **25/25 alone on a fresh database** (§3.2) |
 | Integration — **Linux, `DATABASE_URL` set** | **60 — 60 pass** (2026-10-29) |
 | Live adapters — **Windows, `DATABASE_URL` set** | **121 — 121 pass, 0 fail** (2026-10-28) |
+| Live provider probe — **Windows, Node `v24.19.0`, 2026-11-01 at `69c4c0b1`** | **OpenCode 2.0.32: 2 — 2 pass, 0 fail** (`node --test packages/agent-core/test/opencode-live.ts`, 26.5 s). **Codex and Claude: no model call made.** The limits are in §2.1 |
 | Integration — **Windows** | 60 — 46 pass, 14 fail (the Unix socket) |
 | Integration — **Linux CI** | 60 — 60 pass |
 | Editor-hosted smoke tests | **4 — pass under Xvfb in CI** |
-| CI | **green** — `40262947619`, `40263288036`; **not a required check**. The branch merged into `main` at `f51694cf`; the wave after that is on `cp5.7-lane-manifest` and has not been pushed |
+| CI | **not re-run on this merge** — the last green run is `40262947619`, `40263288036`, on an earlier commit; **not a required check**. The branch merged into `main` at `f51694cf`; the wave after that is on `cp5.7-lane-manifest` and has not been pushed |
 | ADRs / evidence bundles | 9 / **16** |
 | MVP by scope | **~55%** — and **0% demonstrated end to end** |
 
@@ -88,13 +92,22 @@ they were a pending promise, not a pass (§6.39).
       disposable SQLite cache. 10 test files, 83 tests.
 - [P] `packages/agent-core` — the frozen six-method `AgentAdapter`, the capability gate table, the
       deterministic fake provider covering the roadmap's ten scenarios, and the ACP/OpenCode adapter
-      with its injected process port. 5 test files.
+      with its injected process port. 5 test files. **OpenCode ran live on the adapter path** —
+      `node --test packages/agent-core/test/opencode-live.ts` → 2/2 (2026-11-01, `69c4c0b1`):
+      OpenCode 2.0.32 completed a run through the bridge-owned ACP transport, and `session/cancel`
+      returned `{ state: "cancelled", graceful: true }`. **Three limits:** the **adapter path only**
+      — the full lane-start handoff over the bridge protocol was never observed, because the
+      bridge's Unix-socket bind is refused on Windows (`EACCES`) before OpenCode is launched; the
+      **harness reaps the children, the product does not** — `opencode acp` does not exit on its own
+      (a standalone child was still alive 985 s after spawn) and only the test harness kills it, so
+      a production lane would still leak an `opencode.exe`; and **this is not E.3** — nobody has
+      watched a run in a product surface.
 - [P] `packages/db` — migrations and the SQL helpers. 3 test files; 4 of its tests spawn `psql`, which
       this machine does not have (CI runs them).
 
 **Apps**
 
-- [P] `apps/api` — 55 routes over PostgreSQL: identity (register, verify, sign-in, OTP, password reset,
+- [P] `apps/api` — **67 route cases over 55 distinct paths**, over PostgreSQL: identity (register, verify, sign-in, OTP, password reset,
       refresh, sign-out, `me`), workspaces, invitations (create/preview/accept/regenerate/revoke),
       members, repository identity, sessions, lanes, plan steps and dependencies, activity, SSE events,
       realtime tickets, comments, presence, memory (5 routes), agent-start, lane worktrees, and lane
@@ -107,6 +120,15 @@ they were a pending promise, not a pass (§6.39).
       view, sign-in and sign-out with `SecretStorage`, Mission Control over the real routes, the context
       preview, the checkout observer, per-workspace exclusions, the bridge manager, and the lane-start
       provisioning composition, and the bridge-backed agent transport. 20 test files.
+- [P] `apps/bff` — the browser-side gateway: it proxies the API for the front door, holds the CSRF
+      token a browser cannot forge, and federates GitHub sign-in through Supabase GoTrue (ADR-0010).
+      3 test files, and it is a workspace package, so `pnpm test` runs them.
+- [W] `apps/web` — the Vite SPA bundle the browser loads. It is **outside** the pnpm workspace
+      (`!apps/web` in `pnpm-workspace.yaml`), so **no repository gate reaches it**.
+- [W] `design/studio` — the front door's pages: they exist, they typecheck, and their API calls are
+      real — but **no person has validated what they render**, so this is *written*, not *proven*.
+      It is outside the pnpm workspace and excluded from the root Biome config (`!design/studio`), so
+      **no repository gate reaches it** either.
 
 **Decisions and evidence**
 

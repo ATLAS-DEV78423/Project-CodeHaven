@@ -54,11 +54,11 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 
 | | |
 |---|---|
-| Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.7, CP6.1–CP6.9 landed** · CP6.9's incoming-changes UI, CP5.8, CP7's review queue and notifications, CP8 not started. CP5.6's adapters are written and unit-proven and have a production call site; **no Codex or Claude model call has been observed** — `docs/compatibility/{codex-cli,claude-code}.md` say which rows are documented and the live probes are the path to "observed" |
-| **E8.2 — the loop** | **merged into `main` at `f51694cf`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. The wave in flight is on `cp5.7-lane-manifest`; `nextsteps.md` §3.1 is the list |
+| Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.7, CP6.1–CP6.9 landed** · CP6.9's incoming-changes UI, CP5.8, CP7's review queue and notifications, CP8 not started. **CP6.9's incoming-changes data half and CP7's notifications data half have landed (S2 and S6) — the surfaces have not**: no editor view paints an incoming change, and nothing in a product surface reads a notification. CP5.6's adapters are written and unit-proven and have a production call site; **no Codex or Claude model call has been observed** — `docs/compatibility/{codex-cli,claude-code}.md` say which rows are documented and the live probes are the path to "observed" |
+| **E8.2 — the loop** | **merged into `main` at `f51694cf`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. The wave in flight is on `cp5.7-lane-manifest`, where **`ui/surface` is merged in at `fb85e2c2` — the two lanes are one branch now**; `nextsteps.md` §3.1 is the list |
 | MVP | **~55% by scope, 0% demonstrated end to end** |
-| The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI |
-| Tests | **Windows 11, 2026-10-31 (node `v22.22.2`, no `DATABASE_URL`), on `cp5.7-lane-manifest` at `f8ec0994`** — 1937 unit: **1792 pass, 55 fail, 0 cancelled, 90 skip**; `tsc --build`, `tsc -p tsconfig.test.json` and `biome check --formatter-enabled=false .` (360 files) all exit 0. **CI is green at `a2e5ed73`** (`41202769890`, `41202774020`) — the first green run on this branch, after the install allow-list, the 31-file formatting fix and the migration-test isolation fix. The 55 are the documented bridge/socket/POSIX/signal class and pass on Linux; the count moves by one between runs on this machine (`agent-process.test.ts`'s SIGKILL escalation is timing-dependent). Detail: `nextsteps.md` §1, `progress.md` §6.47–§6.49, `docs/evidence/2026-10-31-s3a-transport.md` |
+| The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI. The web front door exists, but nobody has validated what it renders |
+| Tests | **Windows 11, 2026-11-01 (node `v24.19.0`, no `DATABASE_URL`), on `cp5.7-lane-manifest` at `69c4c0b1`** — 2153 unit: **1985 pass, 55 fail, 0 cancelled, 113 skip**; `tsc --build`, `tsc -p tsconfig.test.json` and `biome check --formatter-enabled=false .` (468 files) all exit 0. **CI is green at `a2e5ed73`** (`41202769890`, `41202774020`) — but **CI was not re-run on the merged head**. The 55 are the documented bridge/socket/POSIX/signal class and pass on Linux; the count moves by one between runs on this machine (`agent-process.test.ts`'s SIGKILL escalation is timing-dependent). Detail: `nextsteps.md` §1, `progress.md` §6.47–§6.49, `docs/evidence/2026-11-01-lane-merge.md` |
 | CI | **green** (`40262947619`, `40263288036`) at the merge; **not re-run on this branch**, and **not enforced** — a plan setting, not a commit |
 
 Full detail: `nextsteps.md` (state) and `progress.md` §1, §6.47 and §6.48 (record). Do not copy these
@@ -82,9 +82,18 @@ sixteen tasks have landed.
    (`nextsteps.md` §3.1); **no model call was made here**, so no row is observed. `node --test
    packages/agent-core/test/codex-live.ts` and `…/claude-live.ts` are the deliberate, token-spending
    step that changes that. Do not claim either provider works until one of them passes.
-3. **A real email provider** — the identity group's delivery port is a recorder, so a production
-   deployment with a key is refused at startup rather than promising a code it cannot send. Choosing
-   the provider is a person's decision.
+   **OpenCode's adapter path was probed live on 2026-11-01 and passed** (2/2,
+   `node --test packages/agent-core/test/opencode-live.ts`) — but only the adapter path: the
+   bridge's Unix-socket bind is refused on Windows before OpenCode is launched, the test harness
+   reaps the children while the product does not, and nobody has watched a run in a product surface.
+3. **A real email provider, configured** — the merge added a real delivery port:
+   `apps/api/src/credentials/email.ts` gained `createResendEmailPort` and `createFileEmailPort`, and
+   `apps/api/src/main.ts`'s `emailPortOf` selects Resend when `RESEND_API_KEY` **and**
+   `CODEHAVEN_MAIL_FROM` are both set, a file port when `CODEHAVEN_MAIL_DIR` is set, and the
+   recorder only when neither is. (`apps/bff` also federates GitHub sign-in through Supabase GoTrue
+   — ADR-0010.) **The provider is chosen and wired, but no deployment has been configured with a
+   key, and no real message has been observed being sent.** That is the residue, and it is still a
+   person's decision.
 4. **A realtime lane stream** — the extension holds a ticket and no lane consumes it, so a row refreshes
    on a read, not when an event lands. The run you start now says when its first event landed and when
    it settled, and the surface reads at those two points; the stream replaces those reads, it does not
@@ -128,6 +137,10 @@ lane-event port, surface and identity tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.
   ESLint setup; that tree is out of scope.)
 - **`node --test` is the only test runner.** Do not add vitest, jest, mocha, or a test-framework
   dependency.
+- **One known exception to that rule:** `design/studio` is a separate application, not a workspace
+  package — it is outside `pnpm-workspace.yaml`, excluded from the root Biome config
+  (`"!design/studio"`), and runs **vitest** as its own runner. The exclusion is load-bearing:
+  lifting it today produces 148 Biome diagnostics across 11 files.
 - **Every dependency is pinned exactly** — no `^`, no `~`. A bump lands in its own commit.
 - **`node_modules/` is never committed.** It holds machine-specific links; a committed copy looks
   installed while resolving nothing.
@@ -195,9 +208,12 @@ Rebuilding dirties the tree. Do not commit the rebuild as part of an unrelated c
 
 ## 7. Layout
 
-- `apps/api/` — the backend: 55 routes, PostgreSQL, RLS on every tenant table
+- `apps/api/` — the backend: 67 route cases over 55 distinct paths, PostgreSQL, RLS on every tenant table
 - `apps/local-agent-bridge/` — authenticated local IPC, process launch, `git.status`, `git.identity`
 - `apps/desktop-extension/` — the extension: shell, Mission Control, context preview
+- `apps/bff/` — the browser-side gateway: proxies the API for the front door and holds the CSRF token a browser cannot forge
+- `apps/web/` — the Vite SPA bundle the browser loads; outside the pnpm workspace, so outside every gate
+- `design/studio/` — the front door's pages; outside the pnpm workspace and excluded from the root Biome config, so no gate reaches it
 - `packages/contracts/` — **the wire-shape authority** (zod); every cross-process payload lives here
 - `packages/collaboration-domain/` — the pure coordination engine (claims, handoffs, replay)
 - `packages/memory-core/` — memory domain, anchors, the agent-start package
