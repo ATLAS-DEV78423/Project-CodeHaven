@@ -120,6 +120,14 @@ const startApi = async (t: TestContext): Promise<Api> => {
 
   const server = createApiServer({
     ports: { devices: store.devices, memberships: store.memberships },
+    // The workspace group, so the roster and role routes run against the real
+    // membership and device tables rather than a memory fake.
+    workspacePorts: {
+      workspaces: store.workspaces,
+      membershipWrites: store.membershipWrites,
+      audit: store.audit,
+      repositoryLinks: store.repositoryLinks,
+    },
     accountPorts: {
       accounts: store.accounts,
       credentials: store.credentials,
@@ -434,4 +442,103 @@ test("the federated route is closed without the key", { skip: SKIP_REASON }, asy
     [body.email],
   );
   assert.equal(users.rows[0]?.count, "0");
+});
+
+test("the profile and role routes run on Postgres, and a demotion moves the device", { skip: SKIP_REASON }, async (t) => {
+  const api = await startApi(t);
+
+  // Owner: register, verify, create a workspace.
+  const ownerEmail = addressFor();
+  await postJson(`${api.baseUrl}/v1/auth/register`, { email: ownerEmail, password: PASSWORD });
+  const owner = asSession(
+    (await postJson(`${api.baseUrl}/v1/auth/email/verify`, {
+      email: ownerEmail,
+      code: codeFromMail(api.mail, 0),
+    })).body,
+  );
+  const created = await postJson(
+    `${api.baseUrl}/v1/workspaces`,
+    { name: "Live Workspace" },
+    owner.accessToken,
+  );
+  assert.equal(created.status, 201);
+  const workspaceId = (created.body as { workspaceId: string }).workspaceId;
+
+  // The owner binds their device to the workspace. `authorize` compares the
+  // device's workspace with the one in the path; a user-scoped session has no
+  // workspace to compare, so every workspace route would answer 403.
+  const ownerSelected = await postJson(
+    `${api.baseUrl}/v1/workspaces/${workspaceId}/select`,
+    undefined,
+    owner.accessToken,
+  );
+  assert.equal(ownerSelected.status, 200);
+  assert.deepEqual(ownerSelected.body, { workspaceId, role: "owner" });
+
+  // Member: register, verify, then join the workspace as an editor.
+  const memberEmail = addressFor();
+  await postJson(`${api.baseUrl}/v1/auth/register`, { email: memberEmail, password: PASSWORD });
+  const member = asSession(
+    (await postJson(`${api.baseUrl}/v1/auth/email/verify`, {
+      email: memberEmail,
+      code: codeFromMail(api.mail, 1),
+    })).body,
+  );
+  const added = await postJson(
+    `${api.baseUrl}/v1/workspaces/${workspaceId}/members`,
+    { userId: member.userId, role: "editor" },
+    owner.accessToken,
+  );
+  assert.equal(added.status, 201);
+
+  // The member selects the workspace: this binds their device with role editor.
+  const selected = await postJson(
+    `${api.baseUrl}/v1/workspaces/${workspaceId}/select`,
+    undefined,
+    member.accessToken,
+  );
+  assert.equal(selected.status, 200);
+  assert.deepEqual(selected.body, { workspaceId, role: "editor" });
+
+  // The roster names both members from the users table.
+  const roster = await getJson(
+    `${api.baseUrl}/v1/workspaces/${workspaceId}/members`,
+    owner.accessToken,
+  );
+  assert.equal(roster.status, 200);
+  const members = (
+    roster.body as {
+      members: ReadonlyArray<{ userId: string; role: string; displayName: string | null }>;
+    }
+  ).members;
+  assert.equal(members.length, 2);
+  assert.equal(members.find((entry) => entry.userId === member.userId)?.role, "editor");
+
+  // The profile route writes display_name and reads it back.
+  const patched = await fetch(`${api.baseUrl}/v1/account`, {
+    method: "PATCH",
+    headers: {
+      authorization: `Bearer ${member.accessToken}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ displayName: "  Ada L.  " }),
+  });
+  assert.equal(patched.status, 200);
+  const profile = await getJson(`${api.baseUrl}/v1/account`, member.accessToken);
+  assert.equal((profile.body as { displayName: string }).displayName, "Ada L.");
+
+  // Demote: the membership row and the device snapshot both move.
+  const changed = await postJson(
+    `${api.baseUrl}/v1/workspaces/${workspaceId}/members/${member.userId}/role`,
+    { role: "viewer" },
+    owner.accessToken,
+  );
+  assert.equal(changed.status, 200);
+  assert.deepEqual(changed.body, { workspaceId, userId: member.userId, role: "viewer" });
+
+  const device = await db().query<{ role: string | null }>(
+    "select role from devices where user_id = $1 and workspace_id = $2",
+    [member.userId, workspaceId],
+  );
+  assert.equal(device.rows[0]?.role, "viewer");
 });

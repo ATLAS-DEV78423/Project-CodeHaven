@@ -131,6 +131,12 @@ export const createPostgresCredentialPorts = (options: {
       return row === undefined ? undefined : toStoredAccount(row);
     },
 
+    findById: async (userId) => {
+      const result = await pool.query<AccountRow>(`${SELECT_ACCOUNT} where id = $1`, [userId]);
+      const row = result.rows[0];
+      return row === undefined ? undefined : toStoredAccount(row);
+    },
+
     createAccount: async (input) => {
       // One address, stored in the normalized form the service supplied.
       const result = await pool.query<AccountRow>(
@@ -159,6 +165,22 @@ returning ${RETURNING_ACCOUNT}`,
         // the service issued for an account it had just read. The in-memory
         // adapter throws here too, so both adapters fail the same way.
         throw new Error(`markEmailVerified: no account for user ${userId}`);
+      }
+      return toStoredAccount(row);
+    },
+
+    updateProfile: async (input) => {
+      // The one editable field. `email` is the identity and `avatar_url` has no
+      // upload path, so neither is written here.
+      const result = await pool.query<AccountRow>(
+        `update users set display_name = $2, updated_at = $3
+ where id = $1
+returning ${RETURNING_ACCOUNT}`,
+        [input.userId, input.displayName, input.at],
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error(`updateProfile: no account for user ${input.userId}`);
       }
       return toStoredAccount(row);
     },

@@ -285,6 +285,16 @@ on conflict (id) do update set
       );
     },
 
+    updateRoleForUser: async (userId, workspaceId, role) => {
+      // `devices` has no row-level policy (it is the authentication path), so
+      // this needs no tenant context — the workspace id is in the predicate.
+      await pool.query(
+        `update devices set role = $3, updated_at = now()
+ where user_id = $1 and workspace_id = $2 and revoked_at is null`,
+        [userId, workspaceId, role],
+      );
+    },
+
     rotateDevice: async (device, expected) => {
       // The compare-and-swap that closes the race: the row moves only while
       // the refresh hash the caller presented is still the one on it. Two
@@ -355,6 +365,31 @@ on conflict (id) do update set
         ...(row.removed_at === null ? {} : { removedAt: row.removed_at.toISOString() }),
       };
       return membership;
+    },
+    listMemberships: async (workspaceId) => {
+      // A removed row is not a member, so the filter is here rather than in the
+      // route. Ordered by creation so the list is stable across reads.
+      const result = await inWorkspace(pool, workspaceId, (client) =>
+        client.query<{
+          user_id: string;
+          workspace_id: string;
+          role: WorkspaceRole;
+          removed_at: Date | null;
+          created_at: Date;
+        }>(
+          `select user_id, workspace_id, role, removed_at, created_at
+   from memberships
+  where workspace_id = $1 and removed_at is null
+  order by created_at asc, user_id asc`,
+          [workspaceId],
+        ),
+      );
+      return result.rows.map((row) => ({
+        userId: row.user_id as UserId,
+        workspaceId: row.workspace_id as WorkspaceId,
+        role: row.role,
+        createdAt: row.created_at.toISOString(),
+      }));
     },
   };
 

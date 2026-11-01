@@ -8,7 +8,7 @@
   },
   "types": "./src/index.ts",
   "scripts": {
-    "start": "node src/main.ts"
+    "start": "node --env-file=.env.local src/main.ts"
   },
   "dependencies": {
     "@codehaven/contracts": "workspace:*",

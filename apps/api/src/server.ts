@@ -1255,6 +1255,46 @@ const parseAddMember = (
   return { userId: userId.data, role: role.data };
 };
 
+/** The profile body: `{ displayName }` and nothing else. */
+const MAX_DISPLAY_NAME_LENGTH = 80;
+
+const parseUpdateAccount = (value: unknown): { readonly displayName: string } | undefined => {
+  const record = asRecord(value, ["displayName"]);
+  if (record === undefined) {
+    return undefined;
+  }
+  const displayName = record.displayName;
+  if (typeof displayName !== "string") {
+    return undefined;
+  }
+  // Trimmed before it is stored, and refused when the trim leaves nothing: a
+  // name of spaces is a name nobody has.
+  const trimmed = displayName.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_DISPLAY_NAME_LENGTH) {
+    return undefined;
+  }
+  return { displayName: trimmed };
+};
+
+/**
+ * The role-change body: `{ role }`.
+ *
+ * `owner` is refused for the same reason `parseAddMember` refuses it: ownership
+ * is created with the workspace and is not transferable through this route. A
+ * body that named it would be asking for a second owner.
+ */
+const parseRoleChange = (value: unknown): { readonly role: WorkspaceRole } | undefined => {
+  const record = asRecord(value, ["role"]);
+  if (record === undefined) {
+    return undefined;
+  }
+  const role = workspaceRoleSchema.safeParse(record.role);
+  if (!role.success || role.data === "owner") {
+    return undefined;
+  }
+  return { role: role.data };
+};
+
 const sessionBody = (issued: IssuedTokens): JsonObject => ({
   deviceId: issued.device.deviceId,
   userId: issued.device.userId,
@@ -1312,6 +1352,10 @@ const WORKSPACES_PREFIX = "/v1/workspaces/";
 const INVITATION_ACTION_TAIL = new RegExp(`^(${UUID_SEGMENT})/(revoke|regenerate)$`);
 const MEMBER_TAIL = new RegExp(`^(${UUID_SEGMENT})/remove$`);
 const WORKSPACE_MEMBERS_TAIL = new RegExp(`^(${UUID_SEGMENT})/members$`);
+/** `/workspaces/:id/members/:userId/role` — the one member mutation with two ids. */
+const WORKSPACE_MEMBER_ROLE_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/members/(${UUID_SEGMENT})/role$`,
+);
 const WORKSPACE_SELECT_TAIL = new RegExp(`^(${UUID_SEGMENT})/select$`);
 const WORKSPACE_REPOSITORY_TAIL = new RegExp(`^(${UUID_SEGMENT})/repository$`);
 
@@ -2357,6 +2401,18 @@ const matchRoute = (method: string, path: string): MatchedRoute => {
       return { key: `${method} /v1/workspaces/:id/sessions`, id: sessions[1] };
     }
 
+    // The role tail is longer than `/members`, so it is matched first — the
+    // reverse order would read `/members/:userId/role` as `/members` with a
+    // trailing segment nobody checked.
+    const memberRole = WORKSPACE_MEMBER_ROLE_TAIL.exec(tail);
+    if (memberRole !== null && memberRole[1] !== undefined && memberRole[2] !== undefined) {
+      return {
+        key: `${method} /v1/workspaces/:id/members/:userId/role`,
+        id: memberRole[1],
+        params: { userId: memberRole[2] },
+      };
+    }
+
     const members = WORKSPACE_MEMBERS_TAIL.exec(tail);
     if (members !== null && members[1] !== undefined) {
       return { key: `${method} /v1/workspaces/:id/members`, id: members[1] };
@@ -3326,6 +3382,73 @@ export const createApiServer = (options: ApiServerOptions): Server => {
         return;
       }
 
+      case "GET /v1/account": {
+        if (accountPorts === undefined) {
+          sendError(
+            response,
+            apiError("unsupported", "accounts are not available on this server"),
+          );
+          return;
+        }
+        const auth = await authenticate(request, { tokens });
+        if (!auth.ok) {
+          sendError(response, auth.response);
+          return;
+        }
+        // The id comes from the session, never the request: a client-supplied
+        // user id would be a client-supplied identity.
+        const account = await accountPorts.accounts.findById(auth.actor.userId);
+        if (account === undefined) {
+          sendError(response, apiError("not_found", NOT_FOUND_MESSAGE));
+          return;
+        }
+        sendJson(response, 200, {
+          userId: account.userId,
+          email: account.normalizedEmail,
+          displayName: account.displayName ?? null,
+          emailVerified: account.emailVerifiedAt !== undefined,
+        });
+        return;
+      }
+
+      case "PATCH /v1/account": {
+        if (accountPorts === undefined) {
+          sendError(
+            response,
+            apiError("unsupported", "accounts are not available on this server"),
+          );
+          return;
+        }
+        const auth = await authenticate(request, { tokens });
+        if (!auth.ok) {
+          sendError(response, auth.response);
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", "the body is not valid JSON"));
+          return;
+        }
+        const parsed = parseUpdateAccount(body.value);
+        if (parsed === undefined) {
+          sendError(response, apiError("invalid_request", "the profile request is not valid"));
+          return;
+        }
+        // `displayName` is the only editable field. The address is the identity
+        // and an avatar has no upload path, so neither is accepted here — a
+        // body carrying them is refused by `asRecord` before this point.
+        const account = await accountPorts.accounts.updateProfile({
+          userId: auth.actor.userId,
+          displayName: parsed.displayName,
+          at: now().toISOString(),
+        });
+        sendJson(response, 200, {
+          userId: account.userId,
+          displayName: account.displayName ?? null,
+        });
+        return;
+      }
+
       case "GET /v1/workspaces": {
         if (workspacePorts === undefined) {
           sendError(
@@ -3632,6 +3755,132 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           now,
         });
         sendJson(response, 200, { ticket: minted.ticket, expiresAt: minted.expiresAt });
+        return;
+      }
+
+      case "GET /v1/workspaces/:id/members": {
+        if (workspacePorts === undefined) {
+          sendError(
+            response,
+            apiError("unsupported", "workspaces are not available on this server"),
+          );
+          return;
+        }
+        const auth = await authenticate(request, { tokens });
+        if (!auth.ok) {
+          sendError(response, auth.response);
+          return;
+        }
+        const workspaceId = workspaceIdOf(matched.id);
+        if (workspaceId === undefined) {
+          sendError(response, apiError("invalid_request", "the workspace id is not valid"));
+          return;
+        }
+        // Any member may see the roster; only an owner may change it. Reading it
+        // is `workspace.read`, which every role carries.
+        const decision = authorize(auth.actor, "workspace.read", {
+          kind: "workspace",
+          workspaceId,
+        });
+        if (!decision.allowed) {
+          sendError(response, apiError("forbidden", FORBIDDEN_MESSAGE));
+          return;
+        }
+        const workspace = await workspacePorts.workspaces.findWorkspace(workspaceId);
+        if (workspace === undefined) {
+          sendError(response, apiError("not_found", NOT_FOUND_MESSAGE));
+          return;
+        }
+        const memberships = await options.ports.memberships.listMemberships(workspaceId);
+        // The account store is optional: without it the roster still lists ids
+        // and roles, and the names are simply unknown rather than invented.
+        const accounts = accountPorts?.accounts;
+        const members = await Promise.all(
+          memberships.map(async (membership) => {
+            const account =
+              accounts === undefined ? undefined : await accounts.findById(membership.userId);
+            return {
+              userId: membership.userId,
+              role: membership.role,
+              displayName: account?.displayName ?? null,
+              email: account?.normalizedEmail ?? null,
+              joinedAt: membership.createdAt ?? null,
+            };
+          }),
+        );
+        sendJson(response, 200, { workspaceId, members });
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/members/:userId/role": {
+        if (workspacePorts === undefined || workspaceAudit === undefined) {
+          sendError(
+            response,
+            apiError("unsupported", "workspaces are not available on this server"),
+          );
+          return;
+        }
+        const auth = await authenticate(request, { tokens });
+        if (!auth.ok) {
+          sendError(response, auth.response);
+          return;
+        }
+        const workspaceId = workspaceIdOf(matched.id);
+        const targetUserId = participantIdOf(matched);
+        if (workspaceId === undefined || targetUserId === undefined) {
+          sendError(response, apiError("invalid_request", "the member request is not valid"));
+          return;
+        }
+        // Owner-only, and checked before the target is read: a non-owner learns
+        // nothing about who exists in a workspace they cannot administer.
+        const decision = authorize(auth.actor, "member.role.update", {
+          kind: "workspace",
+          workspaceId,
+        });
+        if (!decision.allowed) {
+          sendError(response, apiError("forbidden", FORBIDDEN_MESSAGE));
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", "the body is not valid JSON"));
+          return;
+        }
+        const parsed = parseRoleChange(body.value);
+        if (parsed === undefined) {
+          sendError(response, apiError("invalid_request", "the role request is not valid"));
+          return;
+        }
+        const workspace = await workspacePorts.workspaces.findWorkspace(workspaceId);
+        if (workspace === undefined) {
+          sendError(response, apiError("not_found", NOT_FOUND_MESSAGE));
+          return;
+        }
+        const target = await options.ports.memberships.findMembership(targetUserId, workspaceId);
+        if (target === undefined || target.removedAt !== undefined) {
+          sendError(response, apiError("not_found", NOT_FOUND_MESSAGE));
+          return;
+        }
+        // Ownership is created with the workspace and is not transferable here;
+        // demoting the only owner would leave nobody who can administer it.
+        if (target.role === "owner") {
+          sendError(response, apiError("conflict", "the owner's role cannot be changed"));
+          return;
+        }
+        await workspacePorts.membershipWrites.updateRole(targetUserId, workspaceId, parsed.role);
+        // `authenticate` reads the role from the device row, so the snapshot has
+        // to move with the membership or the new role would not take effect
+        // until the member signed in again.
+        await options.ports.devices.updateRoleForUser(targetUserId, workspaceId, parsed.role);
+        await workspaceAudit.record({
+          workspaceId,
+          actorUserId: auth.actor.userId,
+          action: "member.role.update",
+          targetType: "member",
+          targetId: targetUserId,
+          metadata: { from: target.role, to: parsed.role },
+        });
+        sendJson(response, 200, { workspaceId, userId: targetUserId, role: parsed.role });
         return;
       }
 
