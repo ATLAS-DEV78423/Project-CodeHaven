@@ -17,6 +17,22 @@ const ELSEWHERE = [
 ] as const;
 
 /**
+ * The profile the page starts from.
+ *
+ * `null` — the default — means "not read yet": the page shows its loading state
+ * and the read below fills it in. A record here is one the server has already
+ * said, so the page can show it on the first paint instead of an empty form.
+ *
+ * It is also the only way the loaded state can be pinned in this tree: the
+ * studio renders to a string (`test/render.tsx`), and a server render never
+ * runs the effect that reads the profile — so a page that fell back to a name
+ * it made up would look exactly like a page that is still loading.
+ */
+export interface AccountProps {
+  readonly initial?: AccountRecord | null;
+}
+
+/**
  * The profile form.
  *
  * Three states, and the page says which one it is in rather than looking
@@ -29,10 +45,10 @@ const ELSEWHERE = [
  * step the API does not have. Showing an editable box for it would be a promise
  * the server cannot keep.
  */
-export const Account = () => {
+export const Account = ({ initial = null }: AccountProps = {}) => {
   const [preview, setPreview] = useState<AvatarValue | null>(null);
-  const [record, setRecord] = useState<AccountRecord | null>(null);
-  const [name, setName] = useState("");
+  const [record, setRecord] = useState<AccountRecord | null>(initial);
+  const [name, setName] = useState(initial?.displayName ?? "");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,8 +80,11 @@ export const Account = () => {
     try {
       const updated = await updateAccount(name.trim());
       // The server trims and is the authority on the stored value, so the field
-      // is reset from the answer rather than from what was typed.
-      setName(updated.displayName);
+      // is reset from the answer rather than from what was typed. The answer
+      // may carry no name at all — the route answers `displayName: string |
+      // null` — so it is read as the empty string here rather than as a null
+      // the field would then have to trim.
+      setName(updated.displayName ?? "");
       setRecord((current) => (current === null ? current : { ...current, displayName: updated.displayName }));
       setSaved(true);
     } catch (reason) {

@@ -18,6 +18,7 @@ import {
   request,
   send,
   SessionError,
+  SHARED_MESSAGES,
 } from "./http.ts";
 
 export { SessionError, ensureCsrf };
@@ -40,22 +41,22 @@ export interface SessionUser {
  * These are the BFF's vocabulary, not a provider's: it writes the sentence for
  * the thing the page was doing, because the account service refuses a wrong
  * password and a spent code with the same flat `unauthorized` and is right to.
+ *
+ * The codes the API answers with as well are not written here — they are
+ * `SHARED_MESSAGES`, one copy in the module both halves import. The offline
+ * sentence is not here either: `http.ts` raises it, and that is the one place
+ * that says it.
  */
 const MESSAGES: Readonly<Record<string, string>> = {
+  ...SHARED_MESSAGES,
   invalid_credentials: "That email and password do not match an account.",
   invalid_code: "That code is not right, or it has expired.",
   weak_password: "Choose a longer password — at least 12 characters.",
   rate_limited: "Too many attempts. Wait a minute and try again.",
-  csrf_failed: "This page is out of date. Reload it and try again.",
   identity_unreachable: "The account service could not be reached. Try again.",
   unsupported: "Accounts are not available on this server.",
-  api_unreachable: "The server could not reach its API. Try again.",
-  no_session: "Sign in to continue.",
-  invalid_request: "Check what you entered and try again.",
   malformed_identity: "The server answered without an identity. Try again.",
   invalid_json: "This page sent something the server could not read. Reload it.",
-  offline: "Could not reach the server. Check your connection.",
-  unknown: "Something went wrong. Try again.",
   // The provider leg. These arrive as `?error=` on the sign-in page, because the
   // callback answers with a redirect: it has no form to report into.
   oauth_denied: "GitHub sign-in was cancelled. Try again, or use your email and password.",
@@ -147,7 +148,7 @@ export const signOut = async (): Promise<void> => {
 
 /** A short, human line for an unknown thrown value. */
 export const describe = (error: unknown): string =>
-  error instanceof SessionError ? error.message : "Something went wrong. Try again.";
+  error instanceof SessionError ? error.message : SHARED_MESSAGES.unknown;
 
 /**
  * A query parameter, or `null`.

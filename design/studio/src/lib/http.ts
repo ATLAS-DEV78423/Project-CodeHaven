@@ -54,6 +54,24 @@ export const csrfToken = (): string | null => {
 /** The one offline sentence, so a dropped connection reads the same everywhere. */
 export const OFFLINE = "Could not reach the server. Check your connection.";
 
+/**
+ * The sentences both halves of the client say the same way.
+ *
+ * These are the codes the BFF and the API both answer with, and the wording is
+ * one decision, not two: a person told "Sign in to continue" on the sign-in
+ * page must not be told something else on the account page. Each half keeps
+ * its own vocabulary for the codes only it answers, and spreads these for the
+ * ones it shares — so a sentence is written once, in the module both halves
+ * already import.
+ */
+export const SHARED_MESSAGES = {
+  no_session: "Sign in to continue.",
+  invalid_request: "Check what you entered and try again.",
+  csrf_failed: "This page is out of date. Reload it and try again.",
+  api_unreachable: "The server could not reach its API. Try again.",
+  unknown: "Something went wrong. Try again.",
+} as const;
+
 export const request = async (path: string, init: RequestInit = {}): Promise<Response> => {
   try {
     return await fetch(path, {
@@ -111,7 +129,7 @@ export const failure = async (
   messages: Readonly<Record<string, string>>,
 ): Promise<SessionError> => {
   let code = "unknown";
-  let message = messages.unknown ?? "Something went wrong. Try again.";
+  let message = messages.unknown ?? SHARED_MESSAGES.unknown;
   try {
     const body = (await response.json()) as { code?: unknown; message?: unknown };
     if (typeof body.code === "string") code = body.code;

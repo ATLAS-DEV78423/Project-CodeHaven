@@ -11,7 +11,7 @@
  * never holds one. The cookie is httpOnly and travels on its own.
  */
 
-import { failure, request, send, SessionError } from "./http.ts";
+import { failure, request, send, SessionError, SHARED_MESSAGES } from "./http.ts";
 
 export { SessionError };
 
@@ -22,19 +22,20 @@ export { SessionError };
  * `not_found` and `conflict`, and the one it cannot say well is `forbidden` —
  * which covers "not a member", "wrong role" and "a user-scoped session" at once,
  * so the sentence names the likely cause rather than guessing the exact one.
+ *
+ * The codes the BFF answers with as well are not written here — they are
+ * `SHARED_MESSAGES`, one copy in the module both halves import.
  */
 const MESSAGES: Readonly<Record<string, string>> = {
+  ...SHARED_MESSAGES,
   forbidden: "Your role does not allow that, or this session is not attached to the workspace.",
   not_found: "That workspace or member no longer exists.",
   conflict: "That change conflicts with the current state. Reload and try again.",
-  invalid_request: "Check what you entered and try again.",
   unsupported: "This server does not have that feature turned on.",
-  no_session: "Sign in to continue.",
-  unauthorized: "Sign in to continue.",
-  api_unreachable: "The server could not reach its API. Try again.",
+  // The API's word for what the BFF calls `no_session`, and the same sentence:
+  // one wording for "you are not signed in".
+  unauthorized: SHARED_MESSAGES.no_session,
   internal_error: "The server could not complete the request. Try again.",
-  csrf_failed: "This page is out of date. Reload it and try again.",
-  unknown: "Something went wrong. Try again.",
 };
 
 const fail = (response: Response): Promise<SessionError> => failure(response, MESSAGES);
@@ -72,8 +73,13 @@ export const readAccount = (): Promise<Account> => readJson<Account>("/bff/api/a
  * The route trims and refuses an empty name and anything over 80 characters, so
  * this does not pre-validate: the server is the authority and a client rule that
  * disagreed with it would be a second answer to the same question.
+ *
+ * The answer carries `displayName: string | null`, exactly as the route sends
+ * it (`apps/api`, `PATCH /v1/account` answers `displayName: account.displayName
+ * ?? null`). Typing it as a plain string would let a null reach a page that
+ * assumes there is one.
  */
-export const updateAccount = (displayName: string): Promise<{ userId: string; displayName: string }> =>
+export const updateAccount = (displayName: string): Promise<{ userId: string; displayName: string | null }> =>
   writeJson("/bff/api/account", "PATCH", { displayName });
 
 /* -------------------------------------------------------------------------- */
