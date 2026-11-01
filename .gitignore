@@ -44,3 +44,9 @@ node_modules/
 .env
 .env.local
 .env.*.local
+
+# Runtime artifacts of the local mail recorder and page probes (2026-11-01).
+apps/api/.mail/
+.shots/
+apps/api/.probe-setup.mjs
+apps/web/.probe-drive.mjs
