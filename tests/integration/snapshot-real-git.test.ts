@@ -177,7 +177,9 @@ test("a real merge lands a published snapshot in the reviewer's lane", async (t)
 
   // 2. The reviewer's lane is clean and does not have the file yet.
   assert.equal(status(fixture.reviewerTree), "");
-  await assert.rejects(readFile(path.join(fixture.reviewerTree, "feature.txt")), { code: "ENOENT" });
+  await assert.rejects(readFile(path.join(fixture.reviewerTree, "feature.txt")), {
+    code: "ENOENT",
+  });
   const reviewerHead = git(fixture.reviewerTree, "rev-parse", "HEAD");
 
   // 3. A real merge, through the real manager, with no stub in the way.
@@ -186,13 +188,18 @@ test("a real merge lands a published snapshot in the reviewer's lane", async (t)
   assert.equal(result.resultCode, "ok");
   assert.deepEqual(result.conflictedPaths, []);
   // The file is on disk in the reviewer's lane — the merge really happened.
-  assert.equal(await text(path.join(fixture.reviewerTree, "feature.txt")), "published by the author\n");
+  assert.equal(
+    await text(path.join(fixture.reviewerTree, "feature.txt")),
+    "published by the author\n",
+  );
   // ...and it is staged, not committed: the reviewer's HEAD did not move.
   assert.equal(git(fixture.reviewerTree, "rev-parse", "HEAD"), reviewerHead);
   assert.match(git(fixture.reviewerTree, "diff", "--cached", "--name-only"), /^feature\.txt$/m);
   // Nothing is left unstaged or untracked in either lane.
   assert.equal(git(fixture.reviewerTree, "diff", "--name-only"), "");
-  for (const line of status(fixture.reviewerTree).split("\n").filter((value) => value !== "")) {
+  for (const line of status(fixture.reviewerTree)
+    .split("\n")
+    .filter((value) => value !== "")) {
     assert.equal(line.startsWith("??"), false, `untracked file left behind: ${line}`);
     assert.notEqual(line[0], " ", `unstaged change left behind: ${line}`);
   }
@@ -206,10 +213,7 @@ test("a conflicting apply keeps both sides and commits nothing", async (t) => {
   });
 
   // Both lanes change the same line of the same file from the same base.
-  await writeFile(
-    path.join(fixture.authorTree, "shared.txt"),
-    "one\ntwo from the author\nthree\n",
-  );
+  await writeFile(path.join(fixture.authorTree, "shared.txt"), "one\ntwo from the author\nthree\n");
   const snapshot = await publish(fixture);
   await writeFile(
     path.join(fixture.reviewerTree, "shared.txt"),

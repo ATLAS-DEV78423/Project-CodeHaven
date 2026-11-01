@@ -461,10 +461,7 @@ test("a preview on a dirty lane says what it ignores", () => {
   ]).rows;
   // A preview computed against HEAD while the lane holds uncommitted work
   // describes a merge that will not happen; the sentence has to say so.
-  assert.equal(
-    row?.preview,
-    "No conflicts; your uncommitted changes are not included",
-  );
+  assert.equal(row?.preview, "No conflicts; your uncommitted changes are not included");
 });
 
 test("a long conflict list is bounded the way a tooltip is", () => {

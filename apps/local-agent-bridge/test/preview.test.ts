@@ -11,7 +11,11 @@ import {
   workspaceIdSchema,
 } from "@codehaven/contracts";
 import { createGitApplyManager } from "../src/commands/apply.ts";
-import { createGitRunner, createGitWorktreeManager, type GitRunner } from "../src/commands/worktree.ts";
+import {
+  createGitRunner,
+  createGitWorktreeManager,
+  type GitRunner,
+} from "../src/commands/worktree.ts";
 
 const WORKSPACE = workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
 const SESSION = sessionIdSchema.parse("4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");

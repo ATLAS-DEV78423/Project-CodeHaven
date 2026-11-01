@@ -96,9 +96,7 @@ export type SnapshotService = {
   readonly recordApply: (
     input: RecordSnapshotApplyInput,
   ) => Promise<SnapshotOutcome<SnapshotMetadata>>;
-  readonly resolve: (
-    input: ResolveSnapshotInput,
-  ) => Promise<SnapshotOutcome<SnapshotMetadata>>;
+  readonly resolve: (input: ResolveSnapshotInput) => Promise<SnapshotOutcome<SnapshotMetadata>>;
 };
 
 export type SnapshotServiceOptions = {
@@ -152,7 +150,11 @@ export const sameSnapshotPublication = (left: SnapshotMetadata, right: SnapshotM
  * carries its reason, and everything else is a value.
  */
 const settle = (
-  result: SnapshotStoreResult | SnapshotReviewResult | SnapshotApplyRecordResult | SnapshotResolveResult,
+  result:
+    | SnapshotStoreResult
+    | SnapshotReviewResult
+    | SnapshotApplyRecordResult
+    | SnapshotResolveResult,
 ): SnapshotOutcome<SnapshotMetadata> => {
   if (result === undefined) {
     return refuse("not_found");
@@ -380,7 +382,9 @@ export const createSnapshotService = (options: SnapshotServiceOptions): Snapshot
    * snapshot is the role that may finish applying it, and a separate verb would
    * be a second permission to keep in step with the first.
    */
-  const resolve = async (input: ResolveSnapshotInput): Promise<SnapshotOutcome<SnapshotMetadata>> => {
+  const resolve = async (
+    input: ResolveSnapshotInput,
+  ): Promise<SnapshotOutcome<SnapshotMetadata>> => {
     if (!(await allowed(input, "snapshot.apply"))) {
       return refuse("forbidden");
     }

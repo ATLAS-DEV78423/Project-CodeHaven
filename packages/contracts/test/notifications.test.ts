@@ -32,7 +32,10 @@ test("a notification carries who, about what, and whether it was read", () => {
 });
 
 test("a notification refuses a kind it does not define and a field it does not name", () => {
-  assert.equal(notificationSchema.safeParse({ ...NOTIFICATION, kind: "memory.digest" }).success, false);
+  assert.equal(
+    notificationSchema.safeParse({ ...NOTIFICATION, kind: "memory.digest" }).success,
+    false,
+  );
   // A title or a body would be content on the wire. The row names a subject and
   // lets the reader fetch it under its own authorization.
   assert.equal(
@@ -62,7 +65,10 @@ test("a list is bounded and a read answer is one row", () => {
     }).success,
     false,
   );
-  assert.equal(notificationReadResultSchema.safeParse({ notification: NOTIFICATION }).success, true);
+  assert.equal(
+    notificationReadResultSchema.safeParse({ notification: NOTIFICATION }).success,
+    true,
+  );
   assert.equal(
     notificationReadResultSchema.safeParse({ notification: { ...NOTIFICATION, readAt: null } })
       .success,

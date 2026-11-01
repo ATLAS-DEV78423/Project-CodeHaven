@@ -480,12 +480,8 @@ export const connectBridge = async (options: {
     return parseResult(() => parseContract(applyResultSchema, payload));
   };
 
-  const gitMergePreview = async (
-    input: GitMergePreviewPayload,
-  ): Promise<GitMergePreviewResult> => {
-    const requestPayload = parseRequest(() =>
-      parseContract(gitMergePreviewPayloadSchema, input),
-    );
+  const gitMergePreview = async (input: GitMergePreviewPayload): Promise<GitMergePreviewResult> => {
+    const requestPayload = parseRequest(() => parseContract(gitMergePreviewPayloadSchema, input));
     const payload = await request("git.merge.preview", requestPayload);
     return parseResult(() => parseContract(gitMergePreviewResultSchema, payload));
   };

@@ -301,11 +301,7 @@ test("listOwners returns the live owners and nobody else", { skip: SKIP_REASON }
   await seed({ userId: owner, workspaceId, role: "owner" });
   const editor = await addMember(workspaceId, "editor");
   const removed = await addMember(workspaceId, "owner");
-  await ports().membershipWrites.removeMembership(
-    removed,
-    workspaceId,
-    new Date().toISOString(),
-  );
+  await ports().membershipWrites.removeMembership(removed, workspaceId, new Date().toISOString());
 
   const owners = await ports().memberships.listOwners(workspaceId);
 

@@ -110,11 +110,7 @@ after(async () => {
 
 type Json = { readonly status: number; readonly body: unknown };
 
-const post = async (
-  url: string,
-  body: unknown,
-  token?: string,
-): Promise<Json> => {
+const post = async (url: string, body: unknown, token?: string): Promise<Json> => {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token !== undefined) {
     headers.authorization = `Bearer ${token}`;
@@ -212,7 +208,9 @@ const seed = async (database: Pool): Promise<Seeded> => {
   return { owner, stranger, laterStranger, workspaceId };
 };
 
-test("a demoted owner loses an owner-only route on the next request", { skip: SKIP_REASON }, async (t) => {
+test("a demoted owner loses an owner-only route on the next request", {
+  skip: SKIP_REASON,
+}, async (t) => {
   const database = pool();
   const api = await startProcess(t);
   const { owner, stranger, laterStranger, workspaceId } = await seed(database);

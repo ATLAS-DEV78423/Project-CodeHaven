@@ -337,7 +337,7 @@ export const gitMergePreviewResultSchema = z
   })
   .refine(
     (preview) =>
-      (preview.resultCode === "conflicted") === (preview.conflictedPaths.length > 0) &&
+      (preview.resultCode === "conflicted") === preview.conflictedPaths.length > 0 &&
       (preview.resultCode === "stale_base") ===
         (preview.conflictedPaths.length === 0 && preview.resultCode !== "clean"),
     "a conflicted preview names the paths; a clean or stale-base preview names none",

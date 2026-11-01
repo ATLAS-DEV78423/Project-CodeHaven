@@ -251,9 +251,7 @@ export const createNotificationService = (
       input.recipientId,
       input.notificationId,
     );
-    return stored === undefined
-      ? { ok: false, reason: "not_found" }
-      : { ok: true, value: stored };
+    return stored === undefined ? { ok: false, reason: "not_found" } : { ok: true, value: stored };
   };
 
   return { drain, list, markRead };

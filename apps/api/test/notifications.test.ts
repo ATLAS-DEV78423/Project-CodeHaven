@@ -331,7 +331,11 @@ test("a list returns only the caller's notifications, newest first", async () =>
 
   const mine = await service.list({ recipientId: OWNER, workspaceId: WORKSPACE, limit: 10 });
   assert.equal(mine.length, 1);
-  const theirs = await service.list({ recipientId: OTHER_OWNER, workspaceId: WORKSPACE, limit: 10 });
+  const theirs = await service.list({
+    recipientId: OTHER_OWNER,
+    workspaceId: WORKSPACE,
+    limit: 10,
+  });
   assert.equal(theirs.length, 1);
   assert.notEqual(mine[0]?.notificationId, theirs[0]?.notificationId);
 });

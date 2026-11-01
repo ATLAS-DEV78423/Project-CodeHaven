@@ -496,11 +496,11 @@ test("a lane-state result carries both facts and nothing else", () => {
   assert.equal(laneStateResultSchema.safeParse(result).success, true);
   // An empty path list is a real answer: the files were resolved, or nothing
   // was ever unmerged. It is not an absence.
+  assert.equal(laneStateResultSchema.safeParse({ ...result, conflictedPaths: [] }).success, true);
   assert.equal(
-    laneStateResultSchema.safeParse({ ...result, conflictedPaths: [] }).success,
-    true,
+    laneStateResultSchema.safeParse({ ...result, mergePending: undefined }).success,
+    false,
   );
-  assert.equal(laneStateResultSchema.safeParse({ ...result, mergePending: undefined }).success, false);
   // Strict: a field the contract does not name is a field no client can read,
   // so it is refused rather than carried along.
   assert.equal(laneStateResultSchema.safeParse({ ...result, extra: 1 }).success, false);

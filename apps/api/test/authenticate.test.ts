@@ -52,7 +52,10 @@ test("a valid bearer token produces the actor and its device", async () => {
   const { tokens, memberships } = setup();
   const issued = await signIn(tokens);
 
-  const result = await authenticate(request(`Bearer ${issued.accessToken}`), { tokens, memberships });
+  const result = await authenticate(request(`Bearer ${issued.accessToken}`), {
+    tokens,
+    memberships,
+  });
 
   assert.ok(result.ok);
   assert.deepEqual(result.actor, { userId: USER, workspaceId: WORKSPACE, role: "editor" });
@@ -63,7 +66,10 @@ test("the bearer scheme is matched case-insensitively", async () => {
   const { tokens, memberships } = setup();
   const issued = await signIn(tokens);
 
-  const result = await authenticate(request(`bearer ${issued.accessToken}`), { tokens, memberships });
+  const result = await authenticate(request(`bearer ${issued.accessToken}`), {
+    tokens,
+    memberships,
+  });
 
   assert.ok(result.ok);
 });
@@ -115,7 +121,10 @@ test("an expired token is unauthorized with the same envelope", async () => {
 
   advance(15 * 60 * 1000);
 
-  const result = await authenticate(request(`Bearer ${issued.accessToken}`), { tokens, memberships });
+  const result = await authenticate(request(`Bearer ${issued.accessToken}`), {
+    tokens,
+    memberships,
+  });
 
   assert.equal(result.ok, false);
   assert.deepEqual(result.ok ? undefined : result.response.body, EXPECTED);
@@ -126,7 +135,10 @@ test("a revoked token is unauthorized with the same envelope", async () => {
   const issued = await signIn(tokens);
   await tokens.revokeDevice(DEVICE);
 
-  const result = await authenticate(request(`Bearer ${issued.accessToken}`), { tokens, memberships });
+  const result = await authenticate(request(`Bearer ${issued.accessToken}`), {
+    tokens,
+    memberships,
+  });
 
   assert.equal(result.ok, false);
   assert.deepEqual(result.ok ? undefined : result.response.body, EXPECTED);
@@ -142,7 +154,10 @@ test("a demotion takes effect on the next request, not on the next sign-in", asy
     role: "viewer",
   });
 
-  const result = await authenticate(request(`Bearer ${issued.accessToken}`), { tokens, memberships });
+  const result = await authenticate(request(`Bearer ${issued.accessToken}`), {
+    tokens,
+    memberships,
+  });
 
   assert.ok(result.ok);
   assert.equal(result.actor.role, "viewer");
@@ -154,7 +169,10 @@ test("a device whose membership is gone is unauthorized", async () => {
 
   memberships.memberships.delete(membershipKey(USER, WORKSPACE));
 
-  const result = await authenticate(request(`Bearer ${issued.accessToken}`), { tokens, memberships });
+  const result = await authenticate(request(`Bearer ${issued.accessToken}`), {
+    tokens,
+    memberships,
+  });
 
   assert.equal(result.ok, false);
   assert.deepEqual(result.ok ? undefined : result.response.body, EXPECTED);

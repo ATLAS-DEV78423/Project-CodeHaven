@@ -16,7 +16,11 @@ import {
 } from "@codehaven/contracts";
 import { createGitSnapshotManager } from "../src/commands/snapshot.ts";
 import { createGitTransportManager, GitTransportError } from "../src/commands/transport.ts";
-import { createGitRunner, createGitWorktreeManager, type GitRunner } from "../src/commands/worktree.ts";
+import {
+  createGitRunner,
+  createGitWorktreeManager,
+  type GitRunner,
+} from "../src/commands/worktree.ts";
 
 /**
  * CP6's last exit criterion, on the only fault technique this platform allows.
@@ -157,9 +161,7 @@ test("a fetch killed after it ran is resumed without a second fetch", async (t) 
   const first = clone(t, remote);
   const second = clone(t, remote);
   const snapshot = await snapshotOf(first.root, first.base);
-  await createGitTransportManager({ root: first.root }).push(
-    pushPayload(snapshot.metadata.commit),
-  );
+  await createGitTransportManager({ root: first.root }).push(pushPayload(snapshot.metadata.commit));
 
   await assert.rejects(
     createGitTransportManager({ root: second.root, runner: dyingAfter("fetch") }).fetch({
@@ -241,9 +243,7 @@ test("a publish cycle never moves the default branch", async (t) => {
   const mainBefore = git(["rev-parse", "main"], first.root).trim();
   const snapshot = await snapshotOf(first.root, first.base);
 
-  await createGitTransportManager({ root: first.root }).push(
-    pushPayload(snapshot.metadata.commit),
-  );
+  await createGitTransportManager({ root: first.root }).push(pushPayload(snapshot.metadata.commit));
 
   assert.equal(git(["rev-parse", "main"], first.root).trim(), mainBefore);
   assert.equal(git(["rev-parse", "HEAD"], first.root).trim(), mainBefore);

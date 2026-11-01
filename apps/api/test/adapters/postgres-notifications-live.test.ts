@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import type { EventId, NotificationId, UserId, WorkspaceId, WorkspaceRole } from "@codehaven/contracts";
+import type {
+  EventId,
+  NotificationId,
+  UserId,
+  WorkspaceId,
+  WorkspaceRole,
+} from "@codehaven/contracts";
 import { Pool, type PoolClient } from "pg";
 import { applyMigrations } from "../../../../packages/db/src/index.ts";
 import { createPostgresActivityPort } from "../../src/adapters/postgres-activity.ts";
@@ -252,7 +258,11 @@ test("the same (recipient, event) twice is written then duplicate, and one row e
   // both reads the port offers.
   assert.deepEqual(await notifications().listForRecipient(workspaceId, editor, 10), []);
   assert.equal(
-    await notifications().findForRecipient(workspaceId, editor, listed[0]?.notificationId as NotificationId),
+    await notifications().findForRecipient(
+      workspaceId,
+      editor,
+      listed[0]?.notificationId as NotificationId,
+    ),
     undefined,
   );
 });
@@ -281,13 +291,19 @@ test("a read keeps the first timestamp, and only its recipient can set it", {
 
   assert.equal(await notifications().markRead(workspaceId, owner, row.notificationId, first), true);
   // `set read_at = coalesce(read_at, $4)`: a refresh does not re-date the read.
-  assert.equal(await notifications().markRead(workspaceId, owner, row.notificationId, second), true);
+  assert.equal(
+    await notifications().markRead(workspaceId, owner, row.notificationId, second),
+    true,
+  );
   const stored = await notifications().findForRecipient(workspaceId, owner, row.notificationId);
   assert.equal(stored?.readAt, first);
 
   // Another member cannot acknowledge it: the row is not theirs, so the update
   // matches nothing and reports `false` rather than a silent success.
-  assert.equal(await notifications().markRead(workspaceId, editor, row.notificationId, second), false);
+  assert.equal(
+    await notifications().markRead(workspaceId, editor, row.notificationId, second),
+    false,
+  );
   // Nor can the recipient acknowledge it from a workspace it does not live in.
   assert.equal(
     await notifications().markRead(otherWorkspace, owner, row.notificationId, second),

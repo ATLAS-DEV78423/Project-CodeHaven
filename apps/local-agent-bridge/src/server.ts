@@ -781,10 +781,7 @@ export const createBridgeServer = (options: {
           }
           // A preview is a read. It never returns an error envelope for a
           // conflict, because a conflict is the answer the caller asked for.
-          const result = parseContract(
-            gitMergePreviewResultSchema,
-            await manager.preview(payload),
-          );
+          const result = parseContract(gitMergePreviewResultSchema, await manager.preview(payload));
           send(socket, { id: requestId, status: "ok", payload: result });
           return;
         }

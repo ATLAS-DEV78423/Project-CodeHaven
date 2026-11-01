@@ -202,8 +202,7 @@ const BLOCKED_COMMIT_NOT_LOCAL =
 const BLOCKED_BRIDGE = "Apply needs the local bridge, which is not running.";
 const BLOCKED_GIT = "Apply is unavailable: the local repository could not be read.";
 const BLOCKED_UNREAD = "Apply is unavailable: this machine could not read the snapshot's changes.";
-const BLOCKED_STALE_BASE =
-  "This snapshot's base is not in your lane; applying it would be refused";
+const BLOCKED_STALE_BASE = "This snapshot's base is not in your lane; applying it would be refused";
 const BLOCKED_CONFLICT = "Resolve the conflicted files in your lane; this record stays conflicted.";
 /**
  * A clean apply leaves the merge staged and uncommitted, so "applied" alone
@@ -214,7 +213,8 @@ const MERGED_UNCOMMITTED = "Merged into your lane; commit to finish";
 /** The lane holds no merge at all: the apply was committed, or the merge aborted. */
 const UNMERGED_NONE = "Your lane has no merge in progress and no unmerged files.";
 /** Every side is resolved and only the commit is left. */
-const UNMERGED_STAGED = "Every conflicted file is resolved; the merge is staged, so commit to finish it.";
+const UNMERGED_STAGED =
+  "Every conflicted file is resolved; the merge is staged, so commit to finish it.";
 
 /** How many changed paths a tooltip names before it counts the rest. */
 const TOOLTIP_PATHS = 5;
@@ -425,9 +425,7 @@ const previewSentence = (preview: IncomingChangePreview): string => {
     preview.conflictedPaths.length === 0
       ? "No conflicts"
       : `${counted(preview.conflictedPaths.length, "file")} would conflict: ${listed(preview.conflictedPaths)}`;
-  return preview.targetDirty
-    ? `${conflict}; your uncommitted changes are not included`
-    : conflict;
+  return preview.targetDirty ? `${conflict}; your uncommitted changes are not included` : conflict;
 };
 
 /** One row, with its label, its state phrase, and the whole story in the tooltip. */
