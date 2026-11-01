@@ -7,7 +7,9 @@ export const navigate = (path: string): void => {
 
 const currentPath = (): string => {
   const raw = window.location.hash.replace(/^#/, "");
-  return raw === "" ? "/sign-up" : raw;
+  // The real root is the entry resolver, not sign-up: "/" decides which of the
+  // three front-door states applies, and sign-up is only one of them.
+  return raw === "" ? "/" : raw;
 };
 
 export const useRoute = (): string => {

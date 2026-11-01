@@ -80,14 +80,6 @@ const ActivityButton = ({
   </button>
 );
 
-const TrafficLights = () => (
-  <div className="flex items-center gap-[7px]" aria-hidden>
-    <span className="h-3 w-3 rounded-full bg-[#ff5f57]" />
-    <span className="h-3 w-3 rounded-full bg-[#febc2e]" />
-    <span className="h-3 w-3 rounded-full bg-[#28c840]" />
-  </div>
-);
-
 export interface Tab {
   readonly id: string;
   readonly label: string;
@@ -151,8 +143,7 @@ export const IdeShell = ({
       <div className="card-shadow mx-auto flex h-[calc(100vh-40px)] min-h-[600px] w-full max-w-[1440px] flex-col overflow-hidden rounded-[24px] border border-line bg-ink-900">
         {/* Title bar */}
         <header className="flex h-[38px] shrink-0 items-center gap-3 border-b border-line bg-ink-850 px-3">
-          <TrafficLights />
-          <nav aria-label="Breadcrumb" className="ml-2 flex min-w-0 items-center gap-1.5">
+          <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5">
             {breadcrumb.map((crumb, index) => (
               <span key={`${crumb}-${index}`} className="flex items-center gap-1.5">
                 {index > 0 && <span className="text-fg-4/60">/</span>}

@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 import { useRoute } from "./lib/router.ts";
 import { ROUTES, type RoutePath } from "./lib/routes.ts";
+import { Entry } from "./pages/Entry.tsx";
 import { SignUp } from "./pages/SignUp.tsx";
 import { VerifyEmail } from "./pages/VerifyEmail.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
@@ -9,6 +10,8 @@ import { SignInCodeVerify } from "./pages/SignInCodeVerify.tsx";
 import { ForgotPassword } from "./pages/ForgotPassword.tsx";
 import { ResetPassword } from "./pages/ResetPassword.tsx";
 import { Invite } from "./pages/Invite.tsx";
+import { InviteAccept } from "./pages/InviteAccept.tsx";
+import { NotFound } from "./pages/NotFound.tsx";
 import { NoWorkspace } from "./pages/NoWorkspace.tsx";
 import { SignedOut } from "./pages/SignedOut.tsx";
 import { OnboardingWorkspace } from "./pages/OnboardingWorkspace.tsx";
@@ -36,6 +39,7 @@ import { MemoryQueue } from "./pages/MemoryQueue.tsx";
  * the failure mode this table exists to prevent.
  */
 const RENDER: Record<RoutePath, () => ReactElement> = {
+  "/": () => <Entry />,
   "/sign-up": () => <SignUp />,
   "/verify-email": () => <VerifyEmail />,
   "/sign-in": () => <SignIn />,
@@ -44,6 +48,7 @@ const RENDER: Record<RoutePath, () => ReactElement> = {
   "/forgot-password": () => <ForgotPassword />,
   "/reset-password": () => <ResetPassword />,
   "/invite/demo": () => <Invite />,
+  "/invite/demo/accept": () => <InviteAccept />,
   "/signed-out": () => <SignedOut />,
   "/no-workspace": () => <NoWorkspace />,
   "/onboarding/workspace": () => <OnboardingWorkspace />,
@@ -64,10 +69,15 @@ const RENDER: Record<RoutePath, () => ReactElement> = {
   "/session": () => <Session />,
   "/incoming-changes": () => <IncomingChanges />,
   "/memory-queue": () => <MemoryQueue />,
+  "/not-found": () => <NotFound />,
 };
 
 export const App = () => {
   const route = useRoute();
-  const path = ROUTES.find((entry) => entry.path === route)?.path ?? ROUTES[0].path;
-  return RENDER[path]();
+  const match = ROUTES.find((entry) => entry.path === route);
+
+  // An unknown path is not a near-miss to be guessed at. Before this, anything
+  // unrecognised rendered sign-up — a 404 that looked like a working page.
+  if (match === undefined) return <NotFound attempted={route} />;
+  return RENDER[match.path]();
 };

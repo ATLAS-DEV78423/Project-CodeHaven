@@ -278,7 +278,7 @@ chrome** rather than the auth card, because a person who installs this already l
 |---|---|---|
 | Window | `--r-xl`, `--shadow-card`, `1px solid --line` | `--card` |
 | Title bar | 38px | `--surface` |
-| Traffic lights | 12px dots, 8px gap | `#ff5f57`, `#febc2e`, `#28c840` |
+| Title bar left edge | — | **no traffic lights.** This is a web surface, not a native window; three fake dots implied window controls that do not exist. The bar starts with the breadcrumb. |
 | Activity bar | 48px wide | `--surface`, icons `--text-4`, active `--text` + 2px `--violet-500` left rule |
 | Sidebar | 260px | `--surface`, section header `--t-micro` uppercase `--text-4` |
 | Tree row | 28px, `--r-xs` | hover `rgba(255,255,255,0.05)`, selected `rgba(255,255,255,0.08)` |

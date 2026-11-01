@@ -9,6 +9,7 @@
  * compile error rather than a blank screen.
  */
 export const ROUTES = [
+  { path: "/", label: "Entry resolver", group: "Front door" },
   { path: "/sign-up", label: "Sign up", group: "Front door" },
   { path: "/verify-email", label: "Verify email", group: "Front door" },
   { path: "/sign-in", label: "Sign in", group: "Front door" },
@@ -17,6 +18,7 @@ export const ROUTES = [
   { path: "/forgot-password", label: "Forgot password", group: "Front door" },
   { path: "/reset-password", label: "Reset password", group: "Front door" },
   { path: "/invite/demo", label: "Invitation", group: "Front door" },
+  { path: "/invite/demo/accept", label: "Accept invitation", group: "Front door" },
   { path: "/signed-out", label: "Signed out", group: "Front door" },
   { path: "/no-workspace", label: "No workspace", group: "Front door" },
   { path: "/onboarding/workspace", label: "Onboarding — step 2", group: "Onboarding" },
@@ -37,6 +39,7 @@ export const ROUTES = [
   { path: "/session", label: "Lane surface", group: "Editor" },
   { path: "/incoming-changes", label: "Incoming changes", group: "Editor" },
   { path: "/memory-queue", label: "Memory review", group: "Editor" },
+  { path: "/not-found", label: "Not found", group: "Front door" },
 ] as const;
 
 export type RoutePath = (typeof ROUTES)[number]["path"];
