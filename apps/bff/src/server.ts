@@ -1,0 +1,228 @@
+import { randomBytes } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  BadRequest,
+  clearedCookie,
+  cookieNames,
+  csrfMatches,
+  parseCookies,
+  readJsonBody,
+  requireString,
+  sendJson,
+  serializeCookie,
+} from "./http.ts";
+import { AuthError, type AuthPort, type SessionUser, type SupabaseSession } from "./supabase.ts";
+
+export interface BffConfig {
+  readonly supabaseUrl: string;
+  readonly supabasePublishableKey: string;
+  readonly apiOrigin: string;
+  readonly secureCookies: boolean;
+}
+
+export interface BffDeps {
+  readonly config: BffConfig;
+  readonly auth: AuthPort;
+  /** Injected so the proxy can be tested without a running `apps/api`. */
+  readonly apiFetch?: typeof globalThis.fetch;
+}
+
+const ACCESS_MAX_AGE = 60 * 60;
+const REFRESH_MAX_AGE = 60 * 60 * 24 * 30;
+const PASSWORD_MIN = 8;
+
+const sessionCookies = (session: SupabaseSession, secure: boolean): string[] => {
+  const names = cookieNames(secure);
+  return [
+    serializeCookie(names.access, session.accessToken, { maxAge: ACCESS_MAX_AGE, httpOnly: true, secure }),
+    serializeCookie(names.refresh, session.refreshToken, { maxAge: REFRESH_MAX_AGE, httpOnly: true, secure }),
+  ];
+};
+
+const clearCookies = (secure: boolean): string[] => {
+  const names = cookieNames(secure);
+  return [clearedCookie(names.access, secure, true), clearedCookie(names.refresh, secure, true)];
+};
+
+const publicUser = (user: SessionUser): { readonly id: string; readonly email: string } => ({
+  id: user.id,
+  email: user.email,
+});
+
+/**
+ * The browser-facing edge. Two jobs, and nothing else:
+ *
+ * 1. Hold the Supabase session in httpOnly cookies, so no token is ever reachable
+ *    from the page. The browser sees an identity, never a credential.
+ * 2. Be the same origin as the app, which is what makes `apps/api` reachable at all:
+ *    `apps/api` sends no CORS headers, so a cross-origin browser call cannot work.
+ */
+export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
+  const names = cookieNames(config.secureCookies);
+  const doFetch = apiFetch ?? globalThis.fetch;
+
+  /** Re-issue the CSRF cookie when missing; the SPA reads it and echoes it in a header. */
+  const csrfCookieIfMissing = (request: IncomingMessage): string[] => {
+    const existing = parseCookies(request.headers.cookie)[names.csrf];
+    if (existing !== undefined) return [];
+    return [
+      serializeCookie(names.csrf, randomBytes(24).toString("base64url"), {
+        maxAge: REFRESH_MAX_AGE,
+        httpOnly: false,
+        secure: config.secureCookies,
+      }),
+    ];
+  };
+
+  const assertCsrf = (request: IncomingMessage): void => {
+    const cookies = parseCookies(request.headers.cookie);
+    const header = request.headers["x-csrf-token"];
+    const headerValue = Array.isArray(header) ? header[0] : header;
+    if (!csrfMatches(headerValue, cookies[names.csrf])) {
+      throw new BadRequest("csrf_failed", "the request is missing a valid CSRF token", 403);
+    }
+  };
+
+  /**
+   * A refresh that fails is a sign-out, not a retry: refresh tokens are single-use
+   * with reuse detection, so a rejected one means the session is gone.
+   */
+  const currentSession = async (
+    request: IncomingMessage,
+  ): Promise<{ readonly session: SupabaseSession | null; readonly rotated: string[] }> => {
+    const cookies = parseCookies(request.headers.cookie);
+    const refreshToken = cookies[names.refresh];
+    if (refreshToken === undefined) return { session: null, rotated: [] };
+
+    try {
+      const session = await auth.refresh(refreshToken);
+      return { session, rotated: sessionCookies(session, config.secureCookies) };
+    } catch {
+      return { session: null, rotated: clearCookies(config.secureCookies) };
+    }
+  };
+
+  const proxy = async (request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> => {
+    const session = await currentSession(request);
+    const rest = url.pathname.replace(/^\/bff\/api/, "/v1");
+    const target = new URL(`${rest}${url.search}`, config.apiOrigin);
+
+    const headers: Record<string, string> = { accept: "application/json" };
+    const contentType = request.headers["content-type"];
+    if (typeof contentType === "string") headers["content-type"] = contentType;
+    // The Supabase access token is what the identity bridge will verify. Until that
+    // route exists `apps/api` answers 401, which is the honest answer.
+    if (session.session !== null) headers.authorization = `Bearer ${session.session.accessToken}`;
+
+    const method = request.method ?? "GET";
+    const hasBody = method !== "GET" && method !== "HEAD";
+    const body = hasBody ? await readRawBody(request) : undefined;
+
+    const upstream = await doFetch(target, { method, headers, ...(body === undefined ? {} : { body }) });
+    const text = await upstream.text();
+    response.writeHead(upstream.status, {
+      "content-type": upstream.headers.get("content-type") ?? "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      ...(session.rotated.length > 0 ? { "set-cookie": session.rotated } : {}),
+    });
+    response.end(text);
+  };
+
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
+    const route = `${request.method ?? "GET"} ${url.pathname}`;
+
+    try {
+      if (route.startsWith("GET /bff/api/") || route.startsWith("POST /bff/api/") || route.startsWith("PATCH /bff/api/") || route.startsWith("DELETE /bff/api/") || route.startsWith("PUT /bff/api/")) {
+        await proxy(request, response, url);
+        return;
+      }
+
+      switch (route) {
+        case "GET /bff/health":
+          sendJson(response, 200, { ok: true });
+          return;
+
+        case "GET /bff/auth/session": {
+          const { session, rotated } = await currentSession(request);
+          const cookies = [...rotated, ...csrfCookieIfMissing(request)];
+          if (session === null) {
+            sendJson(response, 401, { code: "no_session" }, cookies);
+            return;
+          }
+          sendJson(response, 200, { user: publicUser(session.user), expiresAt: session.expiresAt }, cookies);
+          return;
+        }
+
+        case "POST /bff/auth/sign-up": {
+          assertCsrf(request);
+          const body = await readJsonBody(request);
+          const email = requireString(body, "email");
+          const password = requireString(body, "password");
+          if (password.length < PASSWORD_MIN) {
+            throw new BadRequest("weak_password", `password must be at least ${PASSWORD_MIN} characters`);
+          }
+
+          const result = await auth.signUp(email, password);
+          if (result.session === null) {
+            // Confirmations are on: this is "check your inbox", not a failure.
+            sendJson(response, 201, { status: result.status });
+            return;
+          }
+          sendJson(
+            response,
+            201,
+            { status: result.status, user: publicUser(result.session.user) },
+            sessionCookies(result.session, config.secureCookies),
+          );
+          return;
+        }
+
+        case "POST /bff/auth/sign-in": {
+          assertCsrf(request);
+          const body = await readJsonBody(request);
+          const session = await auth.signIn(requireString(body, "email"), requireString(body, "password"));
+          sendJson(
+            response,
+            200,
+            { user: publicUser(session.user) },
+            sessionCookies(session, config.secureCookies),
+          );
+          return;
+        }
+
+        case "POST /bff/auth/sign-out": {
+          assertCsrf(request);
+          const cookies = parseCookies(request.headers.cookie);
+          const accessToken = cookies[names.access];
+          if (accessToken !== undefined) {
+            // Best effort: a provider failure must not keep the browser signed in.
+            await auth.signOut(accessToken).catch(() => undefined);
+          }
+          sendJson(response, 200, { signedOut: true }, clearCookies(config.secureCookies));
+          return;
+        }
+
+        default:
+          sendJson(response, 404, { code: "not_found" });
+      }
+    } catch (error) {
+      if (error instanceof BadRequest) {
+        sendJson(response, error.status, { code: error.code, message: error.message });
+        return;
+      }
+      if (error instanceof AuthError) {
+        // The message is the provider's, not ours: it never contains the password.
+        sendJson(response, error.status, { code: error.code, message: error.message });
+        return;
+      }
+      sendJson(response, 500, { code: "internal_error", message: "the server could not complete the request" });
+    }
+  };
+};
+
+const readRawBody = async (request: IncomingMessage): Promise<string> => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string));
+  return Buffer.concat(chunks).toString("utf8");
+};

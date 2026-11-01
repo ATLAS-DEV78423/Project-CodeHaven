@@ -38,3 +38,9 @@ design/studio/.vendor-src/
 # node_modules/foo/package.json); it is already in the index, so this rule does
 # not affect it.
 node_modules/
+
+# Local environment. The Supabase publishable key is public by design, but this
+# file also holds whatever else a developer puts in it, so it is not committed.
+.env
+.env.local
+.env.*.local
