@@ -4,7 +4,12 @@
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { createPostgresPorts } from "./adapters/postgres.ts";
-import { createFileEmailPort, createRecordingEmailPort, createResendEmailPort, type EmailDeliveryPort } from "./credentials/email.ts";
+import {
+  createFileEmailPort,
+  createRecordingEmailPort,
+  createResendEmailPort,
+  type EmailDeliveryPort,
+} from "./credentials/email.ts";
 import { DevelopmentSeedRefused, seedDevelopment } from "./dev-seed.ts";
 import { federationKeyOf, identityPortsOf } from "./identity.ts";
 import { migrateDatabase } from "./migrate.ts";

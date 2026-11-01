@@ -15,7 +15,11 @@ const URL_ = "https://supabase.invalid";
 const KEY = "sb_publishable_test";
 
 const goTrueWith = (
-  respond: (request: { readonly url: string; readonly headers: Headers; readonly body: unknown }) => Response,
+  respond: (request: {
+    readonly url: string;
+    readonly headers: Headers;
+    readonly body: unknown;
+  }) => Response,
 ) => {
   const seen: Array<{ url: string; headers: Headers; body: unknown }> = [];
   const client = createGoTrue({
@@ -131,9 +135,7 @@ describe("the exchange", () => {
     await assert.rejects(
       () => client.exchangeCode("code", "verifier"),
       (error: unknown) =>
-        error instanceof AuthError &&
-        error.status === 502 &&
-        error.code === "unconfirmed_identity",
+        error instanceof AuthError && error.status === 502 && error.code === "unconfirmed_identity",
     );
   });
 
@@ -158,9 +160,7 @@ describe("the exchange", () => {
     await assert.rejects(
       () => client.exchangeCode("code", "verifier"),
       (error: unknown) =>
-        error instanceof AuthError &&
-        error.status === 503 &&
-        error.code === "identity_unreachable",
+        error instanceof AuthError && error.status === 503 && error.code === "identity_unreachable",
     );
   });
 
@@ -171,8 +171,16 @@ describe("the exchange", () => {
       readonly expected: readonly [number, string];
     }> = [
       // A rejected verifier is an authentication failure, not a bad request.
-      { status: 400, body: { error_code: "invalid_grant", msg: "invalid flow state" }, expected: [401, "invalid_grant"] },
-      { status: 429, body: { error_code: "over_request_rate_limit" }, expected: [429, "over_request_rate_limit"] },
+      {
+        status: 400,
+        body: { error_code: "invalid_grant", msg: "invalid flow state" },
+        expected: [401, "invalid_grant"],
+      },
+      {
+        status: 429,
+        body: { error_code: "over_request_rate_limit" },
+        expected: [429, "over_request_rate_limit"],
+      },
       { status: 500, body: { msg: "upstream exploded" }, expected: [502, "identity_error"] },
       // A challenge below 43 characters lands here, and it is this server's bug.
       {

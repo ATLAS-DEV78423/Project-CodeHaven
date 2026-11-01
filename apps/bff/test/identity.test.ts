@@ -113,7 +113,9 @@ describe("the calls it makes", () => {
 
 describe("what a refusal becomes", () => {
   it("turns the API's flat unauthorized into a sentence about the code", async () => {
-    const { identity } = client(() => json({ code: "unauthorized", message: "authentication is required" }, 401));
+    const { identity } = client(() =>
+      json({ code: "unauthorized", message: "authentication is required" }, 401),
+    );
 
     await assert.rejects(
       identity.verifyEmail({ email: "dev@codehaven.dev", code: "000000" }),
@@ -128,25 +130,34 @@ describe("what a refusal becomes", () => {
   });
 
   it("turns it into a different sentence for a sign-in", async () => {
-    const { identity } = client(() => json({ code: "unauthorized", message: "authentication is required" }, 401));
+    const { identity } = client(() =>
+      json({ code: "unauthorized", message: "authentication is required" }, 401),
+    );
 
-    await assert.rejects(identity.signIn({ email: "dev@codehaven.dev", password: "wrong" }), (error: unknown) => {
-      assert.ok(error instanceof IdentityError);
-      assert.equal(error.code, "invalid_credentials");
-      // The API's own words are never shown: "authentication is required" tells
-      // a person nothing about the password they just mistyped.
-      assert.equal(error.message.includes("authentication is required"), false);
-      return true;
-    });
+    await assert.rejects(
+      identity.signIn({ email: "dev@codehaven.dev", password: "wrong" }),
+      (error: unknown) => {
+        assert.ok(error instanceof IdentityError);
+        assert.equal(error.code, "invalid_credentials");
+        // The API's own words are never shown: "authentication is required" tells
+        // a person nothing about the password they just mistyped.
+        assert.equal(error.message.includes("authentication is required"), false);
+        return true;
+      },
+    );
   });
 
   it("reports a refused refresh as no session rather than as an error", async () => {
-    const { identity } = client(() => json({ code: "unauthorized", message: "authentication is required" }, 401));
+    const { identity } = client(() =>
+      json({ code: "unauthorized", message: "authentication is required" }, 401),
+    );
     assert.equal(await identity.refresh("stale"), null);
   });
 
   it("reports a refused token to /v1/me as no account", async () => {
-    const { identity } = client(() => json({ code: "unauthorized", message: "authentication is required" }, 401));
+    const { identity } = client(() =>
+      json({ code: "unauthorized", message: "authentication is required" }, 401),
+    );
     assert.equal(await identity.me("stale"), null);
   });
 
@@ -217,7 +228,11 @@ describe("the federated bridge", () => {
     const { calls, fetch } = recorder(respond);
     return {
       calls,
-      identity: createApiIdentity({ apiOrigin: "http://api.invalid", federationKey: FEDERATION_KEY, fetch }),
+      identity: createApiIdentity({
+        apiOrigin: "http://api.invalid",
+        federationKey: FEDERATION_KEY,
+        fetch,
+      }),
     };
   };
 
@@ -238,7 +253,10 @@ describe("the federated bridge", () => {
 
   it("says the address already has a password, in words a person can act on", async () => {
     const { identity } = federating(() =>
-      json({ code: "conflict", message: "this address already has a password; sign in with it" }, 409),
+      json(
+        { code: "conflict", message: "this address already has a password; sign in with it" },
+        409,
+      ),
     );
 
     await assert.rejects(
@@ -248,7 +266,10 @@ describe("the federated bridge", () => {
         assert.equal(error.status, 409);
         assert.equal(error.code, "credential_exists");
         // The API's message names the rule; the page needs the next step.
-        assert.equal(error.message, "That address already has a password. Sign in with it instead.");
+        assert.equal(
+          error.message,
+          "That address already has a password. Sign in with it instead.",
+        );
         return true;
       },
     );
@@ -279,7 +300,10 @@ describe("the federated bridge", () => {
 
   it("reports a server that cannot federate as unavailable, not as a refused sign-in", async () => {
     const { identity } = federating(() =>
-      json({ code: "unsupported", message: "federated sign-in is not available on this server" }, 501),
+      json(
+        { code: "unsupported", message: "federated sign-in is not available on this server" },
+        501,
+      ),
     );
 
     await assert.rejects(

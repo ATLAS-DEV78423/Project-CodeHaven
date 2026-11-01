@@ -79,7 +79,11 @@ export type ResendOptions = {
   readonly fetch?: typeof globalThis.fetch;
 };
 
-export const createResendEmailPort = ({ apiKey, from, fetch: fetchImpl }: ResendOptions): EmailDeliveryPort => {
+export const createResendEmailPort = ({
+  apiKey,
+  from,
+  fetch: fetchImpl,
+}: ResendOptions): EmailDeliveryPort => {
   const doFetch = fetchImpl ?? globalThis.fetch;
   return {
     send: async (message) => {

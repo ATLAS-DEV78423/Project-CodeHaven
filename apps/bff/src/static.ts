@@ -34,7 +34,8 @@ const TYPES: Readonly<Record<string, string>> = {
 /** Vite writes content-hashed names into `assets/`, so those are safe to cache hard. */
 const IMMUTABLE = /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/;
 
-const contentType = (file: string): string => TYPES[extname(file).toLowerCase()] ?? "application/octet-stream";
+const contentType = (file: string): string =>
+  TYPES[extname(file).toLowerCase()] ?? "application/octet-stream";
 
 const isFile = async (path: string): Promise<boolean> => {
   try {
@@ -84,7 +85,11 @@ export const serveStatic = async (
   // A missing asset is a real 404 — answering it with HTML would make a broken
   // bundle look like a working page that simply has no styles.
   const looksLikeAsset = pathname.startsWith("/assets/") || extname(pathname) !== "";
-  const found = (await isFile(requested)) ? requested : looksLikeAsset ? null : join(root, "index.html");
+  const found = (await isFile(requested))
+    ? requested
+    : looksLikeAsset
+      ? null
+      : join(root, "index.html");
   if (found === null) return false;
 
   let body: Buffer;

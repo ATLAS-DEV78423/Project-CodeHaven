@@ -58,7 +58,10 @@ export const clearedCookie = (name: string, secure: boolean, httpOnly: boolean):
   serializeCookie(name, "", { maxAge: 0, httpOnly, secure });
 
 /** Double-submit: the header must equal the cookie. Length is compared first, then bytes. */
-export const csrfMatches = (headerValue: string | undefined, cookieValue: string | undefined): boolean => {
+export const csrfMatches = (
+  headerValue: string | undefined,
+  cookieValue: string | undefined,
+): boolean => {
   if (headerValue === undefined || cookieValue === undefined) return false;
   const a = Buffer.from(headerValue);
   const b = Buffer.from(cookieValue);
@@ -127,10 +130,14 @@ export const requireString = (body: Record<string, unknown>, field: string): str
 };
 
 /** A field that may be absent, but must be a string if it is there at all. */
-export const optionalString = (body: Record<string, unknown>, field: string): string | undefined => {
+export const optionalString = (
+  body: Record<string, unknown>,
+  field: string,
+): string | undefined => {
   const value = body[field];
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string") throw new BadRequest("invalid_request", `${field} must be a string`);
+  if (typeof value !== "string")
+    throw new BadRequest("invalid_request", `${field} must be a string`);
   const trimmed = value.trim();
   return trimmed === "" ? undefined : trimmed;
 };

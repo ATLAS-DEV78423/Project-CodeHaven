@@ -137,7 +137,11 @@ export interface ApiIdentityOptions {
  * one place that decides which API this server talks to — a per-call override
  * is how a request ends up somewhere nobody configured.
  */
-export const createApiIdentity = ({ apiOrigin, federationKey, fetch: fetchImpl }: ApiIdentityOptions): IdentityPort => {
+export const createApiIdentity = ({
+  apiOrigin,
+  federationKey,
+  fetch: fetchImpl,
+}: ApiIdentityOptions): IdentityPort => {
   const doFetch = fetchImpl ?? globalThis.fetch;
   const base = apiOrigin.replace(/\/+$/, "");
 
@@ -160,7 +164,11 @@ export const createApiIdentity = ({ apiOrigin, federationKey, fetch: fetchImpl }
     } catch {
       // A network failure is not the user's fault and must not read as a bad
       // password. 503 names the thing that is actually wrong.
-      throw new IdentityError(503, "identity_unreachable", "the account service could not be reached");
+      throw new IdentityError(
+        503,
+        "identity_unreachable",
+        "the account service could not be reached",
+      );
     }
 
     const text = await response.text();
@@ -180,7 +188,11 @@ export const createApiIdentity = ({ apiOrigin, federationKey, fetch: fetchImpl }
         // The API accepts exactly these keys and refuses a body carrying any
         // other, so a name is joined into the one field it has rather than
         // sent as two it would reject.
-        body: { email, password, ...(displayName === undefined || displayName === "" ? {} : { displayName }) },
+        body: {
+          email,
+          password,
+          ...(displayName === undefined || displayName === "" ? {} : { displayName }),
+        },
       });
     },
 
@@ -210,7 +222,11 @@ export const createApiIdentity = ({ apiOrigin, federationKey, fetch: fetchImpl }
         // One code for an unknown address, a wrong password and an unverified
         // account: the API refuses to distinguish them, so neither does this.
         throw translate(error, {
-          unauthorized: [401, "invalid_credentials", "That email and password do not match an account."],
+          unauthorized: [
+            401,
+            "invalid_credentials",
+            "That email and password do not match an account.",
+          ],
         });
       }
     },

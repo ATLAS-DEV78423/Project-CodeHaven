@@ -26,7 +26,9 @@ const target = async () => {
   for (let attempt = 0; attempt < 80; attempt += 1) {
     try {
       const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
-      const page = list.find((item) => item.type === "page" && item.webSocketDebuggerUrl !== undefined);
+      const page = list.find(
+        (item) => item.type === "page" && item.webSocketDebuggerUrl !== undefined,
+      );
       if (page !== undefined) return page.webSocketDebuggerUrl;
     } catch {
       // The browser is still starting.

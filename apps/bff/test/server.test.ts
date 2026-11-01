@@ -129,15 +129,14 @@ const csrfOf = (setCookies: readonly string[]): string => {
 const withCsrf = async (url: string): Promise<string> =>
   csrfOf(cookiesFrom(await fetch(`${url}/bff/auth/session`)));
 
-const postJson = (
-  url: string,
-  path: string,
-  csrf: string,
-  body: unknown,
-): Promise<Response> =>
+const postJson = (url: string, path: string, csrf: string, body: unknown): Promise<Response> =>
   fetch(`${url}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-csrf-token": csrf, cookie: `ch_csrf=${csrf}` },
+    headers: {
+      "content-type": "application/json",
+      "x-csrf-token": csrf,
+      cookie: `ch_csrf=${csrf}`,
+    },
     body: JSON.stringify(body),
   });
 
@@ -240,7 +239,10 @@ describe("sign-up", () => {
     assert.equal(response.status, 201);
     assert.deepEqual(await response.json(), { status: "verification_required" });
     // No cookie, because the account is unverified: the code is the only way in.
-    assert.equal(cookiesFrom(response).some((cookie) => cookie.startsWith("ch_at=")), false);
+    assert.equal(
+      cookiesFrom(response).some((cookie) => cookie.startsWith("ch_at=")),
+      false,
+    );
   });
 
   it("joins the two halves of a name into the one field the API stores", async () => {
@@ -327,7 +329,9 @@ describe("the session endpoint", () => {
     assert.equal(response.status, 401);
     assert.deepEqual(harness.calls, ["me", "refresh"]);
     assert.ok(
-      cookiesFrom(response).some((cookie) => cookie.startsWith("ch_at=") && cookie.includes("Max-Age=0")),
+      cookiesFrom(response).some(
+        (cookie) => cookie.startsWith("ch_at=") && cookie.includes("Max-Age=0"),
+      ),
     );
   });
 
@@ -349,7 +353,9 @@ describe("the session endpoint", () => {
 
     assert.equal(response.status, 401);
     const cleared = cookiesFrom(response);
-    assert.ok(cleared.some((cookie) => cookie.startsWith("ch_at=") && cookie.includes("Max-Age=0")));
+    assert.ok(
+      cleared.some((cookie) => cookie.startsWith("ch_at=") && cookie.includes("Max-Age=0")),
+    );
   });
 
   it("does not clear the cookies when the API is unreachable", async () => {
@@ -357,14 +363,22 @@ describe("the session endpoint", () => {
     // thirty-day refresh token because a socket timed out.
     const { url } = await start({
       refresh: async () => {
-        throw new IdentityError(503, "identity_unreachable", "the account service could not be reached");
+        throw new IdentityError(
+          503,
+          "identity_unreachable",
+          "the account service could not be reached",
+        );
       },
     });
-    const response = await fetch(`${url}/bff/auth/session`, { headers: { cookie: "ch_rt=refresh-1" } });
+    const response = await fetch(`${url}/bff/auth/session`, {
+      headers: { cookie: "ch_rt=refresh-1" },
+    });
 
     assert.equal(response.status, 503);
     assert.equal(
-      cookiesFrom(response).some((cookie) => cookie.startsWith("ch_rt=") && cookie.includes("Max-Age=0")),
+      cookiesFrom(response).some(
+        (cookie) => cookie.startsWith("ch_rt=") && cookie.includes("Max-Age=0"),
+      ),
       false,
     );
     // The page still gets a CSRF token, or nothing it tries can even be attempted.
@@ -375,7 +389,9 @@ describe("the session endpoint", () => {
 describe("the proxy", () => {
   it("forwards the path and the access token to apps/api", async () => {
     const harness = await start({});
-    const response = await fetch(`${harness.url}/bff/api/me`, { headers: { cookie: "ch_at=access-1" } });
+    const response = await fetch(`${harness.url}/bff/api/me`, {
+      headers: { cookie: "ch_at=access-1" },
+    });
 
     assert.equal(response.status, 200);
     assert.equal(harness.seen[0]?.url, "http://api.invalid/v1/me");
@@ -387,7 +403,9 @@ describe("the proxy", () => {
 
   it("refreshes first when only the long half is left", async () => {
     const harness = await start({});
-    const response = await fetch(`${harness.url}/bff/api/me`, { headers: { cookie: "ch_rt=refresh-1" } });
+    const response = await fetch(`${harness.url}/bff/api/me`, {
+      headers: { cookie: "ch_rt=refresh-1" },
+    });
 
     assert.equal(response.status, 200);
     assert.equal(harness.seen[0]?.authorization, "Bearer access-1");
@@ -424,7 +442,9 @@ describe("the proxy", () => {
     assert.equal(response.status, 401);
     assert.equal(attempts, 1);
     assert.ok(
-      cookiesFrom(response).some((cookie) => cookie.startsWith("ch_rt=") && cookie.includes("Max-Age=0")),
+      cookiesFrom(response).some(
+        (cookie) => cookie.startsWith("ch_rt=") && cookie.includes("Max-Age=0"),
+      ),
     );
   });
 
@@ -487,13 +507,12 @@ describe("the proxy", () => {
   });
 
   it("reports a down API as 502, not as a broken BFF", async () => {
-    const harness = await start(
-      {},
-      async () => {
-        throw new Error("ECONNREFUSED");
-      },
-    );
-    const response = await fetch(`${harness.url}/bff/api/me`, { headers: { cookie: "ch_at=access-1" } });
+    const harness = await start({}, async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    const response = await fetch(`${harness.url}/bff/api/me`, {
+      headers: { cookie: "ch_at=access-1" },
+    });
 
     assert.equal(response.status, 502);
     const body = (await response.json()) as { code: string };
@@ -522,7 +541,11 @@ describe("refusals keep their meaning", () => {
   it("does not report a bad password as a server error, and does not echo it", async () => {
     const { url } = await start({
       signIn: async () => {
-        throw new IdentityError(401, "invalid_credentials", "That email and password do not match an account.");
+        throw new IdentityError(
+          401,
+          "invalid_credentials",
+          "That email and password do not match an account.",
+        );
       },
     });
     const csrf = await withCsrf(url);
@@ -634,14 +657,22 @@ describe("signing out", () => {
     assert.equal(response.status, 200);
     assert.equal(harness.calls.includes("signOut"), true);
     const cleared = cookiesFrom(response);
-    assert.ok(cleared.some((cookie) => cookie.startsWith("ch_at=") && cookie.includes("Max-Age=0")));
-    assert.ok(cleared.some((cookie) => cookie.startsWith("ch_rt=") && cookie.includes("Max-Age=0")));
+    assert.ok(
+      cleared.some((cookie) => cookie.startsWith("ch_at=") && cookie.includes("Max-Age=0")),
+    );
+    assert.ok(
+      cleared.some((cookie) => cookie.startsWith("ch_rt=") && cookie.includes("Max-Age=0")),
+    );
   });
 
   it("clears the cookies even when the API refuses to revoke", async () => {
     const harness = await start({
       signOut: async () => {
-        throw new IdentityError(503, "identity_unreachable", "the account service could not be reached");
+        throw new IdentityError(
+          503,
+          "identity_unreachable",
+          "the account service could not be reached",
+        );
       },
     });
     const csrf = await withCsrf(harness.url);
@@ -652,7 +683,9 @@ describe("signing out", () => {
 
     assert.equal(response.status, 200);
     assert.ok(
-      cookiesFrom(response).some((cookie) => cookie.startsWith("ch_at=") && cookie.includes("Max-Age=0")),
+      cookiesFrom(response).some(
+        (cookie) => cookie.startsWith("ch_at=") && cookie.includes("Max-Age=0"),
+      ),
     );
   });
 });
@@ -726,11 +759,7 @@ describe("the provider hand-off", () => {
   const startOf = (url: string): Promise<Response> =>
     fetch(`${url}/bff/auth/oauth/start?provider=github`, { redirect: "manual" });
 
-  const callbackOf = (
-    url: string,
-    query: string,
-    cookie?: string,
-  ): Promise<Response> =>
+  const callbackOf = (url: string, query: string, cookie?: string): Promise<Response> =>
     fetch(`${url}/bff/auth/oauth/callback${query}`, {
       redirect: "manual",
       ...(cookie === undefined ? {} : { headers: { cookie } }),
@@ -743,9 +772,14 @@ describe("the provider hand-off", () => {
   });
 
   it("sends the browser to the provider with a challenge and keeps the verifier", async () => {
-    const harness = await start({}, undefined, undefined, providerWith({
-      exchangeCode: async () => ({ email: "dev@codehaven.dev" }),
-    }));
+    const harness = await start(
+      {},
+      undefined,
+      undefined,
+      providerWith({
+        exchangeCode: async () => ({ email: "dev@codehaven.dev" }),
+      }),
+    );
 
     const response = await startOf(harness.url);
     assert.equal(response.status, 302);
@@ -781,9 +815,14 @@ describe("the provider hand-off", () => {
   });
 
   it("refuses a provider it does not offer, before any redirect", async () => {
-    const harness = await start({}, undefined, undefined, providerWith({
-      exchangeCode: async () => ({ email: "dev@codehaven.dev" }),
-    }));
+    const harness = await start(
+      {},
+      undefined,
+      undefined,
+      providerWith({
+        exchangeCode: async () => ({ email: "dev@codehaven.dev" }),
+      }),
+    );
 
     const response = await fetch(`${harness.url}/bff/auth/oauth/start?provider=google`, {
       redirect: "manual",
@@ -857,9 +896,14 @@ describe("the provider hand-off", () => {
   });
 
   it("clears the verifier on every way out, including the failures", async () => {
-    const harness = await start({}, undefined, undefined, providerWith({
-      exchangeCode: async () => ({ email: "dev@codehaven.dev" }),
-    }));
+    const harness = await start(
+      {},
+      undefined,
+      undefined,
+      providerWith({
+        exchangeCode: async () => ({ email: "dev@codehaven.dev" }),
+      }),
+    );
 
     const cases: ReadonlyArray<{
       readonly query: string;
@@ -869,9 +913,17 @@ describe("the provider hand-off", () => {
       { query: "?error=access_denied", expected: "/sign-in?error=oauth_denied" },
       // No verifier: the callback arrived in another browser, or the cookie aged out.
       { query: "?code=abc", expected: "/sign-in?error=oauth_incomplete" },
-      { query: "?code=abc", cookie: "ch_pkce=github.", expected: "/sign-in?error=oauth_incomplete" },
+      {
+        query: "?code=abc",
+        cookie: "ch_pkce=github.",
+        expected: "/sign-in?error=oauth_incomplete",
+      },
       // A provider this server never offered, even though the cookie is shaped right.
-      { query: "?code=abc", cookie: "ch_pkce=google.abc", expected: "/sign-in?error=oauth_incomplete" },
+      {
+        query: "?code=abc",
+        cookie: "ch_pkce=google.abc",
+        expected: "/sign-in?error=oauth_incomplete",
+      },
     ];
 
     for (const item of cases) {
@@ -911,7 +963,10 @@ describe("the provider hand-off", () => {
     assert.equal(response.headers.get("location"), "/sign-in?error=credential_exists");
     // No session was minted: the refusal is the whole answer.
     const cookies = cookiesFrom(response);
-    assert.equal(cookies.some((cookie) => cookie.startsWith("ch_at=")), false);
+    assert.equal(
+      cookies.some((cookie) => cookie.startsWith("ch_at=")),
+      false,
+    );
   });
 
   it("does not mint a session from a provider that confirmed no address", async () => {

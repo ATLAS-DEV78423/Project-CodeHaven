@@ -333,7 +333,10 @@ test("one address cannot mint devices without limit", async (t) => {
   assert.deepEqual(throttled.body, RATE_LIMITED);
 
   // A different address is unaffected: the window is per address, not global.
-  assert.equal((await federate(api, { email: "other@example.com", provider: "github" })).status, 200);
+  assert.equal(
+    (await federate(api, { email: "other@example.com", provider: "github" })).status,
+    200,
+  );
 });
 
 test("the answer is the same shape a password sign-in gives", async (t) => {
@@ -344,8 +347,12 @@ test("the answer is the same shape a password sign-in gives", async (t) => {
     (await federate(api, { email: "federated@example.com", provider: "github" })).body,
   );
   const signedIn = asSession(
-    (await postJson(`${api.baseUrl}/v1/auth/sign-in`, { email: "both@example.com", password: PASSWORD }))
-      .body,
+    (
+      await postJson(`${api.baseUrl}/v1/auth/sign-in`, {
+        email: "both@example.com",
+        password: PASSWORD,
+      })
+    ).body,
   );
 
   // Same keys, same nulls. The BFF cannot tell the two apart afterwards, which

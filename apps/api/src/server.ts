@@ -1353,9 +1353,7 @@ const INVITATION_ACTION_TAIL = new RegExp(`^(${UUID_SEGMENT})/(revoke|regenerate
 const MEMBER_TAIL = new RegExp(`^(${UUID_SEGMENT})/remove$`);
 const WORKSPACE_MEMBERS_TAIL = new RegExp(`^(${UUID_SEGMENT})/members$`);
 /** `/workspaces/:id/members/:userId/role` — the one member mutation with two ids. */
-const WORKSPACE_MEMBER_ROLE_TAIL = new RegExp(
-  `^(${UUID_SEGMENT})/members/(${UUID_SEGMENT})/role$`,
-);
+const WORKSPACE_MEMBER_ROLE_TAIL = new RegExp(`^(${UUID_SEGMENT})/members/(${UUID_SEGMENT})/role$`);
 const WORKSPACE_SELECT_TAIL = new RegExp(`^(${UUID_SEGMENT})/select$`);
 const WORKSPACE_REPOSITORY_TAIL = new RegExp(`^(${UUID_SEGMENT})/repository$`);
 
@@ -3066,13 +3064,18 @@ export const createApiServer = (options: ApiServerOptions): Server => {
         }
         const parsed = parseFederated(body.value);
         if (parsed === undefined) {
-          sendError(response, apiError("invalid_request", "the federated sign-in body is not valid"));
+          sendError(
+            response,
+            apiError("invalid_request", "the federated sign-in body is not valid"),
+          );
           return;
         }
         // Keyed by address rather than by caller: the caller is always the
         // same trusted peer, so keying by it would rate-limit the BFF and
         // never the address.
-        if (!federatedLimiter.check(`federated ${normalizeEmail(parsed.email)} ${parsed.provider}`)) {
+        if (
+          !federatedLimiter.check(`federated ${normalizeEmail(parsed.email)} ${parsed.provider}`)
+        ) {
           sendError(response, apiError("rate_limited", IDENTITY_RATE_LIMITED_MESSAGE));
           return;
         }
@@ -3089,7 +3092,10 @@ export const createApiServer = (options: ApiServerOptions): Server => {
             );
             return;
           }
-          sendError(response, apiError("invalid_request", "the federated sign-in body is not valid"));
+          sendError(
+            response,
+            apiError("invalid_request", "the federated sign-in body is not valid"),
+          );
           return;
         }
         // Byte-identical to a password sign-in's answer: the BFF cannot tell
@@ -3384,10 +3390,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
 
       case "GET /v1/account": {
         if (accountPorts === undefined) {
-          sendError(
-            response,
-            apiError("unsupported", "accounts are not available on this server"),
-          );
+          sendError(response, apiError("unsupported", "accounts are not available on this server"));
           return;
         }
         const auth = await authenticate(request, { tokens });
@@ -3413,10 +3416,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
 
       case "PATCH /v1/account": {
         if (accountPorts === undefined) {
-          sendError(
-            response,
-            apiError("unsupported", "accounts are not available on this server"),
-          );
+          sendError(response, apiError("unsupported", "accounts are not available on this server"));
           return;
         }
         const auth = await authenticate(request, { tokens });

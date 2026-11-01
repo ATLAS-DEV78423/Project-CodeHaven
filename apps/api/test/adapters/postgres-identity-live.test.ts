@@ -200,12 +200,17 @@ after(async () => {
   }
 });
 
-test("registration, verification, sign-in, refresh and sign-out run on Postgres", { skip: SKIP_REASON }, async (t) => {
+test("registration, verification, sign-in, refresh and sign-out run on Postgres", {
+  skip: SKIP_REASON,
+}, async (t) => {
   const api = await startApi(t);
   const email = addressFor();
 
   // 1. Register. The response says nothing about the account, by design.
-  const registered = await postJson(`${api.baseUrl}/v1/auth/register`, { email, password: PASSWORD });
+  const registered = await postJson(`${api.baseUrl}/v1/auth/register`, {
+    email,
+    password: PASSWORD,
+  });
   assert.equal(registered.status, 201);
   assert.deepEqual(registered.body, { registered: true });
 
@@ -272,7 +277,9 @@ test("registration, verification, sign-in, refresh and sign-out run on Postgres"
   assert.equal(afterSignOut.status, 401);
 });
 
-test("a second registration for the same address answers the same and mails nothing new", { skip: SKIP_REASON }, async (t) => {
+test("a second registration for the same address answers the same and mails nothing new", {
+  skip: SKIP_REASON,
+}, async (t) => {
   const api = await startApi(t);
   const email = addressFor();
 
@@ -295,7 +302,10 @@ test("a re-sent verification code supersedes the first", { skip: SKIP_REASON }, 
   const api = await startApi(t);
   const email = addressFor();
 
-  const registered = await postJson(`${api.baseUrl}/v1/auth/register`, { email, password: PASSWORD });
+  const registered = await postJson(`${api.baseUrl}/v1/auth/register`, {
+    email,
+    password: PASSWORD,
+  });
   assert.equal(registered.status, 201);
   const firstCode = codeFromMail(api.mail, 0);
 
@@ -321,7 +331,9 @@ test("a re-sent verification code supersedes the first", { skip: SKIP_REASON }, 
   assert.equal(asSession(verified.body).workspaceId, null);
 });
 
-test("a re-sent code for an address with no account mails nothing", { skip: SKIP_REASON }, async (t) => {
+test("a re-sent code for an address with no account mails nothing", {
+  skip: SKIP_REASON,
+}, async (t) => {
   const api = await startApi(t);
 
   const resent = await postJson(`${api.baseUrl}/v1/auth/otp/request`, {
@@ -335,7 +347,9 @@ test("a re-sent code for an address with no account mails nothing", { skip: SKIP
   assert.equal(api.mail.sent.length, 0);
 });
 
-test("a federated sign-in creates a verified account with no credential", { skip: SKIP_REASON }, async (t) => {
+test("a federated sign-in creates a verified account with no credential", {
+  skip: SKIP_REASON,
+}, async (t) => {
   const api = await startApi(t);
   const email = addressFor();
 
@@ -386,13 +400,18 @@ test("a federated sign-in creates a verified account with no credential", { skip
   assert.notEqual(second.deviceId, session.deviceId);
 });
 
-test("a federated sign-in for an address that holds a password is refused", { skip: SKIP_REASON }, async (t) => {
+test("a federated sign-in for an address that holds a password is refused", {
+  skip: SKIP_REASON,
+}, async (t) => {
   const api = await startApi(t);
   const email = addressFor();
 
   // An ordinary registration, verified with the code — the account a person
   // owns, with a password only they know.
-  const registered = await postJson(`${api.baseUrl}/v1/auth/register`, { email, password: PASSWORD });
+  const registered = await postJson(`${api.baseUrl}/v1/auth/register`, {
+    email,
+    password: PASSWORD,
+  });
   assert.equal(registered.status, 201);
   const verified = await postJson(`${api.baseUrl}/v1/auth/email/verify`, {
     email,
@@ -444,17 +463,21 @@ test("the federated route is closed without the key", { skip: SKIP_REASON }, asy
   assert.equal(users.rows[0]?.count, "0");
 });
 
-test("the profile and role routes run on Postgres, and a demotion moves the device", { skip: SKIP_REASON }, async (t) => {
+test("the profile and role routes run on Postgres, and a demotion moves the device", {
+  skip: SKIP_REASON,
+}, async (t) => {
   const api = await startApi(t);
 
   // Owner: register, verify, create a workspace.
   const ownerEmail = addressFor();
   await postJson(`${api.baseUrl}/v1/auth/register`, { email: ownerEmail, password: PASSWORD });
   const owner = asSession(
-    (await postJson(`${api.baseUrl}/v1/auth/email/verify`, {
-      email: ownerEmail,
-      code: codeFromMail(api.mail, 0),
-    })).body,
+    (
+      await postJson(`${api.baseUrl}/v1/auth/email/verify`, {
+        email: ownerEmail,
+        code: codeFromMail(api.mail, 0),
+      })
+    ).body,
   );
   const created = await postJson(
     `${api.baseUrl}/v1/workspaces`,
@@ -479,10 +502,12 @@ test("the profile and role routes run on Postgres, and a demotion moves the devi
   const memberEmail = addressFor();
   await postJson(`${api.baseUrl}/v1/auth/register`, { email: memberEmail, password: PASSWORD });
   const member = asSession(
-    (await postJson(`${api.baseUrl}/v1/auth/email/verify`, {
-      email: memberEmail,
-      code: codeFromMail(api.mail, 1),
-    })).body,
+    (
+      await postJson(`${api.baseUrl}/v1/auth/email/verify`, {
+        email: memberEmail,
+        code: codeFromMail(api.mail, 1),
+      })
+    ).body,
   );
   const added = await postJson(
     `${api.baseUrl}/v1/workspaces/${workspaceId}/members`,

@@ -153,7 +153,11 @@ export interface GoTrueOptions {
   readonly fetch?: typeof globalThis.fetch;
 }
 
-export const createGoTrue = ({ url, publishableKey, fetch: fetchImpl }: GoTrueOptions): OAuthPort => {
+export const createGoTrue = ({
+  url,
+  publishableKey,
+  fetch: fetchImpl,
+}: GoTrueOptions): OAuthPort => {
   const doFetch = fetchImpl ?? globalThis.fetch;
   const base = url.replace(/\/+$/, "");
 
@@ -173,14 +177,19 @@ export const createGoTrue = ({ url, publishableKey, fetch: fetchImpl }: GoTrueOp
     } catch {
       // A network failure is not the person's fault and must not read as a
       // refused sign-in. 503 names the thing that is actually wrong.
-      throw new AuthError(503, "identity_unreachable", "the identity provider could not be reached");
+      throw new AuthError(
+        503,
+        "identity_unreachable",
+        "the identity provider could not be reached",
+      );
     }
 
     const text = await response.text();
     const parsed: unknown = text === "" ? {} : safeJson(text);
 
     if (!response.ok) {
-      const detail = typeof parsed === "object" && parsed !== null ? (parsed as GoTrueErrorBody) : {};
+      const detail =
+        typeof parsed === "object" && parsed !== null ? (parsed as GoTrueErrorBody) : {};
       const code = errorCodeOf(detail) ?? "identity_error";
       const message = messageOf(detail) ?? "the identity provider rejected the request";
       throw new AuthError(statusFor(code, response.status), code, message);

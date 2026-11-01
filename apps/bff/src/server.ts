@@ -122,7 +122,11 @@ const sessionCookies = (session: ApiSession, secure: boolean): string[] => {
   );
   return [
     serializeCookie(names.access, session.accessToken, { maxAge, httpOnly: true, secure }),
-    serializeCookie(names.refresh, session.refreshToken, { maxAge: REFRESH_MAX_AGE, httpOnly: true, secure }),
+    serializeCookie(names.refresh, session.refreshToken, {
+      maxAge: REFRESH_MAX_AGE,
+      httpOnly: true,
+      secure,
+    }),
   ];
 };
 
@@ -233,7 +237,11 @@ export const createBffHandler = ({ config, identity, provider, apiFetch }: BffDe
     return { userId: refreshed.session?.userId ?? null, rotated: refreshed.rotated };
   };
 
-  const proxy = async (request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> => {
+  const proxy = async (
+    request: IncomingMessage,
+    response: ServerResponse,
+    url: URL,
+  ): Promise<void> => {
     const rest = url.pathname.replace(/^\/bff\/api/, "/v1");
     const target = new URL(`${rest}${url.search}`, config.apiOrigin);
 
@@ -312,7 +320,13 @@ export const createBffHandler = ({ config, identity, provider, apiFetch }: BffDe
     const route = `${request.method ?? "GET"} ${url.pathname}`;
 
     try {
-      if (route.startsWith("GET /bff/api/") || route.startsWith("POST /bff/api/") || route.startsWith("PATCH /bff/api/") || route.startsWith("DELETE /bff/api/") || route.startsWith("PUT /bff/api/")) {
+      if (
+        route.startsWith("GET /bff/api/") ||
+        route.startsWith("POST /bff/api/") ||
+        route.startsWith("PATCH /bff/api/") ||
+        route.startsWith("DELETE /bff/api/") ||
+        route.startsWith("PUT /bff/api/")
+      ) {
         await proxy(request, response, url);
         return;
       }
@@ -567,13 +581,17 @@ export const createBffHandler = ({ config, identity, provider, apiFetch }: BffDe
         sendJson(response, error.status, { code: error.code, message: error.message });
         return;
       }
-      sendJson(response, 500, { code: "internal_error", message: "the server could not complete the request" });
+      sendJson(response, 500, {
+        code: "internal_error",
+        message: "the server could not complete the request",
+      });
     }
   };
 };
 
 const readRawBody = async (request: IncomingMessage): Promise<string> => {
   const chunks: Buffer[] = [];
-  for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string));
+  for await (const chunk of request)
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string));
   return Buffer.concat(chunks).toString("utf8");
 };

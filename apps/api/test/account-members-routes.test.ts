@@ -151,11 +151,7 @@ const startApi = async (t: TestContext) => {
 
 type Api = Awaited<ReturnType<typeof startApi>>;
 
-const signIn = async (
-  api: Api,
-  userId: UserId,
-  role: WorkspaceRole,
-): Promise<SessionBody> => {
+const signIn = async (api: Api, userId: UserId, role: WorkspaceRole): Promise<SessionBody> => {
   const result = await sendJson(`${api.baseUrl}/v1/auth/fixture-session`, "POST", {
     userId,
     workspaceId: WORKSPACE,
@@ -227,7 +223,12 @@ test("the roster lists live members with the name behind each id", async (t) => 
   assert.equal(result.status, 200);
   const body = result.body as {
     workspaceId: string;
-    members: ReadonlyArray<{ userId: string; role: string; displayName: string | null; email: string | null }>;
+    members: ReadonlyArray<{
+      userId: string;
+      role: string;
+      displayName: string | null;
+      email: string | null;
+    }>;
   };
   assert.equal(body.workspaceId, WORKSPACE);
   assert.equal(body.members.length, 3);

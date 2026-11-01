@@ -61,7 +61,10 @@ describe("the file channel", () => {
     // Two messages to one address must not overwrite each other, and a listing
     // of the directory must not also be a list of the deployment's users.
     assert.deepEqual(names, ["0001.txt", "0002.txt"]);
-    assert.equal(names.some((name) => name.includes("codehaven.dev")), false);
+    assert.equal(
+      names.some((name) => name.includes("codehaven.dev")),
+      false,
+    );
 
     const first = await readFile(join(dir, "0001.txt"), "utf8");
     assert.equal(first.includes("To: dev@codehaven.dev"), true);
@@ -118,7 +121,7 @@ describe("the provider channel", () => {
     const port = createResendEmailPort({
       apiKey: "re_test_key",
       from: "no-reply@codehaven.dev",
-      fetch: async () => new Response("{\"message\":\"domain is not verified\"}", { status: 403 }),
+      fetch: async () => new Response('{"message":"domain is not verified"}', { status: 403 }),
     });
 
     await assert.rejects(port.send(MESSAGE), (error: unknown) => {
