@@ -1,0 +1,322 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { after, before, type TestContext, test } from "node:test";
+import { Pool } from "pg";
+import { applyMigrations } from "../../../../packages/db/src/index.ts";
+import { createPostgresPorts, type PostgresPorts } from "../../src/adapters/postgres.ts";
+import { createRecordingEmailPort, type RecordingEmailPort } from "../../src/credentials/email.ts";
+import { createApiServer } from "../../src/server.ts";
+
+/**
+ * The whole account flow against a real Postgres: register, read the code the
+ * delivery port carried, verify, sign in, refresh, sign out.
+ *
+ * `auth-routes.test.ts` proves the same routes over memory ports, which proves
+ * the rules and proves nothing about the statements. The credential stores are
+ * four separate adapters — accounts, credentials, challenges, devices — and the
+ * flow below is the only path that exercises all four in the order a person
+ * does. A mismatch between what the service writes and what the adapter reads
+ * (a column name, a `null` versus an absent field, a timestamp parsed as local
+ * time) passes the memory suite and fails here, which is the whole point.
+ *
+ * Every test skips unless `DATABASE_URL` is set. The suite has been run against
+ * PostgreSQL 16 with a `nosuperuser`, `nobypassrls` role.
+ *
+ * The delivery port is the recorder, deliberately: the code has to be read to
+ * be presented, and this file is about the stores, not about a provider. It is
+ * the same array `apps/api` builds in `main.ts` today.
+ */
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const SKIP_REASON = !DATABASE_URL && "DATABASE_URL is not set; no Postgres is available here";
+const MIGRATIONS_DIR = path.join(import.meta.dirname, "../../../../packages/db/migrations");
+
+/** Long enough for `identityPortsOf`; the value itself is never asserted on. */
+const HMAC_KEY = "postgres-identity-live-hmac-key-0123456789";
+
+const PASSWORD = "a perfectly ordinary passphrase";
+
+let pool: Pool | undefined;
+let schema: string | undefined;
+
+const db = (): Pool => {
+  if (pool === undefined) {
+    throw new Error("the DATABASE_URL-gated setup did not run");
+  }
+  return pool;
+};
+
+const admin = (): Pool => {
+  if (DATABASE_URL === undefined) {
+    throw new Error("DATABASE_URL is not set");
+  }
+  return new Pool({ connectionString: DATABASE_URL });
+};
+
+const ports = (): PostgresPorts => createPostgresPorts({ pool: db() });
+
+type JsonResponse = { readonly status: number; readonly body: unknown };
+
+/** The one session shape a client parses at every stage of the flow. */
+type SessionBody = {
+  readonly deviceId: string;
+  readonly userId: string;
+  readonly workspaceId: string | null;
+  readonly role: string | null;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+  readonly accessExpiresAt: string;
+  readonly refreshExpiresAt: string;
+};
+
+const postJson = async (url: string, body?: unknown, token?: string): Promise<JsonResponse> => {
+  const headers: Record<string, string> = {};
+  if (token !== undefined) {
+    headers.authorization = `Bearer ${token}`;
+  }
+  if (body !== undefined) {
+    headers["content-type"] = "application/json";
+  }
+  const response = await fetch(url, {
+    method: "POST",
+    headers,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json() };
+};
+
+const getJson = async (url: string, token: string): Promise<JsonResponse> => {
+  const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  return { status: response.status, body: await response.json() };
+};
+
+const asSession = (body: unknown): SessionBody => {
+  assert.ok(typeof body === "object" && body !== null);
+  return body as SessionBody;
+};
+
+/** The code the delivery port carried, read the way a person reads their inbox. */
+const codeFromMail = (mail: RecordingEmailPort, index: number): string => {
+  const message = mail.sent[index];
+  assert.ok(message !== undefined, `no mail was recorded at ${index}`);
+  const match = /code is (\d{6})/.exec(message.body);
+  const code = match?.[1];
+  assert.ok(code !== undefined, `the mail at ${index} carried no six-digit code`);
+  return code;
+};
+
+type Api = {
+  readonly baseUrl: string;
+  readonly mail: RecordingEmailPort;
+};
+
+const startApi = async (t: TestContext): Promise<Api> => {
+  const store = ports();
+  const mail = createRecordingEmailPort();
+
+  const server = createApiServer({
+    ports: { devices: store.devices, memberships: store.memberships },
+    accountPorts: {
+      accounts: store.accounts,
+      credentials: store.credentials,
+      challenges: store.challenges,
+      email: mail,
+      hmacKey: HMAC_KEY,
+    },
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  assert.ok(address !== null && typeof address === "object");
+
+  // The listener is per-test; closing it here keeps a failing assertion from
+  // leaving the runner waiting on an open socket.
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  });
+
+  return { baseUrl: `http://127.0.0.1:${address.port}`, mail };
+};
+
+/** A fresh address per test: registration is rate limited per address. */
+const addressFor = (): string => `live-${randomUUID()}@example.test`;
+
+before(async () => {
+  if (DATABASE_URL === undefined) {
+    return;
+  }
+  // A uniquely named schema per run, dropped afterwards: nothing outlives the
+  // test, and two runs at once do not see each other's accounts.
+  schema = `api_identity_${randomUUID().replaceAll("-", "")}`;
+  const bootstrap = admin();
+  await bootstrap.query(`create schema ${schema}`);
+  await bootstrap.end();
+
+  pool = new Pool({ connectionString: DATABASE_URL, options: `-c search_path=${schema}` });
+  await applyMigrations({
+    migrationsDir: MIGRATIONS_DIR,
+    execute: async (sql) => {
+      await db().query(sql);
+    },
+    readApplied: async () => {
+      const result = await db().query<{ version: string }>(
+        "select version from schema_migrations order by version",
+      );
+      return result.rows.map((row) => row.version);
+    },
+  });
+});
+
+after(async () => {
+  if (pool !== undefined) {
+    await pool.end();
+    pool = undefined;
+  }
+  if (schema !== undefined && DATABASE_URL !== undefined) {
+    const teardown = admin();
+    await teardown.query(`drop schema if exists ${schema} cascade`);
+    await teardown.end();
+    schema = undefined;
+  }
+});
+
+test("registration, verification, sign-in, refresh and sign-out run on Postgres", { skip: SKIP_REASON }, async (t) => {
+  const api = await startApi(t);
+  const email = addressFor();
+
+  // 1. Register. The response says nothing about the account, by design.
+  const registered = await postJson(`${api.baseUrl}/v1/auth/register`, { email, password: PASSWORD });
+  assert.equal(registered.status, 201);
+  assert.deepEqual(registered.body, { registered: true });
+
+  // The account exists and is unverified: the mail carries the proof.
+  assert.equal(api.mail.sent.length, 1);
+  const message = api.mail.sent[0];
+  assert.ok(message !== undefined);
+  assert.equal(message.to, email);
+  const code = codeFromMail(api.mail, 0);
+
+  // 2. Signing in before verifying is refused, and says nothing more.
+  const early = await postJson(`${api.baseUrl}/v1/auth/sign-in`, { email, password: PASSWORD });
+  assert.equal(early.status, 401);
+
+  // 3. Verify. This is the only path that mints a session for a new account.
+  const verified = await postJson(`${api.baseUrl}/v1/auth/email/verify`, { email, code });
+  assert.equal(verified.status, 200);
+  const session = asSession(verified.body);
+  assert.equal(session.workspaceId, null);
+  assert.equal(session.role, null);
+  assert.ok(session.accessToken.length > 0);
+  assert.ok(session.refreshToken.length > 0);
+  assert.ok(Date.parse(session.accessExpiresAt) > Date.now());
+
+  // 4. The access token authenticates a real route against the real store.
+  const me = await getJson(`${api.baseUrl}/v1/me`, session.accessToken);
+  assert.equal(me.status, 200);
+  const meBody = me.body as { userId?: unknown; workspaceId?: unknown };
+  assert.equal(meBody.userId, session.userId);
+  assert.equal(meBody.workspaceId, null);
+
+  // 5. The same code is spent: a second presentation is refused.
+  const replayed = await postJson(`${api.baseUrl}/v1/auth/email/verify`, { email, code });
+  assert.equal(replayed.status, 401);
+
+  // 6. Sign-in now works, and mints a second, different device.
+  const signedIn = await postJson(`${api.baseUrl}/v1/auth/sign-in`, { email, password: PASSWORD });
+  assert.equal(signedIn.status, 200);
+  const second = asSession(signedIn.body);
+  assert.equal(second.userId, session.userId);
+  assert.notEqual(second.deviceId, session.deviceId);
+  assert.notEqual(second.refreshToken, session.refreshToken);
+
+  // 7. Refresh rotates the pair: the new token works, the old one does not.
+  const refreshed = await postJson(`${api.baseUrl}/v1/auth/refresh`, {
+    refreshToken: second.refreshToken,
+  });
+  assert.equal(refreshed.status, 200);
+  const third = asSession(refreshed.body);
+  assert.equal(third.userId, second.userId);
+  assert.notEqual(third.refreshToken, second.refreshToken);
+
+  const stale = await postJson(`${api.baseUrl}/v1/auth/refresh`, {
+    refreshToken: second.refreshToken,
+  });
+  assert.equal(stale.status, 401);
+
+  // 8. Sign-out revokes the device, and the access token stops working.
+  const signedOut = await postJson(`${api.baseUrl}/v1/auth/sign-out`, {}, third.accessToken);
+  assert.equal(signedOut.status, 200);
+  assert.deepEqual(signedOut.body, { signedOut: true });
+
+  const afterSignOut = await getJson(`${api.baseUrl}/v1/me`, third.accessToken);
+  assert.equal(afterSignOut.status, 401);
+});
+
+test("a second registration for the same address answers the same and mails nothing new", { skip: SKIP_REASON }, async (t) => {
+  const api = await startApi(t);
+  const email = addressFor();
+
+  const first = await postJson(`${api.baseUrl}/v1/auth/register`, { email, password: PASSWORD });
+  assert.equal(first.status, 201);
+  const mailed = api.mail.sent.length;
+
+  // The same envelope, deliberately: a different one would tell anyone which
+  // addresses have accounts.
+  const second = await postJson(`${api.baseUrl}/v1/auth/register`, { email, password: PASSWORD });
+  assert.equal(second.status, 201);
+  assert.deepEqual(second.body, { registered: true });
+
+  // A second mail would be a mail bomb aimed by a stranger, and would also
+  // hand the attacker a fresh code for an account they do not own.
+  assert.equal(api.mail.sent.length, mailed);
+});
+
+test("a re-sent verification code supersedes the first", { skip: SKIP_REASON }, async (t) => {
+  const api = await startApi(t);
+  const email = addressFor();
+
+  const registered = await postJson(`${api.baseUrl}/v1/auth/register`, { email, password: PASSWORD });
+  assert.equal(registered.status, 201);
+  const firstCode = codeFromMail(api.mail, 0);
+
+  const resent = await postJson(`${api.baseUrl}/v1/auth/otp/request`, {
+    email,
+    purpose: "email_verification",
+  });
+  assert.equal(resent.status, 200);
+  assert.deepEqual(resent.body, { requested: true });
+  assert.equal(api.mail.sent.length, 2);
+  const secondCode = codeFromMail(api.mail, 1);
+
+  // A re-issue replaces the challenge; the old code is no longer the answer.
+  if (firstCode !== secondCode) {
+    const stale = await postJson(`${api.baseUrl}/v1/auth/email/verify`, { email, code: firstCode });
+    assert.equal(stale.status, 401);
+  }
+  const verified = await postJson(`${api.baseUrl}/v1/auth/email/verify`, {
+    email,
+    code: secondCode,
+  });
+  assert.equal(verified.status, 200);
+  assert.equal(asSession(verified.body).workspaceId, null);
+});
+
+test("a re-sent code for an address with no account mails nothing", { skip: SKIP_REASON }, async (t) => {
+  const api = await startApi(t);
+
+  const resent = await postJson(`${api.baseUrl}/v1/auth/otp/request`, {
+    email: addressFor(),
+    purpose: "email_verification",
+  });
+  // The same `requested: true` an existing address gets: the route is not an
+  // account-existence oracle. The difference is invisible from outside.
+  assert.equal(resent.status, 200);
+  assert.deepEqual(resent.body, { requested: true });
+  assert.equal(api.mail.sent.length, 0);
+});

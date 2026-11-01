@@ -20,8 +20,8 @@ Reading the screenshot literally, before interpreting it:
 - The left panel carries **brand, promise and progress**: a small mark plus wordmark, a large
   headline, one sentence of promise, and a **three-step vertical stepper**. The active step is a
   white pill; the others are dark translucent pills.
-- The right panel is **near-black and quiet**: a centred heading, one line of supporting text, one
-  provider button, an "Or" divider, then the form, then a footer link.
+- The right panel is **near-black and quiet**: a centred heading, one line of supporting text, then
+  the form, then a footer link.
 - There is **one accent colour** (violet) and it lives only in the gradient. Everything on the form
   side is monochrome: white text, grey labels, near-black fields.
 - The form is **two columns only for the name pair**; everything else is full width.
@@ -236,11 +236,9 @@ state, role, and counts.
 │  ┌────────────────────────┬─────────────────────────────┐│
 │  │  gradient panel 55%    │   form panel 45%            ││
 │  │  mark + wordmark       │   h1 + one line             ││
-│  │  display headline      │   socials                   ││
-│  │  one sentence          │   or divider                ││
-│  │  stepper (3)           │   fields                    ││
-│  │                        │   primary button            ││
-│  │                        │   footer link               ││
+│  │  display headline      │   fields                    ││
+│  │  one sentence          │   primary button            ││
+│  │  stepper (3)           │   footer link               ││
 │  └────────────────────────┴─────────────────────────────┘│
 └──────────────────────────────────────────────────────────┘
 ```

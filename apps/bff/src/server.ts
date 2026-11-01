@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   BadRequest,
@@ -12,15 +12,11 @@ import {
   sendJson,
   serializeCookie,
 } from "./http.ts";
+import { type ApiSession, IdentityError, type IdentityPort } from "./identity.ts";
 import { serveStatic } from "./static.ts";
-import { AuthError, type AuthPort, authorizeUrl, isOAuthProvider, type SessionUser, type SupabaseSession } from "./supabase.ts";
 
 export interface BffConfig {
-  readonly supabaseUrl: string;
-  readonly supabasePublishableKey: string;
   readonly apiOrigin: string;
-  /** This server's own origin, as the browser sees it. Builds the OAuth `redirect_to`. */
-  readonly origin: string;
   readonly secureCookies: boolean;
   /** The built SPA. `null` in tests, where there is no bundle to serve. */
   readonly staticDir: string | null;
@@ -28,35 +24,36 @@ export interface BffConfig {
 
 export interface BffDeps {
   readonly config: BffConfig;
-  readonly auth: AuthPort;
+  readonly identity: IdentityPort;
   /** Injected so the proxy can be tested without a running `apps/api`. */
   readonly apiFetch?: typeof globalThis.fetch;
 }
 
-const ACCESS_MAX_AGE = 60 * 60;
+/**
+ * The refresh cookie outlives every access token: it is the long half of the
+ * pair and the only thing that survives a closed tab.
+ */
 const REFRESH_MAX_AGE = 60 * 60 * 24 * 30;
-/** Long enough for a sign-in on a phone, short enough that a leaked cookie ages out. */
-const PKCE_MAX_AGE = 60 * 10;
-const PASSWORD_MIN = 8;
 
-/** A 302 that may also set or clear cookies. `sendJson` cannot carry a redirect. */
-const sendRedirect = (
-  response: ServerResponse,
-  location: string,
-  cookies: readonly string[] = [],
-): void => {
-  response.writeHead(302, {
-    location,
-    "cache-control": "no-store",
-    ...(cookies.length > 0 ? { "set-cookie": [...cookies] } : {}),
-  });
-  response.end();
-};
+/**
+ * `apps/api` mints access tokens with a fifteen-minute life. The cookie is set
+ * to exactly that, so "the cookie is still here" and "the token is still good"
+ * are the same statement — which is what lets the proxy skip a refresh on every
+ * single request. A token that expires in the gap is a 401 the page retries.
+ */
+const ACCESS_MAX_AGE_FLOOR = 30;
 
-const sessionCookies = (session: SupabaseSession, secure: boolean): string[] => {
+/** `apps/api` refuses anything shorter, and a shorter one here would be a lie. */
+const PASSWORD_MIN = 12;
+
+const sessionCookies = (session: ApiSession, secure: boolean): string[] => {
   const names = cookieNames(secure);
+  const maxAge = Math.max(
+    ACCESS_MAX_AGE_FLOOR,
+    Math.floor((session.expiresAt - Date.now()) / 1000),
+  );
   return [
-    serializeCookie(names.access, session.accessToken, { maxAge: ACCESS_MAX_AGE, httpOnly: true, secure }),
+    serializeCookie(names.access, session.accessToken, { maxAge, httpOnly: true, secure }),
     serializeCookie(names.refresh, session.refreshToken, { maxAge: REFRESH_MAX_AGE, httpOnly: true, secure }),
   ];
 };
@@ -66,20 +63,30 @@ const clearCookies = (secure: boolean): string[] => {
   return [clearedCookie(names.access, secure, true), clearedCookie(names.refresh, secure, true)];
 };
 
-const publicUser = (user: SessionUser): { readonly id: string; readonly email: string } => ({
-  id: user.id,
-  email: user.email,
-});
+/**
+ * What the page is allowed to know about the session.
+ *
+ * An id and nothing else. The address is not in the session body `apps/api`
+ * returns, and inventing one here — a cookie the BFF writes, a copy of what the
+ * form typed — would be a second place the identity is stored and a second place
+ * it can be wrong. A page that needs the address asks the page that collected it.
+ */
+const publicUser = (session: ApiSession): { readonly id: string } => ({ id: session.userId });
 
 /**
  * The browser-facing edge. Two jobs, and nothing else:
  *
- * 1. Hold the Supabase session in httpOnly cookies, so no token is ever reachable
- *    from the page. The browser sees an identity, never a credential.
- * 2. Be the same origin as the app, which is what makes `apps/api` reachable at all:
- *    `apps/api` sends no CORS headers, so a cross-origin browser call cannot work.
+ * 1. Hold the `apps/api` session in httpOnly cookies, so no token is ever
+ *    reachable from the page. The browser sees an identity, never a credential.
+ * 2. Be the same origin as the app, which is what makes `apps/api` reachable at
+ *    all: `apps/api` sends no CORS headers, so a cross-origin browser call
+ *    cannot work.
+ *
+ * It is a client of `apps/api`'s own auth routes — the same routes any other
+ * client would use — and it adds no rule of its own beyond the two the browser
+ * forces: a CSRF check on every state change, and a cookie it alone can read.
  */
-export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
+export const createBffHandler = ({ config, identity, apiFetch }: BffDeps) => {
   const names = cookieNames(config.secureCookies);
   const doFetch = apiFetch ?? globalThis.fetch;
 
@@ -106,57 +113,115 @@ export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
   };
 
   /**
-   * A refresh that fails is a sign-out, not a retry: refresh tokens are single-use
-   * with reuse detection, so a rejected one means the session is gone.
+   * A resolved session, and any cookie that must travel back with the answer.
+   *
+   * `session: null` with a non-empty `rotated` is a refusal — the API said the
+   * refresh token is dead — which the caller answers as a sign-out and the
+   * browser sees as cleared cookies. `session: null` with nothing to set is
+   * "there was never a session here".
    */
-  const currentSession = async (
-    request: IncomingMessage,
-  ): Promise<{ readonly session: SupabaseSession | null; readonly rotated: string[] }> => {
-    const cookies = parseCookies(request.headers.cookie);
-    const refreshToken = cookies[names.refresh];
-    if (refreshToken === undefined) return { session: null, rotated: [] };
+  type Resolved = {
+    readonly session: ApiSession | null;
+    readonly rotated: readonly string[];
+  };
 
-    try {
-      const session = await auth.refresh(refreshToken);
-      return { session, rotated: sessionCookies(session, config.secureCookies) };
-    } catch {
-      return { session: null, rotated: clearCookies(config.secureCookies) };
+  /**
+   * Spend the long half of the pair for a new one.
+   *
+   * A refusal is a sign-out: `apps/api`'s refresh tokens are single use with
+   * reuse detection, so one that comes back rejected is not a token to retry,
+   * it is a session that is gone. A network failure is neither, and throws —
+   * the caller must not clear a person's cookies because a socket timed out.
+   */
+  const refreshFromCookie = async (refreshToken: string | undefined): Promise<Resolved> => {
+    if (refreshToken === undefined) return { session: null, rotated: [] };
+    const session = await identity.refresh(refreshToken);
+    if (session === null) return { session: null, rotated: clearCookies(config.secureCookies) };
+    return { session, rotated: sessionCookies(session, config.secureCookies) };
+  };
+
+  /**
+   * Who these cookies belong to, resolving at most one refresh.
+   *
+   * The access cookie is tried first and *validated* rather than trusted: a
+   * token whose lifetime is up looks exactly like a good one from the cookie
+   * jar, and the only authority on the difference is the API.
+   */
+  const resolveUser = async (
+    request: IncomingMessage,
+  ): Promise<{ readonly userId: string | null; readonly rotated: readonly string[] }> => {
+    const cookies = parseCookies(request.headers.cookie);
+    const accessToken = cookies[names.access];
+    if (accessToken !== undefined) {
+      const userId = await identity.me(accessToken);
+      if (userId !== null) return { userId, rotated: [] };
     }
+    const refreshed = await refreshFromCookie(cookies[names.refresh]);
+    return { userId: refreshed.session?.userId ?? null, rotated: refreshed.rotated };
   };
 
   const proxy = async (request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> => {
-    const session = await currentSession(request);
     const rest = url.pathname.replace(/^\/bff\/api/, "/v1");
     const target = new URL(`${rest}${url.search}`, config.apiOrigin);
 
     const headers: Record<string, string> = { accept: "application/json" };
     const contentType = request.headers["content-type"];
     if (typeof contentType === "string") headers["content-type"] = contentType;
-    // The Supabase access token is what the identity bridge will verify. Until that
-    // route exists `apps/api` answers 401, which is the honest answer.
-    if (session.session !== null) headers.authorization = `Bearer ${session.session.accessToken}`;
 
     const method = request.method ?? "GET";
     const hasBody = method !== "GET" && method !== "HEAD";
     const body = hasBody ? await readRawBody(request) : undefined;
 
-    const upstream = await doFetch(target, { method, headers, ...(body === undefined ? {} : { body }) }).catch(
-      // `apps/api` being down is not a bug in this server, and a 500 would say it
-      // was. 502 names the thing that actually failed.
-      () => null,
-    );
+    const cookies = parseCookies(request.headers.cookie);
+    let accessToken = cookies[names.access];
+    let rotated: readonly string[] = [];
+    if (accessToken === undefined) {
+      const refreshed = await refreshFromCookie(cookies[names.refresh]);
+      accessToken = refreshed.session?.accessToken;
+      rotated = refreshed.rotated;
+    }
+
+    const send = async (token: string | undefined): Promise<Response | null> =>
+      doFetch(target, {
+        method,
+        headers: token === undefined ? headers : { ...headers, authorization: `Bearer ${token}` },
+        ...(body === undefined ? {} : { body }),
+      }).catch(
+        // `apps/api` being down is not a bug in this server, and a 500 would say
+        // it was. 502 names the thing that actually failed.
+        () => null,
+      );
+
+    let upstream = await send(accessToken);
+
+    // The access cookie outlived its token. One forced refresh, then one retry —
+    // a 401 means the request was refused before it did anything, so replaying
+    // it cannot write twice.
+    if (upstream !== null && upstream.status === 401 && accessToken !== undefined) {
+      const refreshed = await refreshFromCookie(cookies[names.refresh]);
+      if (refreshed.session !== null) {
+        accessToken = refreshed.session.accessToken;
+        rotated = refreshed.rotated;
+        upstream = await send(accessToken);
+      } else if (refreshed.rotated.length > 0) {
+        rotated = refreshed.rotated;
+      }
+    }
+
     if (upstream === null) {
-      sendJson(response, 502, {
-        code: "api_unreachable",
-        message: "the API could not be reached",
-      });
+      sendJson(
+        response,
+        502,
+        { code: "api_unreachable", message: "the API could not be reached" },
+        rotated,
+      );
       return;
     }
     const text = await upstream.text();
     response.writeHead(upstream.status, {
       "content-type": upstream.headers.get("content-type") ?? "application/json; charset=utf-8",
       "cache-control": "no-store",
-      ...(session.rotated.length > 0 ? { "set-cookie": session.rotated } : {}),
+      ...(rotated.length > 0 ? { "set-cookie": [...rotated] } : {}),
     });
     response.end(text);
   };
@@ -177,13 +242,27 @@ export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
           return;
 
         case "GET /bff/auth/session": {
-          const { session, rotated } = await currentSession(request);
-          const cookies = [...rotated, ...csrfCookieIfMissing(request)];
-          if (session === null) {
+          // The CSRF cookie is issued before the session is resolved, so an
+          // outage does not also leave the page unable to *try* signing in.
+          const csrf = csrfCookieIfMissing(request);
+          let resolved: Awaited<ReturnType<typeof resolveUser>>;
+          try {
+            resolved = await resolveUser(request);
+          } catch (error) {
+            if (error instanceof IdentityError) {
+              // The API is unreachable. The cookies are left alone — an outage
+              // is not a sign-out — and the page is told what actually failed.
+              sendJson(response, error.status, { code: error.code, message: error.message }, csrf);
+              return;
+            }
+            throw error;
+          }
+          const cookies = [...resolved.rotated, ...csrf];
+          if (resolved.userId === null) {
             sendJson(response, 401, { code: "no_session" }, cookies);
             return;
           }
-          sendJson(response, 200, { user: publicUser(session.user), expiresAt: session.expiresAt }, cookies);
+          sendJson(response, 200, { user: { id: resolved.userId } }, cookies);
           return;
         }
 
@@ -192,40 +271,48 @@ export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
           const body = await readJsonBody(request);
           const email = requireString(body, "email");
           const password = requireString(body, "password");
+          // The API enforces a longer minimum and a list of trivially weak
+          // values. Only the length is mirrored here, because it is the half
+          // this server can state without copying a rule it does not own; the
+          // rest comes back as a refusal and is reported as one.
           if (password.length < PASSWORD_MIN) {
-            throw new BadRequest("weak_password", `password must be at least ${PASSWORD_MIN} characters`);
+            throw new BadRequest(
+              "weak_password",
+              `Use at least ${PASSWORD_MIN} characters for your password.`,
+              422,
+            );
           }
           const firstName = optionalString(body, "firstName");
           const lastName = optionalString(body, "lastName");
+          // `apps/api` stores one name and refuses a body carrying any key it
+          // does not know, so the two halves of a name are joined here rather
+          // than sent as two fields it would reject.
+          const displayName = [firstName, lastName].filter((part) => part !== undefined).join(" ");
 
-          const result = await auth.signUp({
+          await identity.register({
             email,
             password,
-            ...(firstName === undefined ? {} : { firstName }),
-            ...(lastName === undefined ? {} : { lastName }),
+            ...(displayName === "" ? {} : { displayName }),
           });
-          if (result.session === null) {
-            // Confirmations are on: this is "check your inbox", not a failure.
-            sendJson(response, 201, { status: result.status });
-            return;
-          }
-          sendJson(
-            response,
-            201,
-            { status: result.status, user: publicUser(result.session.user) },
-            sessionCookies(result.session, config.secureCookies),
-          );
+          // No session, ever: the API creates the account unverified and mails a
+          // code, and it answers the same whether or not the address was taken.
+          // So this is "check your inbox" for both, which is also the only
+          // answer that does not turn the form into an account-existence oracle.
+          sendJson(response, 201, { status: "verification_required" });
           return;
         }
 
         case "POST /bff/auth/sign-in": {
           assertCsrf(request);
           const body = await readJsonBody(request);
-          const session = await auth.signIn(requireString(body, "email"), requireString(body, "password"));
+          const session = await identity.signIn({
+            email: requireString(body, "email"),
+            password: requireString(body, "password"),
+          });
           sendJson(
             response,
             200,
-            { user: publicUser(session.user) },
+            { user: publicUser(session) },
             sessionCookies(session, config.secureCookies),
           );
           return;
@@ -236,88 +323,28 @@ export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
           const cookies = parseCookies(request.headers.cookie);
           const accessToken = cookies[names.access];
           if (accessToken !== undefined) {
-            // Best effort: a provider failure must not keep the browser signed in.
-            await auth.signOut(accessToken).catch(() => undefined);
+            // Best effort: the API revokes the device, but a refusal there must
+            // not keep the browser signed in. The cookies are cleared either
+            // way, which is the half this server actually owns.
+            await identity.signOut(accessToken).catch(() => undefined);
           }
           sendJson(response, 200, { signedOut: true }, clearCookies(config.secureCookies));
-          return;
-        }
-
-        case "GET /bff/auth/oauth/start": {
-          const provider = url.searchParams.get("provider") ?? "";
-          if (!isOAuthProvider(provider)) {
-            sendJson(response, 400, {
-              code: "unknown_provider",
-              message: "that sign-in provider is not offered",
-            });
-            return;
-          }
-
-          // The verifier is generated here and never leaves this server; only its
-          // SHA-256 goes to the provider. The callback proves it holds the original.
-          const verifier = randomBytes(32).toString("base64url");
-          const challenge = createHash("sha256").update(verifier).digest("base64url");
-
-          sendRedirect(
-            response,
-            authorizeUrl({
-              supabaseUrl: config.supabaseUrl,
-              provider,
-              redirectTo: `${config.origin}/bff/auth/oauth/callback`,
-              codeChallenge: challenge,
-            }),
-            [
-              serializeCookie(names.pkce, verifier, {
-                maxAge: PKCE_MAX_AGE,
-                httpOnly: true,
-                secure: config.secureCookies,
-              }),
-            ],
-          );
-          return;
-        }
-
-        case "GET /bff/auth/oauth/callback": {
-          const code = url.searchParams.get("code");
-          const denied = url.searchParams.get("error") ?? url.searchParams.get("error_description");
-          const verifier = parseCookies(request.headers.cookie)[names.pkce];
-          // One round trip, one verifier: it is cleared on every path out, including
-          // the failures, so a replayed callback cannot reuse it.
-          const clearPkce = clearedCookie(names.pkce, config.secureCookies, true);
-
-          if (denied !== null) {
-            sendRedirect(response, "/sign-in?error=oauth_denied", [clearPkce]);
-            return;
-          }
-          if (code === null || verifier === undefined) {
-            // No verifier means the callback arrived in a different browser, or the
-            // cookie expired. Either way there is nothing to prove, so it is refused.
-            sendRedirect(response, "/sign-in?error=oauth_incomplete", [clearPkce]);
-            return;
-          }
-
-          try {
-            const session = await auth.exchangeCode(code, verifier);
-            sendRedirect(response, "/", [...sessionCookies(session, config.secureCookies), clearPkce]);
-          } catch (error) {
-            const code = error instanceof AuthError ? error.code : "oauth_failed";
-            sendRedirect(response, `/sign-in?error=${encodeURIComponent(code)}`, [clearPkce]);
-          }
           return;
         }
 
         case "POST /bff/auth/verify-email": {
           assertCsrf(request);
           const body = await readJsonBody(request);
-          const email = requireString(body, "email");
-          const token = requireString(body, "token");
-          const session = await auth.verifyEmail(email, token);
-          // Confirming is signing in: the token proves the address, so there is no
+          const session = await identity.verifyEmail({
+            email: requireString(body, "email"),
+            code: requireString(body, "code"),
+          });
+          // Confirming is signing in: the code proved the address, so there is no
           // reason to make the person type the password they just chose again.
           sendJson(
             response,
             200,
-            { user: publicUser(session.user) },
+            { user: publicUser(session) },
             sessionCookies(session, config.secureCookies),
           );
           return;
@@ -326,9 +353,11 @@ export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
         case "POST /bff/auth/resend": {
           assertCsrf(request);
           const body = await readJsonBody(request);
-          // GoTrue rate-limits this per address and answers 429; the status is
-          // passed through rather than flattened, because the page has a state for it.
-          await auth.resendConfirmation(requireString(body, "email"));
+          // The API rate-limits this per address and answers 429; the status is
+          // passed through rather than flattened, because the page has a state
+          // for it. It answers the same for an unknown address, which is why
+          // this route cannot be used to find out who has an account.
+          await identity.resendVerification(requireString(body, "email"));
           sendJson(response, 202, { sent: true });
           return;
         }
@@ -353,8 +382,10 @@ export const createBffHandler = ({ config, auth, apiFetch }: BffDeps) => {
         sendJson(response, error.status, { code: error.code, message: error.message });
         return;
       }
-      if (error instanceof AuthError) {
-        // The message is the provider's, not ours: it never contains the password.
+      if (error instanceof IdentityError) {
+        // The code and message are this server's, written per route so a refusal
+        // reads as the thing the person was doing. Neither ever carries a
+        // password, a code or a token.
         sendJson(response, error.status, { code: error.code, message: error.message });
         return;
       }

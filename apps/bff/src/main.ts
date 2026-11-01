@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
+import { createApiIdentity } from "./identity.ts";
 import { type BffConfig, createBffHandler } from "./server.ts";
-import { createGoTrue } from "./supabase.ts";
 
 const required = (name: string): string => {
   const value = process.env[name];
@@ -11,14 +11,20 @@ const required = (name: string): string => {
   return value;
 };
 
-/** The origin the browser uses. It builds the OAuth `redirect_to`, so it must be exact. */
+/** The origin the browser uses. It decides the cookie names, so it must be exact. */
 const origin = process.env.BFF_ORIGIN ?? "http://127.0.0.1:4300";
 
+/**
+ * Where the accounts live.
+ *
+ * Loopback by default, and required to be something this server can reach: the
+ * browser never talks to `apps/api`, because `apps/api` sends no CORS headers
+ * and is not meant to be a browser-facing origin.
+ */
+const apiOrigin = required("API_ORIGIN");
+
 const config: BffConfig = {
-  supabaseUrl: required("SUPABASE_URL"),
-  supabasePublishableKey: required("SUPABASE_PUBLISHABLE_KEY"),
-  apiOrigin: process.env.API_ORIGIN ?? "http://127.0.0.1:8080",
-  origin,
+  apiOrigin,
   // Secure cookies need HTTPS. Locally they are off, so the plain names are used.
   secureCookies: origin.startsWith("https://"),
   // `apps/web/dist`. `import.meta.url`, not a relative path: this file is run
@@ -26,14 +32,11 @@ const config: BffConfig = {
   staticDir: process.env.WEB_DIST ?? fileURLToPath(new URL("../../web/dist", import.meta.url)),
 };
 
-const auth = createGoTrue({
-  url: config.supabaseUrl,
-  publishableKey: config.supabasePublishableKey,
-});
+const identity = createApiIdentity({ apiOrigin });
 
 const port = Number(process.env.BFF_PORT ?? 4300);
 
-createServer(createBffHandler({ config, auth })).listen(port, "127.0.0.1", () => {
-  // Never print the key or any token: this line is the only startup output.
+createServer(createBffHandler({ config, identity })).listen(port, "127.0.0.1", () => {
+  // Never print a token: this line is the only startup output.
   process.stdout.write(`bff listening on http://127.0.0.1:${port}\n`);
 });

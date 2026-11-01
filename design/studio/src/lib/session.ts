@@ -1,23 +1,28 @@
 /**
  * The front door's half of authentication.
  *
- * Nothing here knows what Supabase is. The browser talks to `/bff/auth/*` and
- * `/bff/api/*`, which are this app's own routes; the provider, its key and its
- * token format stop at the BFF. That is why there is no `@supabase/supabase-js`
- * in this tree: a browser client exists to hold a session in JavaScript, and the
- * whole design here is that it never does.
+ * Nothing here knows where accounts live. The browser talks to `/bff/auth/*`,
+ * which are this app's own routes; the account service, its key and its token
+ * format stop at the BFF. That is why there is no identity SDK in this tree: a
+ * browser client exists to hold a session in JavaScript, and the whole design
+ * here is that it never does.
  *
  * The session itself is not stored either. It is a pair of httpOnly cookies the
  * page cannot read, so "am I signed in?" is a question only the server can
  * answer — `currentUser()` asks it.
  */
 
+/**
+ * Who is signed in.
+ *
+ * An id and nothing else, because that is all the server knows to tell: the
+ * account service hands the BFF a user id, and a page that needs the address
+ * has the one the form collected. Copying it into the session would be a second
+ * place the identity is stored and a second place it can be wrong.
+ */
 export interface SessionUser {
   readonly id: string;
-  readonly email: string;
 }
-
-export type SignUpOutcome = "signed_in" | "verification_required";
 
 /** What a failed call looks like to a page: a status, a code, and a line to show. */
 export class SessionError extends Error {
@@ -57,18 +62,28 @@ const csrfToken = (): string | null => {
   return null;
 };
 
+/**
+ * The server's codes, said the way a person reads them.
+ *
+ * These are the BFF's vocabulary, not a provider's: it writes the sentence for
+ * the thing the page was doing, because the account service refuses a wrong
+ * password and a spent code with the same flat `unauthorized` and is right to.
+ */
 const MESSAGES: Readonly<Record<string, string>> = {
   invalid_credentials: "That email and password do not match an account.",
-  email_not_confirmed: "Confirm your address first — the link is in your inbox.",
-  user_already_exists: "An account with that address already exists. Sign in instead.",
-  weak_password: "Use at least 8 characters.",
-  same_password: "Choose a password you have not used here before.",
-  over_request_rate_limit: "Too many attempts. Wait a minute and try again.",
-  over_email_send_rate_limit: "Too many emails sent. Wait a minute and try again.",
-  identity_unreachable: "The sign-in service could not be reached. Try again.",
-  otp_expired: "That code has expired. Ask for a new one.",
-  invalid_token: "That code is not right. Check it and try again.",
+  invalid_code: "That code is not right, or it has expired.",
+  weak_password: "Choose a longer password — at least 12 characters.",
+  rate_limited: "Too many attempts. Wait a minute and try again.",
   csrf_failed: "This page is out of date. Reload it and try again.",
+  identity_unreachable: "The account service could not be reached. Try again.",
+  unsupported: "Accounts are not available on this server.",
+  api_unreachable: "The server could not reach its API. Try again.",
+  no_session: "Sign in to continue.",
+  invalid_request: "Check what you entered and try again.",
+  malformed_identity: "The server answered without an identity. Try again.",
+  invalid_json: "This page sent something the server could not read. Reload it.",
+  offline: "Could not reach the server. Check your connection.",
+  unknown: "Something went wrong. Try again.",
 };
 
 const messageFor = (code: string, fallback: string): string => MESSAGES[code] ?? fallback;
@@ -82,7 +97,7 @@ const request = async (path: string, init: RequestInit = {}): Promise<Response> 
       ...init,
     });
   } catch {
-    throw new SessionError(0, "offline", "Could not reach the server. Check your connection.");
+    throw new SessionError(0, "offline", MESSAGES.offline ?? "Could not reach the server.");
   }
 };
 
@@ -100,7 +115,7 @@ const post = async (path: string, body: unknown): Promise<Response> => {
 
 const failure = async (response: Response): Promise<SessionError> => {
   let code = "unknown";
-  let message = "Something went wrong. Try again.";
+  let message = MESSAGES.unknown ?? "Something went wrong. Try again.";
   try {
     const body = (await response.json()) as { code?: unknown; message?: unknown };
     if (typeof body.code === "string") code = body.code;
@@ -130,15 +145,19 @@ export const currentUser = async (): Promise<SessionUser | null> => {
   return body.user ?? null;
 };
 
+const identityOf = async (response: Response): Promise<SessionUser> => {
+  const body = (await response.json()) as { user?: SessionUser };
+  if (body.user === undefined) {
+    throw new SessionError(502, "malformed_identity", "The server answered without an identity.");
+  }
+  return body.user;
+};
+
 export const signIn = async (email: string, password: string): Promise<SessionUser> => {
   await ensureCsrf();
   const response = await post("/bff/auth/sign-in", { email, password });
   if (!response.ok) throw await failure(response);
-  const body = (await response.json()) as { user?: SessionUser };
-  if (body.user === undefined) {
-    throw new SessionError(502, "malformed_reply", "The server answered without an identity.");
-  }
-  return body.user;
+  return identityOf(response);
 };
 
 export interface SignUpInput {
@@ -148,7 +167,16 @@ export interface SignUpInput {
   readonly lastName?: string;
 }
 
-export const signUp = async (input: SignUpInput): Promise<SignUpOutcome> => {
+/**
+ * Creates an unverified account and mails a code.
+ *
+ * It cannot return a session, and that is the design rather than a limitation:
+ * the account service creates the account unverified and refuses to mint a
+ * device until the address is proved. So the answer is always "check your
+ * inbox" — including for an address that already has an account, which is why
+ * the form cannot be used to find out who is registered.
+ */
+export const signUp = async (input: SignUpInput): Promise<void> => {
   await ensureCsrf();
   const response = await post("/bff/auth/sign-up", {
     email: input.email,
@@ -157,22 +185,17 @@ export const signUp = async (input: SignUpInput): Promise<SignUpOutcome> => {
     ...(input.lastName === undefined ? {} : { lastName: input.lastName }),
   });
   if (!response.ok) throw await failure(response);
-  const body = (await response.json()) as { status?: SignUpOutcome };
-  // Confirmations on means the provider created the user and withheld the session.
-  return body.status === "signed_in" ? "signed_in" : "verification_required";
 };
 
-export const verifyEmail = async (email: string, token: string): Promise<SessionUser> => {
+/** Spends the six-digit code. Succeeding signs the person in. */
+export const verifyEmail = async (email: string, code: string): Promise<SessionUser> => {
   await ensureCsrf();
-  const response = await post("/bff/auth/verify-email", { email, token });
+  const response = await post("/bff/auth/verify-email", { email, code });
   if (!response.ok) throw await failure(response);
-  const body = (await response.json()) as { user?: SessionUser };
-  if (body.user === undefined) {
-    throw new SessionError(502, "malformed_reply", "The server answered without an identity.");
-  }
-  return body.user;
+  return identityOf(response);
 };
 
+/** Sends the code again. Answers the same for an address with no account. */
 export const resendConfirmation = async (email: string): Promise<void> => {
   await ensureCsrf();
   const response = await post("/bff/auth/resend", { email });
@@ -189,24 +212,6 @@ export const signOut = async (): Promise<void> => {
 /** A short, human line for an unknown thrown value. */
 export const describe = (error: unknown): string =>
   error instanceof SessionError ? error.message : "Something went wrong. Try again.";
-
-/**
- * Where an OAuth sign-in starts. It is a plain link target rather than a fetch:
- * the answer is a 302 to the provider, so this has to be a real navigation.
- */
-export const OAUTH_START = "/bff/auth/oauth/start?provider=github";
-
-const OAUTH_FAILURES: Readonly<Record<string, string>> = {
-  oauth_denied: "Sign-in was cancelled at GitHub.",
-  oauth_incomplete: "That sign-in link had expired. Try again.",
-  oauth_failed: "GitHub sign-in did not complete. Try again.",
-  provider_not_enabled: "GitHub sign-in is not enabled for this project yet.",
-  identity_unreachable: "The sign-in service could not be reached. Try again.",
-};
-
-/** A message for a provider failure handed back on the query string. */
-export const oauthError = (code: string): string =>
-  OAUTH_FAILURES[code] ?? "GitHub sign-in did not complete. Try again.";
 
 /**
  * A query parameter, or `null`.

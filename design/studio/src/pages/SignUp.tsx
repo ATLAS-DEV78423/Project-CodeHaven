@@ -6,7 +6,7 @@ import { Alert } from "../ui/Alert.tsx";
 import { navigate } from "../lib/router.ts";
 import { describe, signUp } from "../lib/session.ts";
 
-const PASSWORD_MIN = 8;
+const PASSWORD_MIN = 12;
 
 export const SignUp = () => {
   const [firstName, setFirstName] = useState("");
@@ -28,14 +28,11 @@ export const SignUp = () => {
     setError(null);
     setPending(true);
     try {
-      const outcome = await signUp({ email, password, firstName, lastName });
-      if (outcome === "signed_in") {
-        // Confirmation is off for this project, so the session already exists.
-        navigate("/");
-        return;
-      }
-      // The address travels in the URL so the verification page can resend to it
-      // and survive a reload. It is not a secret; it is the person's own address.
+      await signUp({ email, password, firstName, lastName });
+      // There is no signed-in branch to take: the account is created unverified
+      // and the API mints no device until the code proves the address. The
+      // address travels in the URL so the verification page can resend to it and
+      // survive a reload. It is not a secret; it is the person's own address.
       navigate(`/verify-email?email=${encodeURIComponent(email)}`);
     } catch (thrown) {
       setError(describe(thrown));
@@ -51,7 +48,6 @@ export const SignUp = () => {
       promise="Complete these easy steps to register your account."
       title="Sign Up Account"
       subtitle="Enter your personal data to create your account."
-      socials
       footer={
         <>
           Already have an account?{" "}
@@ -92,7 +88,7 @@ export const SignUp = () => {
         <PasswordField
           label="Password"
           placeholder="Enter your password"
-          hint="Must be at least 8 characters."
+          hint="Must be at least 12 characters."
           autoComplete="new-password"
           minLength={PASSWORD_MIN}
           value={password}

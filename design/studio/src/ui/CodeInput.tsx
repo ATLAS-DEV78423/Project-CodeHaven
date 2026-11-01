@@ -1,5 +1,6 @@
 import { useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { cn } from "../lib/cn.ts";
+import { completedCode } from "./code.ts";
 
 export interface CodeInputProps {
   readonly length?: number;
@@ -17,10 +18,10 @@ export const CodeInput = ({ length = 6, onComplete, invalid = false }: CodeInput
 
   const commit = (next: string[]): void => {
     setDigits(next);
-    const code = next.join("");
-    if (code.length === length && !code.includes("")) {
-      onComplete?.(code);
-    }
+    // The completeness rule is `completedCode`'s, and it is a module of its own
+    // because this line was once wrong in a way nothing here could show.
+    const code = completedCode(next);
+    if (code !== null) onComplete?.(code);
   };
 
   const setAt = (index: number, value: string): void => {

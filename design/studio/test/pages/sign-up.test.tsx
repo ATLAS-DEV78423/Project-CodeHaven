@@ -28,7 +28,10 @@ describe("sign up", () => {
   });
 
   it("says the password rule rather than leaving it to the browser", () => {
-    expect(html).toContain("Must be at least 8 characters.");
+    // Twelve is the API's minimum, not a preference: a form that accepts ten
+    // characters and is then refused by the server wastes the person's typing.
+    expect(html).toContain("Must be at least 12 characters.");
+    expect(html).toContain('minLength="12"');
   });
 
   it("makes the vendored shimmer the submit control, not a button that cannot submit", () => {

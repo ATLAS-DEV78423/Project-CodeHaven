@@ -50,6 +50,13 @@ const isFile = async (path: string): Promise<boolean> => {
  * `normalize` collapses `..` before the join, and the prefix check is against the
  * root plus a separator so a sibling like `/dist-old` cannot pass as a child of
  * `/dist`.
+ *
+ * The root is `resolve`d first, and that is not tidiness: `resolve` returns
+ * backslashes on Windows while a configured root is very often written with
+ * forward slashes (`C:/app/dist`, which is what `WEB_DIST` looks like). Comparing
+ * the two as strings then fails on every path, and the whole bundle 404s — a
+ * failure that only appears on Windows and only with a configured root, which is
+ * exactly the deployment that has one.
  */
 export const resolveInside = (root: string, pathname: string): string | null => {
   let decoded: string;
@@ -60,8 +67,9 @@ export const resolveInside = (root: string, pathname: string): string | null => 
     return null;
   }
   if (decoded.includes("\0")) return null;
-  const candidate = resolve(join(root, normalize(decoded)));
-  return candidate === root || candidate.startsWith(root + sep) ? candidate : null;
+  const base = resolve(root);
+  const candidate = resolve(join(base, normalize(decoded)));
+  return candidate === base || candidate.startsWith(base + sep) ? candidate : null;
 };
 
 export const serveStatic = async (

@@ -4,7 +4,7 @@
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { createPostgresPorts } from "./adapters/postgres.ts";
-import { createRecordingEmailPort } from "./credentials/email.ts";
+import { createFileEmailPort, createRecordingEmailPort, createResendEmailPort, type EmailDeliveryPort } from "./credentials/email.ts";
 import { DevelopmentSeedRefused, seedDevelopment } from "./dev-seed.ts";
 import { identityPortsOf } from "./identity.ts";
 import { migrateDatabase } from "./migrate.ts";
@@ -113,6 +113,35 @@ const realtimeSecretOf = (
   return secret === undefined || secret.trim() === "" ? {} : { realtimeSecret: secret };
 };
 
+/**
+ * The delivery port, chosen by the environment.
+ *
+ * Three channels, in order of what a deployment actually wants:
+ *
+ * 1. A provider, when `RESEND_API_KEY` and `CODEHAVEN_MAIL_FROM` are both set.
+ *    This is the only one `identityPortsOf` will accept in production.
+ * 2. A directory of files, when `CODEHAVEN_MAIL_DIR` is set. A developer reads
+ *    the code out of `0001.txt`; it is a real channel, not a log.
+ * 3. The in-memory recorder, which is the default and reaches nobody. It is
+ *    enough for the seed, and for a process whose codes are never read.
+ *
+ * The order matters: a deployment that sets a provider key and forgets the
+ * sender gets the recorder rather than a half-configured provider, because a
+ * provider with no `from` is a message every recipient's server rejects.
+ */
+const emailPortOf = (env: Readonly<Record<string, string | undefined>>): EmailDeliveryPort => {
+  const apiKey = env.RESEND_API_KEY;
+  const from = env.CODEHAVEN_MAIL_FROM;
+  if (apiKey !== undefined && apiKey.trim() !== "" && from !== undefined && from.trim() !== "") {
+    return createResendEmailPort({ apiKey, from });
+  }
+  const dir = env.CODEHAVEN_MAIL_DIR;
+  if (dir !== undefined && dir.trim() !== "") {
+    return createFileEmailPort({ dir });
+  }
+  return createRecordingEmailPort();
+};
+
 /** A running API, and the one way to stop it. */
 export type StartedApi = {
   readonly url: string;
@@ -203,10 +232,10 @@ export const startApi = async (
 
   const pool = new Pool({ connectionString: databaseUrl });
 
-  // The delivery port is built once and handed to the identity group, because
-  // there is no provider yet: a code this process "sends" is recorded in this
-  // array and nowhere else. `identityPortsOf` refuses to wire it in production.
-  const email = createRecordingEmailPort();
+  // The delivery port is built once and handed to the identity group. Which one
+  // it is depends on the environment; see `emailPortOf`. In production a port
+  // that only records is refused by `identityPortsOf` before anything listens.
+  const email = emailPortOf(env);
 
   let ports: ReturnType<typeof createPostgresPorts>;
   let accountPorts: ReturnType<typeof identityPortsOf>;

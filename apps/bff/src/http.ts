@@ -6,8 +6,6 @@ export interface CookieNames {
   readonly access: string;
   readonly refresh: string;
   readonly csrf: string;
-  /** The PKCE verifier, held only for the length of one OAuth round trip. */
-  readonly pkce: string;
 }
 
 export const cookieNames = (secure: boolean): CookieNames =>
@@ -16,9 +14,8 @@ export const cookieNames = (secure: boolean): CookieNames =>
         access: "__Host-ch_at",
         refresh: "__Host-ch_rt",
         csrf: "__Host-ch_csrf",
-        pkce: "__Host-ch_pkce",
       }
-    : { access: "ch_at", refresh: "ch_rt", csrf: "ch_csrf", pkce: "ch_pkce" };
+    : { access: "ch_at", refresh: "ch_rt", csrf: "ch_csrf" };
 
 export const parseCookies = (header: string | undefined): Record<string, string> => {
   if (header === undefined) return {};

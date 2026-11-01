@@ -1200,3 +1200,142 @@ means `http://127.0.0.1:4300/bff/auth/oauth/callback` must be in **Auth → URL 
 Redirect URLs**. It is not there yet, and that cannot be verified without a GitHub account. Until it
 is added, the flow ends at GitHub. The GitHub provider itself *is* already enabled on the project —
 Supabase answers with a real client id and `scope=user:email`.
+
+## 11. The accounts moved: `apps/api` owns identity
+
+The user asked for the sign-up and sign-in forms to reach a real backend, and for the
+six-digit verification to happen on **first account creation**. Two architectures could
+have delivered that, and they pull in opposite directions:
+
+- **A hosted provider's mailer** (Supabase GoTrue) can send a code, but it only mails
+  users *it* created. It has no "send this message to my user" API.
+- **`apps/api`** already implements register → six-digit challenge → verify → session,
+  with argon2, single-use challenges, per-address rate limits and a `EmailDeliveryPort`.
+  Its mailer was a stub.
+
+Chosen: **`apps/api` owns identity.** §10.8's provider work is therefore parked, not
+extended — see §11.4.
+
+### 11.1 What the BFF became
+
+It is now a client of `apps/api`'s own auth routes (`apps/bff/src/identity.ts`), and it
+adds no rule of its own beyond the two the browser forces: a CSRF check on every state
+change, and a cookie it alone can read.
+
+| browser calls | BFF calls |
+| --- | --- |
+| `POST /bff/auth/sign-up` | `POST /v1/auth/register` |
+| `POST /bff/auth/verify-email` | `POST /v1/auth/email/verify` |
+| `POST /bff/auth/sign-in` | `POST /v1/auth/sign-in` |
+| `POST /bff/auth/resend` | `POST /v1/auth/otp/request` (`purpose: email_verification`) |
+| `GET /bff/auth/session` | `GET /v1/me`, falling back to `POST /v1/auth/refresh` |
+| `POST /bff/auth/sign-out` | `POST /v1/auth/sign-out` |
+
+Three things this bought, each of which removes a lie:
+
+1. **`sign-up` can never return a session.** The API creates the account *unverified* and
+   refuses to mint a device until the address is proved. So the answer is always
+   "check your inbox" — including for an address that already has an account, which is
+   why the form cannot be used to find out who is registered.
+2. **`currentUser()` validates instead of trusting.** A token whose lifetime is up looks
+   identical in a cookie jar; the API is the only authority, so `/bff/auth/session` asks
+   it. One round trip at boot.
+3. **A refusal reads as the thing the person was doing.** The API answers one flat
+   `unauthorized` for a wrong password, a spent code and an expired refresh token — and
+   it is right to. The *route* knows which it asked for, so `identity.ts` turns it into
+   `invalid_credentials` or `invalid_code` once, per route, instead of a page guessing.
+
+`SessionUser` is now `{ id }`. The API's session body carries a user id and no address,
+and inventing one in the BFF — a cookie it writes, a copy of what the form typed — would
+be a second place the identity is stored and a second place it can be wrong.
+
+### 11.2 Three defects found by running it, not by reading it
+
+**The static root was compared unnormalized.** `resolveInside` built the candidate with
+`resolve()` (backslashes on Windows) and compared it to `root` as given. A `WEB_DIST`
+written `C:/app/dist` therefore never prefixed the candidate, and *every* path 404'd —
+the whole bundle, on Windows only, and only for the deployment that configured a root.
+Fixed by resolving the root first; pinned by a test that passes a forward-slash root.
+
+**The six-digit row never reported a complete code.** `CodeInput` joined the boxes and
+then tested `!joined.includes("")` — and every string includes the empty string, so the
+condition was always false and `onComplete` never fired. The verify page could therefore
+never submit: six digits typed correctly produced *"Enter all six digits."* Nothing static
+could see it; a click could. The rule is now `completedCode` in `ui/code.ts`, a module of
+its own so it can be asserted without a DOM, and `vitest.config.ts` includes `.ts` as well
+as `.tsx` so the test actually runs.
+
+**The recorder was the only mailer.** A code that lands in an array is a code nobody can
+read. `credentials/email.ts` now carries three adapters behind one port:
+
+| adapter | reaches | production |
+| --- | --- | --- |
+| `createResendEmailPort` | a real inbox | **allowed** — the only one |
+| `createFileEmailPort` | `CODEHAVEN_MAIL_DIR/0001.txt` | refused |
+| `createRecordingEmailPort` | nobody | refused |
+
+The production gate is unchanged and it is why the file adapter keeps a `sent` array:
+`identityPortsOf` refuses any port that has one. A file on the server's disk is not an
+inbox, and an adapter that dodged that check would be the failure the check exists for.
+
+### 11.3 Proven, in a browser, end to end
+
+`apps/api` against live Postgres (a fresh schema), the BFF serving the built SPA, and
+`apps/web/drive-signup.mjs` driving real Chrome over CDP:
+
+```
+sign-up: {"filled":["given-name","family-name","email","new-password"],
+          "csrfVisibleToPage":true,"alert":null,
+          "path":"/verify-email?email=drive-…%40example.test","heading":"Check your inbox"}
+mail:    a six-digit code arrived for drive-…@example.test
+verify:  {"how":"paste","typed":"576923","alert":null,
+          "path":"/onboarding/workspace","heading":"Get Started with Us"}
+reload:  {"path":"/dashboard","heading":"Acme API"}
+```
+
+The reload is the part that matters: nothing in the page knows the identity, so landing on
+`/dashboard` means `GET /bff/auth/session` answered from an httpOnly cookie alone.
+
+Also proven over HTTP, with `curl` against the same two processes: sign-up → 201
+`verification_required`; the mail file carrying the code; verify → 200 with a user id and
+both session cookies; `/bff/api/me` → `{"userId":…,"workspaceId":null,"workspaces":[]}`
+with the bearer taken from the cookie; sign-out → 200 and the next session read → 401.
+
+And in `apps/api/test/adapters/postgres-identity-live.test.ts`, against real Postgres:
+register → read the code the delivery port carried → verify → `/v1/me` → replay refused →
+sign-in mints a *second* device → refresh rotates the pair and the old token is refused →
+sign-out revokes and the access token stops working. Plus: a second registration for the
+same address answers identically and mails nothing; a re-sent code supersedes the first; a
+re-send for an unknown address mails nothing.
+
+### 11.4 What this cost, stated plainly
+
+**GitHub sign-in is gone, and the button with it.** `apps/api` has no GitHub route, and
+the callback minted a *Supabase* session — which the BFF no longer reads. A button whose
+link cannot complete is the same lie as the Google button that had no handler. `supabase.ts`,
+the two `/bff/auth/oauth/*` routes, the PKCE cookie, `OAUTH_START` and `oauthError` are
+deleted; §10.8's working PKCE implementation is in `a9fe02f3` if it is wanted back.
+
+Bringing it back is a real design, not a restore: either `apps/api` grows a GitHub
+exchange of its own (its client secret lives there), or the BFF gets a federated-identity
+endpoint that swaps a provider-verified address for an `apps/api` session. The second is a
+"trust me, this email is verified" route, which is where bugs become account takeovers — it
+needs an ADR, not an afternoon.
+
+**Passwords are now at least twelve characters**, because the API's rule is twelve and a
+form that accepts ten and is then refused wastes the person's typing. The BFF mirrors the
+length only; the API's trivially-weak list stays the API's, and a refusal from it arrives
+as `invalid_request` — one message for "too short" and "too common", which is the most the
+route can honestly say.
+
+### 11.5 Still not solved
+
+- **No provider is configured**, so in a default checkout a code reaches a file or an
+  array. `RESEND_API_KEY` + `CODEHAVEN_MAIL_FROM` is the switch; nothing else changes.
+- **`apps/api` still sends no CORS headers.** The BFF proxy is the only way in, which is
+  the design — but it means a browser cannot call the API directly, ever.
+- **The Supabase project is now unused at runtime.** The MCP stays read-only; the
+  `mcp.json` entry is unchanged.
+- **The 54 Windows test failures** are unchanged and are not from this work: 37 in
+  `apps/local-agent-bridge` and 17 in `apps/desktop-extension`, all `EACCES`/`EPERM` on
+  Unix sockets and POSIX modes. `apps/api` and `apps/bff` are at **0**.
