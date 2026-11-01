@@ -6,6 +6,15 @@ export interface CookieNames {
   readonly access: string;
   readonly refresh: string;
   readonly csrf: string;
+  /**
+   * The PKCE verifier, held for the length of one provider round trip.
+   *
+   * It is a cookie rather than a server-side map for the reason the rest of this
+   * design is: there is one process and no shared store, and a cookie the page
+   * cannot read is exactly the guarantee PKCE needs — the browser receives a code
+   * it has no way to spend.
+   */
+  readonly pkce: string;
 }
 
 export const cookieNames = (secure: boolean): CookieNames =>
@@ -14,8 +23,9 @@ export const cookieNames = (secure: boolean): CookieNames =>
         access: "__Host-ch_at",
         refresh: "__Host-ch_rt",
         csrf: "__Host-ch_csrf",
+        pkce: "__Host-ch_pkce",
       }
-    : { access: "ch_at", refresh: "ch_rt", csrf: "ch_csrf" };
+    : { access: "ch_at", refresh: "ch_rt", csrf: "ch_csrf", pkce: "ch_pkce" };
 
 export const parseCookies = (header: string | undefined): Record<string, string> => {
   if (header === undefined) return {};

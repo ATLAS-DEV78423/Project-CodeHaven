@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -6,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { type ApiSession, IdentityError, type IdentityPort } from "../src/identity.ts";
-import { type BffConfig, createBffHandler } from "../src/server.ts";
+import { type BffConfig, createBffHandler, type ProviderDeps } from "../src/server.ts";
+import { AuthError, type OAuthPort } from "../src/supabase.ts";
 
 const SESSION: ApiSession = {
   userId: "user-1",
@@ -30,6 +32,7 @@ const start = async (
   identity: Partial<IdentityPort>,
   apiFetch?: typeof globalThis.fetch,
   staticDir?: string,
+  provider?: ProviderDeps,
 ): Promise<Harness> => {
   const calls: string[] = [];
   const received: unknown[][] = [];
@@ -43,6 +46,7 @@ const start = async (
     me: async () => "user-1",
     signOut: async () => undefined,
     resendVerification: async () => undefined,
+    federate: async () => SESSION,
   };
 
   // Every port call is recorded, including one a test replaced: the recording
@@ -63,6 +67,9 @@ const start = async (
 
   const config: BffConfig = {
     apiOrigin: "http://api.invalid",
+    // The redirect_to is built from this, so it must be the origin a test can
+    // assert on without the port the harness happened to get.
+    origin: "http://bff.invalid",
     secureCookies: false,
     staticDir: staticDir ?? null,
   };
@@ -74,7 +81,12 @@ const start = async (
   };
 
   const server: Server = createServer(
-    createBffHandler({ config, identity: port, apiFetch: wrapped }),
+    createBffHandler({
+      config,
+      identity: port,
+      apiFetch: wrapped,
+      ...(provider === undefined ? {} : { provider }),
+    }),
   );
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port: bound } = server.address() as AddressInfo;
@@ -636,6 +648,241 @@ describe("serving the app", () => {
     const response = await fetch(`${harness.url}/..%2f..%2fpackage.json`);
 
     assert.equal(response.status, 404);
+  });
+});
+
+describe("the provider hand-off", () => {
+  /** The cookie a person's browser would keep between start and callback. */
+  const pkceOf = (setCookies: readonly string[]): string => {
+    const line = setCookies.find((cookie) => cookie.startsWith("ch_pkce="));
+    assert.ok(line, "expected a pkce cookie");
+    return decodeURIComponent(line.slice("ch_pkce=".length, line.indexOf(";")));
+  };
+
+  const startOf = (url: string): Promise<Response> =>
+    fetch(`${url}/bff/auth/oauth/start?provider=github`, { redirect: "manual" });
+
+  const callbackOf = (
+    url: string,
+    query: string,
+    cookie?: string,
+  ): Promise<Response> =>
+    fetch(`${url}/bff/auth/oauth/callback${query}`, {
+      redirect: "manual",
+      ...(cookie === undefined ? {} : { headers: { cookie } }),
+    });
+
+  const providerWith = (auth: OAuthPort): ProviderDeps => ({
+    supabaseUrl: "https://supabase.invalid",
+    supabasePublishableKey: "sb_publishable_test",
+    auth,
+  });
+
+  it("sends the browser to the provider with a challenge and keeps the verifier", async () => {
+    const harness = await start({}, undefined, undefined, providerWith({
+      exchangeCode: async () => ({ email: "dev@codehaven.dev" }),
+    }));
+
+    const response = await startOf(harness.url);
+    assert.equal(response.status, 302);
+
+    const location = new URL(response.headers.get("location") ?? "");
+    assert.equal(location.origin, "https://supabase.invalid");
+    assert.equal(location.pathname, "/auth/v1/authorize");
+    assert.equal(location.searchParams.get("provider"), "github");
+    assert.equal(
+      location.searchParams.get("redirect_to"),
+      "http://bff.invalid/bff/auth/oauth/callback",
+    );
+    // s256, not `plain`: the challenge must be a digest, so the URL alone is
+    // useless to anyone who reads it.
+    assert.equal(location.searchParams.get("code_challenge_method"), "s256");
+
+    const cookies = cookiesFrom(response);
+    const stored = pkceOf(cookies);
+    // The provider is written beside the verifier, so the callback names the
+    // provider from what this server set rather than from what it was told.
+    const [provider, verifier] = stored.split(".");
+    assert.equal(provider, "github");
+    assert.ok(verifier !== undefined);
+
+    const expected = createHash("sha256").update(verifier).digest("base64url");
+    assert.equal(location.searchParams.get("code_challenge"), expected);
+    // GoTrue refuses a challenge below 43 characters, so a shorter verifier is
+    // a sign-in that fails at the provider with a validation error.
+    assert.ok(verifier.length >= 43 && verifier.length <= 128);
+
+    const pkce = cookies.find((cookie) => cookie.startsWith("ch_pkce="));
+    assert.ok(pkce?.toLowerCase().includes("httponly"));
+  });
+
+  it("refuses a provider it does not offer, before any redirect", async () => {
+    const harness = await start({}, undefined, undefined, providerWith({
+      exchangeCode: async () => ({ email: "dev@codehaven.dev" }),
+    }));
+
+    const response = await fetch(`${harness.url}/bff/auth/oauth/start?provider=google`, {
+      redirect: "manual",
+    });
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), {
+      code: "unknown_provider",
+      message: "that sign-in provider is not offered",
+    });
+  });
+
+  it("says so when the deployment has no provider", async () => {
+    const harness = await start({});
+
+    const started = await startOf(harness.url);
+    assert.equal(started.status, 302);
+    assert.equal(started.headers.get("location"), "/sign-in?error=oauth_unavailable");
+
+    const callback = await callbackOf(harness.url, "?code=abc");
+    assert.equal(callback.status, 302);
+    assert.equal(callback.headers.get("location"), "/sign-in?error=oauth_unavailable");
+  });
+
+  it("exchanges the code, then mints a session for the address it confirmed", async () => {
+    const exchanges: Array<readonly [string, string]> = [];
+    const federated: unknown[] = [];
+    const harness = await start(
+      {
+        federate: async (input) => {
+          federated.push(input);
+          return SESSION;
+        },
+      },
+      undefined,
+      undefined,
+      providerWith({
+        exchangeCode: async (code, verifier) => {
+          exchanges.push([code, verifier]);
+          return { email: "dev@codehaven.dev" };
+        },
+      }),
+    );
+
+    const started = await startOf(harness.url);
+    const stored = pkceOf(cookiesFrom(started));
+    const verifier = stored.slice(stored.indexOf(".") + 1);
+
+    const response = await callbackOf(
+      harness.url,
+      "?code=the-auth-code",
+      `ch_pkce=${encodeURIComponent(stored)}`,
+    );
+
+    // The code and the verifier are spent together, which is what binds the
+    // callback to the browser that began it.
+    assert.deepEqual(exchanges, [["the-auth-code", verifier]]);
+    // The API is told the address and the provider — never a Supabase token.
+    assert.deepEqual(federated, [{ email: "dev@codehaven.dev", provider: "github" }]);
+
+    assert.equal(response.status, 302);
+    // `/` is the resolver, the same destination a password sign-in uses.
+    assert.equal(response.headers.get("location"), "/");
+
+    const cookies = cookiesFrom(response);
+    assert.ok(cookies.some((cookie) => cookie.startsWith("ch_at=")));
+    assert.ok(cookies.some((cookie) => cookie.startsWith("ch_rt=")));
+    // The verifier is one round trip's worth of state, and this was the trip.
+    const cleared = cookies.find((cookie) => cookie.startsWith("ch_pkce="));
+    assert.ok(cleared?.includes("Max-Age=0"));
+  });
+
+  it("clears the verifier on every way out, including the failures", async () => {
+    const harness = await start({}, undefined, undefined, providerWith({
+      exchangeCode: async () => ({ email: "dev@codehaven.dev" }),
+    }));
+
+    const cases: ReadonlyArray<{
+      readonly query: string;
+      readonly cookie?: string;
+      readonly expected: string;
+    }> = [
+      { query: "?error=access_denied", expected: "/sign-in?error=oauth_denied" },
+      // No verifier: the callback arrived in another browser, or the cookie aged out.
+      { query: "?code=abc", expected: "/sign-in?error=oauth_incomplete" },
+      { query: "?code=abc", cookie: "ch_pkce=github.", expected: "/sign-in?error=oauth_incomplete" },
+      // A provider this server never offered, even though the cookie is shaped right.
+      { query: "?code=abc", cookie: "ch_pkce=google.abc", expected: "/sign-in?error=oauth_incomplete" },
+    ];
+
+    for (const item of cases) {
+      const response = await callbackOf(harness.url, item.query, item.cookie);
+      assert.equal(response.status, 302, item.expected);
+      assert.equal(response.headers.get("location"), item.expected);
+      const cleared = cookiesFrom(response).find((cookie) => cookie.startsWith("ch_pkce="));
+      assert.ok(cleared?.includes("Max-Age=0"), item.expected);
+    }
+  });
+
+  it("turns the account-takeover refusal into the sentence the person needs", async () => {
+    const harness = await start(
+      {
+        federate: async () => {
+          throw new IdentityError(
+            409,
+            "credential_exists",
+            "That address already has a password. Sign in with it instead.",
+          );
+        },
+      },
+      undefined,
+      undefined,
+      providerWith({ exchangeCode: async () => ({ email: "dev@codehaven.dev" }) }),
+    );
+
+    const started = await startOf(harness.url);
+    const stored = pkceOf(cookiesFrom(started));
+    const response = await callbackOf(
+      harness.url,
+      "?code=abc",
+      `ch_pkce=${encodeURIComponent(stored)}`,
+    );
+
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("location"), "/sign-in?error=credential_exists");
+    // No session was minted: the refusal is the whole answer.
+    const cookies = cookiesFrom(response);
+    assert.equal(cookies.some((cookie) => cookie.startsWith("ch_at=")), false);
+  });
+
+  it("does not mint a session from a provider that confirmed no address", async () => {
+    const federated: unknown[] = [];
+    const harness = await start(
+      {
+        federate: async (input) => {
+          federated.push(input);
+          return SESSION;
+        },
+      },
+      undefined,
+      undefined,
+      providerWith({
+        exchangeCode: async () => {
+          throw new AuthError(
+            502,
+            "unconfirmed_identity",
+            "the identity provider did not confirm an email address",
+          );
+        },
+      }),
+    );
+
+    const started = await startOf(harness.url);
+    const stored = pkceOf(cookiesFrom(started));
+    const response = await callbackOf(
+      harness.url,
+      "?code=abc",
+      `ch_pkce=${encodeURIComponent(stored)}`,
+    );
+
+    assert.equal(response.headers.get("location"), "/sign-in?error=unconfirmed_identity");
+    // The API was never asked: an address nobody confirmed is not an assertion.
+    assert.deepEqual(federated, []);
   });
 });
 

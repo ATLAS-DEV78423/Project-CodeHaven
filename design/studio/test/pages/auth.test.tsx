@@ -20,15 +20,31 @@ describe("the auth routes", () => {
     expect(html).toContain("/sign-in/code");
   });
 
-  it("offers no provider button at all", () => {
-    // The account lives in this project's own API now: registration writes a row
-    // and mails a six-digit code, and nothing exchanges a GitHub token for a
-    // session. A button here would be a link to a route that cannot complete —
-    // the same lie as the Google button that had no handler, only longer-lived.
+  it("offers GitHub as a real link, and nothing else", () => {
+    // The account is still this project's own — registration writes a row and
+    // mails a code — but GitHub now ends in one: the provider proves the
+    // address and the BFF mints an `apps/api` session from it (ADR-0010). The
+    // link is `data-native` because its answer is a 302 to GitHub, which the
+    // client router must not intercept.
     for (const html of [renderToHtml(<SignIn />), renderToHtml(<SignUp />)]) {
-      expect(html).not.toContain("Continue with GitHub");
-      expect(html).not.toContain("oauth/start");
+      expect(html).toContain("Continue with GitHub");
+      expect(html).toContain("/bff/auth/oauth/start?provider=github");
+      expect(html).toContain("data-native");
+      // Still no Google: a provider that is not configured is not offered.
       expect(html).not.toContain("Google");
+    }
+  });
+
+  it("offers no provider on the pages that are not a way in", () => {
+    // A provider button on the verification page would be a second, different
+    // way to sign in that skips the code this page exists to collect.
+    for (const html of [
+      renderToHtml(<VerifyEmail />),
+      renderToHtml(<ForgotPassword />),
+      renderToHtml(<ResetPassword />),
+      renderToHtml(<Invite />),
+    ]) {
+      expect(html).not.toContain("Continue with GitHub");
     }
   });
 

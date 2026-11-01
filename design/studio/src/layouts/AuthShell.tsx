@@ -2,8 +2,46 @@ import type { ReactNode } from "react";
 import { motion } from "motion/react";
 import { BorderBeam } from "../components/magicui/border-beam.tsx";
 import { Stepper } from "../components/reactbits/Stepper.tsx";
+import { OAUTH_START } from "../lib/session.ts";
 import { prefersReducedMotion } from "../system/motion.ts";
 import { Wordmark } from "../ui/Wordmark.tsx";
+
+const GithubGlyph = () => (
+  <svg aria-hidden width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+  </svg>
+);
+
+/**
+ * One provider, and it is a real link.
+ *
+ * `data-native` because the answer to this URL is a 302 to GitHub: the client
+ * router would otherwise intercept it and nothing would leave the page.
+ *
+ * The link is the same whether or not the deployment has a provider configured.
+ * That is deliberate: the page cannot ask, and a probe route existing only to
+ * decide whether to draw a button is a second source of truth about a capability
+ * the redirect already reports — an unconfigured server answers this click with
+ * `/sign-in?error=oauth_unavailable`, which the page renders as a sentence.
+ */
+const Socials = () => (
+  <a
+    href={OAUTH_START}
+    data-native
+    className="ring-focus mt-6 inline-flex h-[46px] w-full items-center justify-center gap-2 rounded-[10px] border border-line bg-ink-800 text-[13px] text-fg transition-colors hover:border-line-2 hover:bg-ink-770"
+  >
+    <GithubGlyph />
+    Continue with GitHub
+  </a>
+);
+
+const Divider = () => (
+  <div className="my-5 flex items-center gap-3" aria-hidden>
+    <span className="h-px flex-1 bg-line" />
+    <span className="text-[12px] text-fg-4">Or</span>
+    <span className="h-px flex-1 bg-line" />
+  </div>
+);
 
 export interface AuthShellProps {
   /** Omitted when the journey is not one of the three onboarding steps. */
@@ -12,6 +50,8 @@ export interface AuthShellProps {
   readonly promise: string;
   readonly title: string;
   readonly subtitle: string;
+  /** The provider row, on the pages where signing in through GitHub is offered. */
+  readonly socials?: boolean;
   /** Opt in to the travelling edge light. Off everywhere it is not asked for. */
   readonly beam?: boolean;
   readonly children: ReactNode;
@@ -22,10 +62,10 @@ export interface AuthShellProps {
  * The split card from the reference: gradient panel carrying brand and progress,
  * quiet panel carrying the task. One component, every auth and onboarding page.
  *
- * There is no provider button. The account lives in this project's own API —
- * registration writes a row and mails a code — so a "continue with GitHub" link
- * would have nothing to continue to. An absent button is honest; a button that
- * cannot complete is not.
+ * The provider row exists because the account it lands in is this project's own:
+ * GitHub proves the address, Supabase finishes the handshake, and the BFF mints
+ * an `apps/api` session from that address (ADR-0010). There is still no Google
+ * button — a provider that is not configured is not offered.
  */
 export const AuthShell = ({
   step,
@@ -33,6 +73,7 @@ export const AuthShell = ({
   promise,
   title,
   subtitle,
+  socials = false,
   beam = false,
   children,
   footer,
@@ -66,6 +107,13 @@ export const AuthShell = ({
 
           <h2 className="text-center text-[27px] font-semibold tracking-[-0.02em] text-fg">{title}</h2>
           <p className="mt-2 text-center text-[13px] leading-relaxed text-fg-3">{subtitle}</p>
+
+          {socials && (
+            <>
+              <Socials />
+              <Divider />
+            </>
+          )}
 
           {children}
 

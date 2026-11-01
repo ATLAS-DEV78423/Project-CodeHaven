@@ -236,9 +236,11 @@ state, role, and counts.
 │  ┌────────────────────────┬─────────────────────────────┐│
 │  │  gradient panel 55%    │   form panel 45%            ││
 │  │  mark + wordmark       │   h1 + one line             ││
-│  │  display headline      │   fields                    ││
-│  │  one sentence          │   primary button            ││
-│  │  stepper (3)           │   footer link               ││
+│  │  display headline      │   GitHub link (sign-in/up)  ││
+│  │  one sentence          │   — or divider —            ││
+│  │  stepper (3)           │   fields                    ││
+│  │                        │   primary button            ││
+│  │                        │   footer link               ││
 │  └────────────────────────┴─────────────────────────────┘│
 └──────────────────────────────────────────────────────────┘
 ```
@@ -249,6 +251,10 @@ state, role, and counts.
 - Gradient panel: `40px` padding, content vertically centred, `max-width: 300px` for the sentence.
 - Form panel: `48px` horizontal padding, content centred in a `380px` column, `--card` background.
 - The form panel scrolls independently when the viewport is short; the gradient panel does not.
+- The provider row is one link, `46px`, full column width, `--ink-800` with a `1px --line` border and a
+  16px mark; it sits above an `Or` divider and only on the two pages that are a way in (sign-in,
+  sign-up). It is `data-native`: the answer to its `href` is a 302 to the provider, so the client
+  router must let the browser leave.
 
 ---
 

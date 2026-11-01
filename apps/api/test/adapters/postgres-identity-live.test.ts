@@ -35,6 +35,9 @@ const MIGRATIONS_DIR = path.join(import.meta.dirname, "../../../../packages/db/m
 /** Long enough for `identityPortsOf`; the value itself is never asserted on. */
 const HMAC_KEY = "postgres-identity-live-hmac-key-0123456789";
 
+/** The peer key the federated route compares against (ADR-0010). */
+const FEDERATION_KEY = "postgres-identity-live-federation-key-0123456789";
+
 const PASSWORD = "a perfectly ordinary passphrase";
 
 let pool: Pool | undefined;
@@ -124,6 +127,9 @@ const startApi = async (t: TestContext): Promise<Api> => {
       email: mail,
       hmacKey: HMAC_KEY,
     },
+    // On, so the federated route is reachable: absent it answers `unsupported`,
+    // which is the server's rule for a key nobody configured.
+    federationKey: FEDERATION_KEY,
   });
 
   await new Promise<void>((resolve) => {
@@ -319,4 +325,113 @@ test("a re-sent code for an address with no account mails nothing", { skip: SKIP
   assert.equal(resent.status, 200);
   assert.deepEqual(resent.body, { requested: true });
   assert.equal(api.mail.sent.length, 0);
+});
+
+test("a federated sign-in creates a verified account with no credential", { skip: SKIP_REASON }, async (t) => {
+  const api = await startApi(t);
+  const email = addressFor();
+
+  const federated = await postJson(
+    `${api.baseUrl}/v1/auth/federated`,
+    { email, provider: "github" },
+    FEDERATION_KEY,
+  );
+  assert.equal(federated.status, 200);
+  const session = asSession(federated.body);
+  assert.equal(session.workspaceId, null);
+  assert.equal(session.role, null);
+
+  // The session is a real one against the real store, not just a body that
+  // parses: `/v1/me` reads the device and the user from Postgres.
+  const me = await getJson(`${api.baseUrl}/v1/me`, session.accessToken);
+  assert.equal(me.status, 200);
+  assert.equal((me.body as { userId?: unknown }).userId, session.userId);
+
+  // The two facts the route is responsible for, read from the tables rather
+  // than from the response: the address is verified, and there is no password.
+  const users = await db().query<{ email_verified_at: Date | null }>(
+    "select email_verified_at from users where id = $1",
+    [session.userId],
+  );
+  assert.equal(users.rowCount, 1);
+  assert.notEqual(users.rows[0]?.email_verified_at ?? null, null);
+
+  const credentials = await db().query<{ count: string }>(
+    "select count(*)::text as count from account_credentials where user_id = $1",
+    [session.userId],
+  );
+  assert.equal(credentials.rows[0]?.count, "0");
+
+  // No code was issued and nothing was mailed: the provider's confirmation is
+  // the proof a six-digit code would otherwise have carried.
+  assert.equal(api.mail.sent.length, 0);
+
+  // A second visit is the same account on a second device.
+  const again = await postJson(
+    `${api.baseUrl}/v1/auth/federated`,
+    { email, provider: "github" },
+    FEDERATION_KEY,
+  );
+  assert.equal(again.status, 200);
+  const second = asSession(again.body);
+  assert.equal(second.userId, session.userId);
+  assert.notEqual(second.deviceId, session.deviceId);
+});
+
+test("a federated sign-in for an address that holds a password is refused", { skip: SKIP_REASON }, async (t) => {
+  const api = await startApi(t);
+  const email = addressFor();
+
+  // An ordinary registration, verified with the code — the account a person
+  // owns, with a password only they know.
+  const registered = await postJson(`${api.baseUrl}/v1/auth/register`, { email, password: PASSWORD });
+  assert.equal(registered.status, 201);
+  const verified = await postJson(`${api.baseUrl}/v1/auth/email/verify`, {
+    email,
+    code: codeFromMail(api.mail, 0),
+  });
+  assert.equal(verified.status, 200);
+  const owner = asSession(verified.body);
+
+  // The assertion is genuine and still refused: this is the account-takeover
+  // guard. Minting a session here would hand the caller an account somebody
+  // else holds a password for.
+  const refused = await postJson(
+    `${api.baseUrl}/v1/auth/federated`,
+    { email, provider: "github" },
+    FEDERATION_KEY,
+  );
+  assert.equal(refused.status, 409);
+  assert.deepEqual(refused.body, {
+    code: "conflict",
+    message: "this address already has a password; sign in with it",
+  });
+
+  // Nothing changed: one account, one credential, and the password still works.
+  const count = await db().query<{ count: string }>(
+    "select count(*)::text as count from account_credentials where user_id = $1",
+    [owner.userId],
+  );
+  assert.equal(count.rows[0]?.count, "1");
+  const signedIn = await postJson(`${api.baseUrl}/v1/auth/sign-in`, { email, password: PASSWORD });
+  assert.equal(signedIn.status, 200);
+  assert.equal(asSession(signedIn.body).userId, owner.userId);
+});
+
+test("the federated route is closed without the key", { skip: SKIP_REASON }, async (t) => {
+  const api = await startApi(t);
+  const body = { email: addressFor(), provider: "github" };
+
+  const absent = await postJson(`${api.baseUrl}/v1/auth/federated`, body);
+  const wrong = await postJson(`${api.baseUrl}/v1/auth/federated`, body, `${FEDERATION_KEY}x`);
+  for (const answer of [absent, wrong]) {
+    assert.equal(answer.status, 401);
+  }
+
+  // Nothing was created by either attempt.
+  const users = await db().query<{ count: string }>(
+    "select count(*)::text as count from users where email = $1",
+    [body.email],
+  );
+  assert.equal(users.rows[0]?.count, "0");
 });

@@ -48,6 +48,7 @@ export const SignUp = () => {
       promise="Complete these easy steps to register your account."
       title="Sign Up Account"
       subtitle="Enter your personal data to create your account."
+      socials
       footer={
         <>
           Already have an account?{" "}

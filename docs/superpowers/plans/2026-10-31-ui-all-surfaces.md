@@ -1310,7 +1310,9 @@ re-send for an unknown address mails nothing.
 
 ### 11.4 What this cost, stated plainly
 
-**GitHub sign-in is gone, and the button with it.** `apps/api` has no GitHub route, and
+**GitHub sign-in is gone, and the button with it.** *(Superseded by §12: it is back, through
+a federated assertion. The reasoning below is why it took a route and an ADR rather than a
+restore.)* `apps/api` has no GitHub route, and
 the callback minted a *Supabase* session — which the BFF no longer reads. A button whose
 link cannot complete is the same lie as the Google button that had no handler. `supabase.ts`,
 the two `/bff/auth/oauth/*` routes, the PKCE cookie, `OAUTH_START` and `oauthError` are
@@ -1339,3 +1341,100 @@ route can honestly say.
 - **The 54 Windows test failures** are unchanged and are not from this work: 37 in
   `apps/local-agent-bridge` and 17 in `apps/desktop-extension`, all `EACCES`/`EPERM` on
   Unix sockets and POSIX modes. `apps/api` and `apps/bff` are at **0**.
+
+## 12. GitHub sign-in came back, and it is not the old one
+
+The user asked for the button to be connected to the GitHub method enabled on Supabase. §11
+had deleted that button for a reason — the callback minted a *Supabase* session, and after §11
+the BFF reads `apps/api` sessions — so the work was a bridge, not a restore.
+
+### 12.1 The two halves, and why they do not meet on their own
+
+GitHub's client secret and the OAuth handshake live in Supabase's GoTrue; it is the only party
+here that speaks GitHub's protocol, and it finishes by handing the BFF an address GitHub has
+confirmed. That address is a fact about the *provider*. `apps/api` cannot verify it and must
+not trust a caller who asserts it.
+
+`docs/adr/ADR-0010-a-federated-session-is-a-peers-assertion.md` decides how they meet:
+`POST /v1/auth/federated` mints a user-scoped session for an email on the assertion of a peer
+holding `CODEHAVEN_FEDERATION_KEY` (≥32 chars, `timingSafeEqual`, key travels as the bearer).
+Absent key ⇒ `unsupported`, the same convention as the OTP HMAC key.
+
+| the account | what happens | why |
+| --- | --- | --- |
+| does not exist | create it **verified**, with no credential, mint a session | the provider proved the address |
+| exists, no credential | mint a session | only this route creates such an account |
+| exists, **has a credential** | refuse `409 conflict` | otherwise this route is account takeover |
+
+The third row is the whole design. Without it an attacker registers `victim@example.com` with a
+password, the victim later clicks "Continue with GitHub", and the session they receive is the
+attacker's account — which the attacker still holds a password for. The refusal is actionable
+("that address already has a password; sign in with it"), and it is tested against real
+Postgres, not only against memory ports.
+
+### 12.2 What the browser does
+
+```
+click → /bff/auth/oauth/start?provider=github
+      → 302 GoTrue /auth/v1/authorize (PKCE s256, ch_pkce = "github.<verifier>", httpOnly, 600s)
+      → 302 github.com/login/oauth/authorize?scope=user:email
+      → … the person signs in …
+      → /bff/auth/oauth/callback?code=…
+      → GoTrue /auth/v1/token?grant_type=pkce  (code + verifier)
+      → POST /v1/auth/federated {email, provider}  (the peer's key)
+      → 302 /  + ch_at, ch_rt, ch_pkce cleared
+```
+
+Three details are load-bearing:
+
+1. **The Supabase session is discarded.** The exchange returns an access token and a refresh
+   token; neither is kept. The browser would have to carry them and `apps/api` would not accept
+   them, so the only thing that crosses the boundary is the address.
+2. **The provider travels in the PKCE cookie**, not in the callback URL. The callback has to
+   name a provider to `apps/api`, and a query parameter it trusted would be a provider the
+   caller chose. Base64url has no `.`, so `provider.verifier` splits unambiguously, and the
+   closed set is checked again on the way back.
+3. **`data-native` on the link.** The answer to the start URL is a 302; without the router
+   opt-out the client would `pushState` and nothing would leave the page — silently.
+
+### 12.3 Proven, and what is not
+
+Live, against a running `apps/api` (real Postgres) and a running BFF with the real Supabase
+project configured:
+
+```
+GET /bff/auth/oauth/start?provider=github
+  302 → https://<project>.supabase.co/auth/v1/authorize?provider=github
+        &redirect_to=http%3A%2F%2F127.0.0.1%3A4300%2Fbff%2Fauth%2Foauth%2Fcallback
+        &code_challenge=<43 chars>&code_challenge_method=s256
+  set-cookie: ch_pkce=github.<43 chars>; HttpOnly; Max-Age=600
+that URL → 302 https://github.com/login/oauth/authorize?client_id=Ov23…&scope=user:email
+click in Chrome (apps/web/drive-github.mjs)
+  link: {"path":"/sign-in","found":true,"native":true,
+         "href":"/bff/auth/oauth/start?provider=github"}
+  after click: https://github.com/login?client_id=Ov23…&return_to=%2Flogin%2Foauth%2Fauthorize…
+callback refusals, over HTTP: ?error=access_denied → /sign-in?error=oauth_denied
+                               ?code=… with no cookie → /sign-in?error=oauth_incomplete
+                               ch_pkce=google.abc    → /sign-in?error=oauth_incomplete
+```
+
+The bridge itself, with only GoTrue stubbed (the exchange is the one step a script cannot do —
+it needs a GitHub account) and everything else real: a temporary handler against the live
+`apps/api` produced `callback → 302 /` with both session cookies, `GET /bff/auth/session` →
+`{"user":{"id":"a6bb52eb-…"}}`, and `GET /bff/api/me` through the proxy →
+`{"userId":"a6bb52eb-…","workspaceId":null,"workspaces":[]}`. The address it asserted was
+`bridge-1793523020969@example.test`, created in Postgres by that call.
+
+**Not proven: the return leg from GitHub.** Supabase redirects to `redirect_to`, so
+`http://127.0.0.1:4300/bff/auth/oauth/callback` has to be in Supabase → Auth → URL
+Configuration → Redirect URLs, and completing the round trip needs a GitHub account. That is a
+dashboard action, and it is the one thing left between this code and a person signed in.
+
+### 12.4 Gates
+
+`apps/api` 579 tests (3 new federated route tests over memory ports, 3 live over Postgres,
+plus `federationKeyOf`), `apps/bff` 69 (7 provider hand-off, 9 GoTrue client, 4 federated
+bridge), studio 87, both typechecks clean, `biome check` clean. The 14 `tests/integration/bridge`
+failures are unchanged and unrelated: those tests spawn `apps/local-agent-bridge`, which binds a
+Unix socket and `chmod`s a directory — POSIX-only, on a Windows machine.
+

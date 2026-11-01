@@ -1,7 +1,7 @@
 // TypeScript 6 no longer auto-includes @types packages, and this package's tsconfig does
 // not opt into them; reference them here so node:http and Buffer resolve.
 /// <reference types="node" />
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { authorize } from "@codehaven/collaboration-domain";
 import {
@@ -296,6 +296,15 @@ const OTP_REQUEST_RATE_LIMIT: RateLimitConfig = { windowMs: 60 * 60 * 1000, limi
 const RESET_REQUEST_RATE_LIMIT: RateLimitConfig = { windowMs: 60 * 60 * 1000, limit: 5 };
 
 /**
+ * Federated sign-ins are throttled per address, like sign-in itself.
+ *
+ * The caller holds the federation key, so this is not an anti-abuse
+ * boundary against strangers — it bounds a loop in a trusted peer and
+ * keeps one address from minting devices without limit.
+ */
+const FEDERATION_RATE_LIMIT: RateLimitConfig = { windowMs: 60 * 1000, limit: 20 };
+
+/**
  * The one message every identity throttle produces.
  *
  * It names no route and no account state: a throttled register, a
@@ -335,6 +344,16 @@ export type ApiServerOptions = {
   readonly invitationPorts?: InvitationPorts;
   readonly workspacePorts?: WorkspacePorts;
   readonly accountPorts?: AccountPorts;
+  /**
+   * The shared key a trusted peer presents to mint a federated session
+   * (ADR-0010).
+   *
+   * Absent means the route answers `unsupported`, which is the same rule the
+   * HMAC key follows: a deployment that has not decided who its trusted peers
+   * are does not get a route that mints sessions on an assertion. It is a
+   * secret, so it is never echoed, never logged, and never stored.
+   */
+  readonly federationKey?: string;
   /**
    * The CP3 session surface.
    *
@@ -424,6 +443,7 @@ export type ApiServerOptions = {
     readonly register?: RateLimitConfig;
     readonly otpRequest?: RateLimitConfig;
     readonly resetRequest?: RateLimitConfig;
+    readonly federated?: RateLimitConfig;
   };
 };
 
@@ -700,6 +720,56 @@ const parseOtpVerify = (
     return undefined;
   }
   return { email, code: record.code, purpose: record.purpose };
+};
+
+/**
+ * The providers a federated sign-in may name (ADR-0010).
+ *
+ * A closed set, checked at runtime: the route does not branch on it today, and a
+ * set that grows by a string nobody reviewed is how "provider" becomes a field
+ * that means whatever the caller says.
+ */
+const FEDERATION_PROVIDERS = ["github"] as const;
+type FederationProvider = (typeof FEDERATION_PROVIDERS)[number];
+
+const isFederationProvider = (value: unknown): value is FederationProvider =>
+  typeof value === "string" && (FEDERATION_PROVIDERS as readonly string[]).includes(value);
+
+const parseFederated = (
+  value: unknown,
+): { readonly email: string; readonly provider: FederationProvider } | undefined => {
+  const record = asBoundedRecord(value, ["email", "provider"], []);
+  if (record === undefined) {
+    return undefined;
+  }
+  const email = boundedString(record.email, MAX_EMAIL_LENGTH);
+  if (email === undefined || !isFederationProvider(record.provider)) {
+    return undefined;
+  }
+  return { email, provider: record.provider };
+};
+
+/**
+ * Whether the caller presented the federation key.
+ *
+ * Length first, then a constant-time comparison, and neither failure says which
+ * check it was: a route that distinguished "no key" from "wrong key" would tell
+ * a prober whether the deployment has one at all.
+ */
+const federationKeyMatches = (presented: string | undefined, expected: string): boolean => {
+  if (presented === undefined) return false;
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || a.length === 0) return false;
+  return timingSafeEqual(a, b);
+};
+
+/** The bearer of an `Authorization` header, or `undefined`. */
+const bearerOf = (request: IncomingMessage): string | undefined => {
+  const header = request.headers.authorization;
+  const value = Array.isArray(header) ? header[0] : header;
+  if (value === undefined || !value.startsWith("Bearer ")) return undefined;
+  return value.slice("Bearer ".length);
 };
 
 const parseResetRequest = (value: unknown): { readonly email: string } | undefined => {
@@ -2700,6 +2770,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
   };
 
   const accountPorts = options.accountPorts;
+  const federationKey = options.federationKey;
   const accountService =
     accountPorts === undefined
       ? undefined
@@ -2742,6 +2813,10 @@ export const createApiServer = (options: ApiServerOptions): Server => {
   });
   const resetRequestLimiter = createRateLimiter({
     ...(options.rateLimits?.resetRequest ?? RESET_REQUEST_RATE_LIMIT),
+    now: () => now().getTime(),
+  });
+  const federatedLimiter = createRateLimiter({
+    ...(options.rateLimits?.federated ?? FEDERATION_RATE_LIMIT),
     now: () => now().getTime(),
   });
 
@@ -2903,6 +2978,66 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           sendError(response, unauthorized());
           return;
         }
+        sendJson(response, 200, sessionBody(await issueUserSession(result.account.userId)));
+        return;
+      }
+
+      case "POST /v1/auth/federated": {
+        // ADR-0010: a session minted on a peer's assertion that a provider
+        // confirmed an address. The shared key is the whole authorization —
+        // there is no user token to read and no membership to check, because
+        // the caller is asserting an identity rather than acting as one.
+        if (accountService === undefined || federationKey === undefined) {
+          // No key configured means no federation, the same convention as the
+          // OTP HMAC key: no half-feature, and no default anyone could know.
+          sendError(
+            response,
+            apiError("unsupported", "federated sign-in is not available on this server"),
+          );
+          return;
+        }
+        if (!federationKeyMatches(bearerOf(request), federationKey)) {
+          // No key, a short key and a wrong key leave through one door. The
+          // key never appears in the response, and the failure does not say
+          // whether the deployment has one at all.
+          sendError(response, unauthorized());
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", "the body is not valid JSON"));
+          return;
+        }
+        const parsed = parseFederated(body.value);
+        if (parsed === undefined) {
+          sendError(response, apiError("invalid_request", "the federated sign-in body is not valid"));
+          return;
+        }
+        // Keyed by address rather than by caller: the caller is always the
+        // same trusted peer, so keying by it would rate-limit the BFF and
+        // never the address.
+        if (!federatedLimiter.check(`federated ${normalizeEmail(parsed.email)} ${parsed.provider}`)) {
+          sendError(response, apiError("rate_limited", IDENTITY_RATE_LIMITED_MESSAGE));
+          return;
+        }
+        const result = await accountService.federate({ email: parsed.email });
+        if (result.status === "rejected") {
+          if (result.code === "credential-exists") {
+            // The account-takeover guard, and the one refusal that is worth
+            // naming: the address has a password, so a provider assertion is
+            // not enough to enter it. Anything else is the caller's own
+            // malformed input and says nothing about any account.
+            sendError(
+              response,
+              apiError("conflict", "this address already has a password; sign in with it"),
+            );
+            return;
+          }
+          sendError(response, apiError("invalid_request", "the federated sign-in body is not valid"));
+          return;
+        }
+        // Byte-identical to a password sign-in's answer: the BFF cannot tell
+        // the two apart afterwards, which is the point.
         sendJson(response, 200, sessionBody(await issueUserSession(result.account.userId)));
         return;
       }

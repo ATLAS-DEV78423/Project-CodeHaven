@@ -209,3 +209,87 @@ describe("what a refusal becomes", () => {
     );
   });
 });
+
+describe("the federated bridge", () => {
+  const FEDERATION_KEY = "the-shared-key-0123456789abcdefghij";
+
+  const federating = (respond: (call: Recorded) => Response) => {
+    const { calls, fetch } = recorder(respond);
+    return {
+      calls,
+      identity: createApiIdentity({ apiOrigin: "http://api.invalid", federationKey: FEDERATION_KEY, fetch }),
+    };
+  };
+
+  it("presents the key as the bearer and sends the address and the provider", async () => {
+    const { calls, identity } = federating(() => json(SESSION_BODY));
+
+    const session = await identity.federate({ email: "dev@codehaven.dev", provider: "github" });
+
+    assert.equal(calls[0]?.url, "http://api.invalid/v1/auth/federated");
+    assert.equal(calls[0]?.method, "POST");
+    // The peer's key, not a user token: this route has no user to be.
+    assert.equal(calls[0]?.authorization, `Bearer ${FEDERATION_KEY}`);
+    // No Supabase token, no provider id, no display name. The address is the
+    // whole assertion.
+    assert.deepEqual(calls[0]?.body, { email: "dev@codehaven.dev", provider: "github" });
+    assert.equal(session.userId, "user-1");
+  });
+
+  it("says the address already has a password, in words a person can act on", async () => {
+    const { identity } = federating(() =>
+      json({ code: "conflict", message: "this address already has a password; sign in with it" }, 409),
+    );
+
+    await assert.rejects(
+      identity.federate({ email: "dev@codehaven.dev", provider: "github" }),
+      (error: unknown) => {
+        assert.ok(error instanceof IdentityError);
+        assert.equal(error.status, 409);
+        assert.equal(error.code, "credential_exists");
+        // The API's message names the rule; the page needs the next step.
+        assert.equal(error.message, "That address already has a password. Sign in with it instead.");
+        return true;
+      },
+    );
+  });
+
+  it("refuses before opening a socket when the deployment has no key", async () => {
+    let reached = false;
+    const identity = createApiIdentity({
+      apiOrigin: "http://api.invalid",
+      fetch: async () => {
+        reached = true;
+        return json(SESSION_BODY);
+      },
+    });
+
+    await assert.rejects(
+      identity.federate({ email: "dev@codehaven.dev", provider: "github" }),
+      (error: unknown) => {
+        assert.ok(error instanceof IdentityError);
+        assert.equal(error.status, 503);
+        assert.equal(error.code, "federation_unavailable");
+        return true;
+      },
+    );
+    // No request was made: a call that cannot succeed must not be sent.
+    assert.equal(reached, false);
+  });
+
+  it("reports a server that cannot federate as unavailable, not as a refused sign-in", async () => {
+    const { identity } = federating(() =>
+      json({ code: "unsupported", message: "federated sign-in is not available on this server" }, 501),
+    );
+
+    await assert.rejects(
+      identity.federate({ email: "dev@codehaven.dev", provider: "github" }),
+      (error: unknown) => {
+        assert.ok(error instanceof IdentityError);
+        assert.equal(error.status, 503);
+        assert.equal(error.code, "federation_unavailable");
+        return true;
+      },
+    );
+  });
+});

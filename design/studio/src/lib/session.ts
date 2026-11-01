@@ -84,6 +84,15 @@ const MESSAGES: Readonly<Record<string, string>> = {
   invalid_json: "This page sent something the server could not read. Reload it.",
   offline: "Could not reach the server. Check your connection.",
   unknown: "Something went wrong. Try again.",
+  // The provider leg. These arrive as `?error=` on the sign-in page, because the
+  // callback answers with a redirect: it has no form to report into.
+  oauth_denied: "GitHub sign-in was cancelled. Try again, or use your email and password.",
+  oauth_incomplete: "That sign-in did not finish. Start it again from this page.",
+  oauth_failed: "GitHub sign-in did not complete. Try again, or use your email and password.",
+  oauth_unavailable: "GitHub sign-in is not set up on this server. Use your email and password.",
+  credential_exists: "That address already has a password. Sign in with it instead.",
+  unconfirmed_identity: "GitHub did not confirm an email address for that account.",
+  federation_unavailable: "GitHub sign-in is not set up on this server. Use your email and password.",
 };
 
 const messageFor = (code: string, fallback: string): string => MESSAGES[code] ?? fallback;
@@ -223,4 +232,26 @@ export const describe = (error: unknown): string =>
 export const queryParam = (key: string): string | null => {
   if (typeof window === "undefined") return null;
   return new URLSearchParams(window.location.search).get(key);
+};
+
+/**
+ * Where the provider button points.
+ *
+ * A plain `href`, not a fetch: the answer is a 302 to GitHub, and a navigation is
+ * the only thing that can follow it. The link carries the provider name so the
+ * BFF can check it against its own closed set before redirecting anywhere.
+ */
+export const OAUTH_START = "/bff/auth/oauth/start?provider=github";
+
+/**
+ * The provider leg's failure, said in a sentence, or `null`.
+ *
+ * The callback answers with a redirect rather than a body, so its refusals arrive
+ * as `?error=` on this page. They are read once at mount rather than cleaned out
+ * of the URL: the parameter is the only record of why the person is back here,
+ * and a reload that quietly forgot it would leave an empty form and no reason.
+ */
+export const oauthError = (): string | null => {
+  const code = queryParam("error");
+  return code === null || code === "" ? null : messageFor(code, MESSAGES.unknown ?? "Something went wrong.");
 };

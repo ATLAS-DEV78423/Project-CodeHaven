@@ -69,6 +69,19 @@ export interface IdentityPort {
   signOut(accessToken: string): Promise<void>;
   /** Sends the verification code again. Answers the same for an unknown address. */
   resendVerification(email: string): Promise<void>;
+  /**
+   * A session for an address a provider has already confirmed (ADR-0010).
+   *
+   * The API trusts this only because this server presents the shared key, so the
+   * key is configuration here rather than an argument: a call that could choose
+   * its own key is a call that could choose none. Without one, this method
+   * refuses before it opens a socket.
+   *
+   * A `conflict` means the address already has a password — the refusal that
+   * stops a federated sign-in from landing in somebody else's account — and it
+   * is translated into the sentence the person needs rather than the code.
+   */
+  federate(input: { readonly email: string; readonly provider: string }): Promise<ApiSession>;
 }
 
 interface ApiErrorBody {
@@ -105,6 +118,14 @@ const toSession = (body: ApiSessionBody): ApiSession => {
 export interface ApiIdentityOptions {
   /** Where `apps/api` listens. Loopback by default; never the browser's origin. */
   readonly apiOrigin: string;
+  /**
+   * The key `apps/api` accepts on `POST /v1/auth/federated` (ADR-0010).
+   *
+   * Absent means this deployment cannot federate, and `federate` says so instead
+   * of calling a route that would answer `unsupported` — the same convention the
+   * API uses for its own keys.
+   */
+  readonly federationKey?: string;
   /** Injected so tests never open a socket. */
   readonly fetch?: typeof globalThis.fetch;
 }
@@ -116,7 +137,7 @@ export interface ApiIdentityOptions {
  * one place that decides which API this server talks to — a per-call override
  * is how a request ends up somewhere nobody configured.
  */
-export const createApiIdentity = ({ apiOrigin, fetch: fetchImpl }: ApiIdentityOptions): IdentityPort => {
+export const createApiIdentity = ({ apiOrigin, federationKey, fetch: fetchImpl }: ApiIdentityOptions): IdentityPort => {
   const doFetch = fetchImpl ?? globalThis.fetch;
   const base = apiOrigin.replace(/\/+$/, "");
 
@@ -234,6 +255,41 @@ export const createApiIdentity = ({ apiOrigin, fetch: fetchImpl }: ApiIdentityOp
         method: "POST",
         body: { email, purpose: "email_verification" },
       });
+    },
+
+    async federate({ email, provider }) {
+      if (federationKey === undefined) {
+        // No key, no federation. The callback route turns this into a redirect
+        // that says so, rather than a request `apps/api` would answer 501 to.
+        throw new IdentityError(
+          503,
+          "federation_unavailable",
+          "provider sign-in is not configured on this server",
+        );
+      }
+      try {
+        const body = (await call("/v1/auth/federated", {
+          method: "POST",
+          body: { email, provider },
+          // The peer's key travels as the bearer: this route has no user token,
+          // and a route that read both would have to guess which it was given.
+          token: federationKey,
+        })) as ApiSessionBody;
+        return toSession(body);
+      } catch (error) {
+        throw translate(error, {
+          conflict: [
+            409,
+            "credential_exists",
+            "That address already has a password. Sign in with it instead.",
+          ],
+          unsupported: [
+            503,
+            "federation_unavailable",
+            "provider sign-in is not configured on this server",
+          ],
+        });
+      }
     },
   };
 };

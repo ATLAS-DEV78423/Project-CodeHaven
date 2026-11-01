@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   BadRequest,
@@ -14,17 +14,41 @@ import {
 } from "./http.ts";
 import { type ApiSession, IdentityError, type IdentityPort } from "./identity.ts";
 import { serveStatic } from "./static.ts";
+import { AuthError, authorizeUrl, isOAuthProvider, type OAuthPort } from "./supabase.ts";
 
 export interface BffConfig {
   readonly apiOrigin: string;
+  /** This server's own origin, as the browser sees it. Builds the OAuth `redirect_to`. */
+  readonly origin: string;
   readonly secureCookies: boolean;
   /** The built SPA. `null` in tests, where there is no bundle to serve. */
   readonly staticDir: string | null;
 }
 
+/**
+ * The provider hand-off, when the deployment has one.
+ *
+ * Supabase is here for exactly one capability: it holds GitHub's client secret
+ * and speaks GitHub's protocol, so it is the only party that can finish the
+ * handshake and name the address GitHub confirmed. It is not an account store —
+ * the account is a row in `apps/api` — and the Supabase session it mints is
+ * discarded on the spot.
+ */
+export interface ProviderDeps {
+  readonly supabaseUrl: string;
+  readonly supabasePublishableKey: string;
+  readonly auth: OAuthPort;
+}
+
 export interface BffDeps {
   readonly config: BffConfig;
   readonly identity: IdentityPort;
+  /**
+   * Absent is a supported state, not a broken one: the start route then answers a
+   * redirect that says provider sign-in is not configured, rather than a route
+   * that half-exists and a button that cannot complete.
+   */
+  readonly provider?: ProviderDeps;
   /** Injected so the proxy can be tested without a running `apps/api`. */
   readonly apiFetch?: typeof globalThis.fetch;
 }
@@ -45,6 +69,50 @@ const ACCESS_MAX_AGE_FLOOR = 30;
 
 /** `apps/api` refuses anything shorter, and a shorter one here would be a lie. */
 const PASSWORD_MIN = 12;
+
+/**
+ * Long enough for a sign-in on a phone, short enough that a leaked cookie ages
+ * out. The verifier is one round trip's worth of state and nothing else.
+ */
+const PKCE_MAX_AGE = 60 * 10;
+
+/** A 302 that may also set or clear cookies. `sendJson` cannot carry a redirect. */
+const sendRedirect = (
+  response: ServerResponse,
+  location: string,
+  cookies: readonly string[] = [],
+): void => {
+  response.writeHead(302, {
+    location,
+    "cache-control": "no-store",
+    ...(cookies.length > 0 ? { "set-cookie": [...cookies] } : {}),
+  });
+  response.end();
+};
+
+/**
+ * The PKCE cookie carries the provider as well as the verifier.
+ *
+ * The callback has to name the provider to `apps/api`, and the only thing it
+ * receives is a code — the provider is not in the URL and must not be, because a
+ * query parameter the callback trusted would be a provider the caller chose.
+ * Writing it beside the verifier puts both facts in the one cookie this server
+ * set, and the closed set is checked again on the way back. Base64url has no
+ * `.`, so the split is unambiguous.
+ */
+const pkceCookieValue = (provider: string, verifier: string): string => `${provider}.${verifier}`;
+
+const parsePkceCookie = (
+  value: string | undefined,
+): { readonly provider: string; readonly verifier: string } | null => {
+  if (value === undefined) return null;
+  const index = value.indexOf(".");
+  if (index <= 0) return null;
+  const provider = value.slice(0, index);
+  const verifier = value.slice(index + 1);
+  if (!isOAuthProvider(provider) || verifier === "") return null;
+  return { provider, verifier };
+};
 
 const sessionCookies = (session: ApiSession, secure: boolean): string[] => {
   const names = cookieNames(secure);
@@ -85,8 +153,13 @@ const publicUser = (session: ApiSession): { readonly id: string } => ({ id: sess
  * It is a client of `apps/api`'s own auth routes — the same routes any other
  * client would use — and it adds no rule of its own beyond the two the browser
  * forces: a CSRF check on every state change, and a cookie it alone can read.
+ *
+ * The third job is the provider hand-off, and it is a bridge rather than a
+ * second identity: Supabase finishes the OAuth exchange and names the address
+ * GitHub confirmed, and this server turns that address into an `apps/api`
+ * session on a keyed assertion (ADR-0010). The Supabase session is dropped.
  */
-export const createBffHandler = ({ config, identity, apiFetch }: BffDeps) => {
+export const createBffHandler = ({ config, identity, provider, apiFetch }: BffDeps) => {
   const names = cookieNames(config.secureCookies);
   const doFetch = apiFetch ?? globalThis.fetch;
 
@@ -359,6 +432,103 @@ export const createBffHandler = ({ config, identity, apiFetch }: BffDeps) => {
           // this route cannot be used to find out who has an account.
           await identity.resendVerification(requireString(body, "email"));
           sendJson(response, 202, { sent: true });
+          return;
+        }
+
+        case "GET /bff/auth/oauth/start": {
+          if (provider === undefined) {
+            // A redirect, not a JSON error: this route is reached by clicking a
+            // link, and a page with a sentence beats a page with a body.
+            sendRedirect(response, "/sign-in?error=oauth_unavailable");
+            return;
+          }
+          const requested = url.searchParams.get("provider") ?? "";
+          if (!isOAuthProvider(requested)) {
+            // 400 rather than a redirect: an unlisted provider is a client
+            // asking for something this server does not offer, and it must not
+            // become a `provider=` parameter handed to a third party.
+            sendJson(response, 400, {
+              code: "unknown_provider",
+              message: "that sign-in provider is not offered",
+            });
+            return;
+          }
+
+          // The verifier is generated here and never leaves this server; only its
+          // SHA-256 goes to the provider. The callback proves it holds the original.
+          const verifier = randomBytes(32).toString("base64url");
+          const challenge = createHash("sha256").update(verifier).digest("base64url");
+
+          sendRedirect(
+            response,
+            authorizeUrl({
+              supabaseUrl: provider.supabaseUrl,
+              provider: requested,
+              redirectTo: `${config.origin}/bff/auth/oauth/callback`,
+              codeChallenge: challenge,
+            }),
+            [
+              serializeCookie(names.pkce, pkceCookieValue(requested, verifier), {
+                maxAge: PKCE_MAX_AGE,
+                httpOnly: true,
+                secure: config.secureCookies,
+              }),
+            ],
+          );
+          return;
+        }
+
+        case "GET /bff/auth/oauth/callback": {
+          // One round trip, one verifier: it is cleared on every path out,
+          // including the failures, so a replayed callback has nothing to reuse.
+          const clearPkce = clearedCookie(names.pkce, config.secureCookies, true);
+          if (provider === undefined) {
+            sendRedirect(response, "/sign-in?error=oauth_unavailable", [clearPkce]);
+            return;
+          }
+          const denied = url.searchParams.get("error") ?? url.searchParams.get("error_description");
+          if (denied !== null) {
+            sendRedirect(response, "/sign-in?error=oauth_denied", [clearPkce]);
+            return;
+          }
+          const code = url.searchParams.get("code");
+          const pending = parsePkceCookie(parseCookies(request.headers.cookie)[names.pkce]);
+          if (code === null || pending === null) {
+            // No verifier means the callback arrived in a different browser, or
+            // the cookie expired. Either way there is nothing to prove.
+            sendRedirect(response, "/sign-in?error=oauth_incomplete", [clearPkce]);
+            return;
+          }
+
+          try {
+            // Two steps, and the order is the design: the provider names the
+            // address, and only then does the API mint a session for it. The
+            // Supabase session this exchange also returns is dropped — the
+            // browser never sees it and `apps/api` would not accept it.
+            const confirmed = await provider.auth.exchangeCode(code, pending.verifier);
+            const session = await identity.federate({
+              email: confirmed.email,
+              provider: pending.provider,
+            });
+            // `/` is the resolver: it is the only place that decides between a
+            // workspace, no membership, and signed out — the same destination a
+            // password sign-in uses, so the rule lives in one file.
+            sendRedirect(response, "/", [
+              ...sessionCookies(session, config.secureCookies),
+              clearPkce,
+            ]);
+          } catch (error) {
+            // A `conflict` here is the account-takeover guard doing its job: the
+            // address already has a password. The page says so, because the
+            // person needs to know which door to use.
+            const failureCode =
+              error instanceof AuthError || error instanceof IdentityError
+                ? error.code
+                : "oauth_failed";
+            sendRedirect(response, `/sign-in?error=${encodeURIComponent(failureCode)}`, [
+              clearPkce,
+            ]);
+          }
           return;
         }
 

@@ -4,12 +4,14 @@ import { Button } from "../ui/Button.tsx";
 import { Field, PasswordField } from "../ui/Field.tsx";
 import { Alert } from "../ui/Alert.tsx";
 import { navigate } from "../lib/router.ts";
-import { describe, signIn } from "../lib/session.ts";
+import { describe, oauthError, signIn } from "../lib/session.ts";
 
 export const SignIn = () => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  // The provider callback answers with a redirect, so its refusal is already in
+  // the URL by the time this page mounts; a password failure replaces it.
+  const [error, setError] = useState<string | null>(() => oauthError());
   const [pending, setPending] = useState(false);
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
@@ -34,6 +36,7 @@ export const SignIn = () => {
       promise="Your sessions, lanes and shared memory are waiting."
       title="Sign In"
       subtitle="Enter your credentials to continue."
+      socials
       footer={
         <>
           Don&rsquo;t have an account?{" "}
