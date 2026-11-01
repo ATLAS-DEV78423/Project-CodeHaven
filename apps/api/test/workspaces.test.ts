@@ -281,6 +281,27 @@ test("a non-owner cannot add a member, and a removed member is refused", async (
   assert.deepEqual(removedOwner.body, UNAUTHORIZED);
 });
 
+test("a demoted owner loses the owner-only route on the next request, not the next sign-in", async (t) => {
+  const api = await startApi(t);
+  const owner = await ownerSession(api);
+
+  // The owner is demoted while their session is live: the device row still
+  // says `owner`, the membership now says `editor`.
+  addMembership(api, OWNER, WORKSPACE, "editor");
+
+  const refused = await addMember(api, owner.accessToken, WORKSPACE, {
+    userId: USER_C,
+    role: "viewer",
+  });
+  assert.equal(refused.status, 403);
+  assert.deepEqual(refused.body, FORBIDDEN);
+
+  // The demotion, not a removal, is what refused it: the membership is live.
+  const membership = api.store.memberships.get(membershipKey(OWNER, WORKSPACE));
+  assert.equal(membership?.role, "editor");
+  assert.equal(membership?.removedAt, undefined);
+});
+
 test("an owner adds an editor, a commenter and a viewer; each appears exactly once", async (t) => {
   const api = await startApi(t);
   const owner = await ownerSession(api);

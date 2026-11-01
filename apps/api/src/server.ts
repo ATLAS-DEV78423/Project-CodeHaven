@@ -2423,6 +2423,16 @@ export const createApiServer = (options: ApiServerOptions): Server => {
   const nextId = options.nextId ?? randomUUID;
   const realtimeSecret = options.realtimeSecret;
   const tokens = createTokenService({ port: options.ports.devices, now });
+  /**
+   * `authenticate` plus the one membership store this server owns.
+   *
+   * The actor's role is resolved from the live membership on every request, so
+   * a demotion applies to the next call rather than the next sign-in. Wiring it
+   * here means no route can authenticate against a different membership store
+   * than the services authorize with.
+   */
+  const authenticateRequest = (request: IncomingMessage) =>
+    authenticate(request, { tokens, memberships: options.ports.memberships });
   const sessions = createSessionService({
     devices: options.ports.devices,
     memberships: options.ports.memberships,
@@ -2556,8 +2566,8 @@ export const createApiServer = (options: ApiServerOptions): Server => {
    *
    * It deliberately does NOT authorize. The service does, against the caller's
    * live membership, and a second check here is how the two copies drift apart —
-   * the route would be authorizing from the device row's snapshot role while the
-   * service authorizes from the membership.
+   * the route would be authorizing from the actor's role while the service
+   * authorizes from the membership it resolves for itself.
    */
   const sessionCaller = async (
     request: IncomingMessage,
@@ -2583,7 +2593,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
         response: apiError("unsupported", "sessions are not available on this server"),
       };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2610,7 +2620,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
    * Authenticates and resolves the two path ids; it does NOT authorize. The
    * service authorizes against the caller's live membership, so a second check
    * here would be a second copy of the rule — and the one in the route would be
-   * reading the device row's snapshot role.
+   * reading a role the service resolves for itself.
    */
   const commentCaller = async (
     request: IncomingMessage,
@@ -2628,7 +2638,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     if (commentServices === undefined) {
       return { ok: false, response: apiError("unsupported", COMMENTS_UNSUPPORTED_MESSAGE) };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2671,7 +2681,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     if (presenceServices === undefined) {
       return { ok: false, response: apiError("unsupported", PRESENCE_UNSUPPORTED_MESSAGE) };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2710,7 +2720,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     if (laneEventServices === undefined) {
       return { ok: false, response: apiError("unsupported", LANE_EVENT_UNSUPPORTED_MESSAGE) };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2758,7 +2768,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     if (snapshotServices === undefined) {
       return { ok: false, response: apiError("unsupported", SNAPSHOT_UNSUPPORTED_MESSAGE) };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2802,7 +2812,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     if (memoryServices === undefined) {
       return { ok: false, response: apiError("unsupported", MEMORY_UNSUPPORTED_MESSAGE) };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2852,7 +2862,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
         response: apiError("unsupported", NOTIFICATION_UNSUPPORTED_MESSAGE),
       };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -3334,7 +3344,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
       }
 
       case "POST /v1/auth/sign-out": {
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3345,7 +3355,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
       }
 
       case "GET /v1/me": {
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3376,7 +3386,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3398,7 +3408,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3460,7 +3470,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3495,7 +3505,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3581,7 +3591,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3628,7 +3638,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           sendError(response, apiError("unsupported", REALTIME_UNSUPPORTED_MESSAGE));
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3685,7 +3695,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3772,9 +3782,9 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           return;
         }
         // No authorization here: the service resolves the caller's live
-        // membership and decides. Re-checking in the route would authorize from
-        // the device row's snapshot role instead, which is the defect D2 exists
-        // to avoid.
+        // membership and decides. Re-checking in the route would be a second
+        // copy of the rule, and the copy that drifts is always the one in the
+        // hot path.
         const result = await caller.services.createSession({
           actorUserId: caller.actorUserId,
           workspaceId: caller.workspaceId,
@@ -4969,7 +4979,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -5033,7 +5043,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -5059,7 +5069,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -5106,7 +5116,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -5159,7 +5169,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -5197,7 +5207,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -5252,7 +5262,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;

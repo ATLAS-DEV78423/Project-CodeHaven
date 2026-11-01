@@ -5,8 +5,9 @@ import type { IncomingMessage } from "node:http";
 import type { AuthorizationActor } from "@codehaven/collaboration-domain";
 import type { DeviceId, WorkspaceId, WorkspaceRole } from "@codehaven/contracts";
 import type { TokenService } from "../auth/tokens.ts";
+import { resolveLiveActor } from "../authorization.ts";
 import { type ApiError, unauthorized } from "../errors.ts";
-import type { StoredDevice } from "../ports.ts";
+import type { MembershipPort, StoredDevice } from "../ports.ts";
 
 /**
  * `deviceId` rides alongside the actor because sign-out addresses the caller's
@@ -41,7 +42,20 @@ const bearerToken = (request: IncomingMessage): string | undefined => {
 };
 
 /**
- * The actor a device maps to.
+ * The actor of a device that names no workspace.
+ *
+ * The casts are the seam the domain's actor type cannot express: a
+ * user-scoped device has no `workspaceId` and no `role`, and the projection
+ * carries `undefined` for both.
+ */
+const userScopedActor = (device: StoredDevice): AuthorizationActor => ({
+  userId: device.userId,
+  workspaceId: device.workspaceId as WorkspaceId,
+  role: device.role as WorkspaceRole,
+});
+
+/**
+ * The actor a device maps to, with the role read LIVE.
  *
  * A user-scoped device — one the first-party routes issue before the user has
  * chosen a workspace — carries no `workspaceId` and no `role`. The domain's
@@ -54,12 +68,34 @@ const bearerToken = (request: IncomingMessage): string | undefined => {
  *
  * The cast is that seam and nothing else. It never invents a workspace: the
  * only values it can carry are a real one from the device row, or `undefined`.
+ *
+ * A workspace-scoped device's role is NOT the `role` stored on its row. That
+ * column was written when the device was bound and never moves; reading it here
+ * meant a member demoted afterwards kept their old permissions until they
+ * signed in again. `resolveLiveActor` is the one implementation of "the role
+ * this person holds now", and it is what the session, comment, memory and
+ * presence services authorize with — a second copy here is how the two would
+ * drift. A membership that is absent or removed resolves to `undefined`, which
+ * the caller turns into the same `unauthorized` envelope as every other
+ * unusable session: a removed member's next request fails closed instead of
+ * operating on a role no row grants.
  */
-const actorFor = (device: StoredDevice): AuthorizationActor => ({
-  userId: device.userId,
-  workspaceId: device.workspaceId as WorkspaceId,
-  role: device.role as WorkspaceRole,
-});
+const actorFor = async (
+  device: StoredDevice,
+  memberships: MembershipPort,
+): Promise<AuthorizationActor | undefined> => {
+  if (device.workspaceId === undefined) {
+    return userScopedActor(device);
+  }
+  const actor = await resolveLiveActor(memberships, {
+    actorUserId: device.userId,
+    workspaceId: device.workspaceId,
+  });
+  if (actor === undefined || actor.removedAt !== undefined) {
+    return undefined;
+  }
+  return actor;
+};
 
 /**
  * Turn a bearer token into an actor.
@@ -70,7 +106,10 @@ const actorFor = (device: StoredDevice): AuthorizationActor => ({
  */
 export const authenticate = async (
   request: IncomingMessage,
-  options: { readonly tokens: TokenService },
+  options: {
+    readonly tokens: TokenService;
+    readonly memberships: MembershipPort;
+  },
 ): Promise<AuthenticationResult> => {
   const token = bearerToken(request);
   if (token === undefined) {
@@ -80,9 +119,13 @@ export const authenticate = async (
   if (device === undefined) {
     return { ok: false, response: unauthorized() };
   }
+  const actor = await actorFor(device, options.memberships);
+  if (actor === undefined) {
+    return { ok: false, response: unauthorized() };
+  }
   return {
     ok: true,
-    actor: actorFor(device),
+    actor,
     deviceId: device.deviceId,
   };
 };

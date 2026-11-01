@@ -3087,6 +3087,51 @@ write that can fail — the rows behind it then wait out a 30 s lease. The per-p
 query's, not the table's: a future read that forgets `recipient_id` is a silent leak no policy catches,
 and route test 2 is a guard rather than a constraint.
 
+### 6.51 The actor's role is read live, and a demotion applies to the next request
+
+**Written:** 2026-11-01, after §6.50. **Commits:** one — the fix, its four test suites and this section's
+evidence bundle. **Measured on Windows 11, node `v24.18.0`:** `apps/api` **594/594 with 0 skipped**
+under `DATABASE_URL`; `tsc -p tsconfig.test.json` exit 0; `biome check --formatter-enabled=false` exit 0.
+Full bundle: `docs/evidence/2026-11-01-live-role-demotion.md`.
+
+**The defect was one line of a projection.** `authenticate` built the actor from the **device row**, whose
+`role` column was written when the device was bound to a workspace and never moves. A member demoted
+afterwards kept their old permissions on every CP2 route — the routes that authorize from `auth.actor` —
+until they signed in again. §8.2 called it "latent today only because no route changes a role", and that
+was true: `member.role.update` was used to ADD a member, and nothing wrote `memberships.role`. The day a
+role-change route lands, the defect stops being latent, which is why it was owned by "wave D, before a
+role-change route exists" rather than by the route.
+
+**The fix reuses the implementation the repository already had.** `resolveLiveActor`
+(`apps/api/src/authorization.ts`) is the one implementation of "the role this person holds now", and it
+is what the session, comment, memory and presence services authorize with (§6.14). `authenticate` now
+calls it, so the middleware and the services read the same row by the same code — and a **second** copy
+of the rule in the middleware, which is how the two would have drifted, was not written. The device row
+keeps its `role`: it is a true record of what the session was bound with, and the live suite asserts it
+still says `owner` after the demotion. It is simply no longer what decides.
+
+**A membership that is gone now fails the request closed.** `resolveLiveActor` resolves an absent or
+removed membership to `undefined`, and `authenticate` turns that into the same `unauthorized` envelope
+every other unusable session produces. This is not a new refusal: the Postgres device adapter already
+projected `removed_at` onto the device row (§6.19), so a removed member's token died with the
+membership. The memory adapter did not, which is why `apps/api/test/realtime.test.ts` had to change — a
+test that depended on the unwired memory token store kept a device alive past its membership.
+
+**Three things the fix does not do.** It does not re-sign the caller: the token is untouched, the session
+is untouched, and the demotion applies to the next request rather than ending the session. It does not
+change what the sign-in **response** reports — that body describes the session just issued, and it
+reports the role held at that moment. And it does not make a demotion possible: nothing in the tree
+still writes `memberships.role`, so this closes the read side of a defect whose write side does not
+exist yet.
+
+**What this does not prove.** No route changes a role, so no user-visible flow was exercised end to end —
+the live suite writes the membership row with plain SQL, which is what a future role-change route would
+do but is not one. The live proof is one server, one pool and one request at a time; a demotion racing a
+concurrent request is not tested, and the read is a plain `SELECT` per request, so its cost at scale is
+unmeasured. The user-scoped device — one with no workspace yet — still carries `undefined` for both
+`workspaceId` and `role`, and continues to fail closed through the matrix's `cross_workspace` denial
+rather than through any check of its own.
+
 ## 7. Verification
 
 ### 7.1 What has been run
@@ -3278,7 +3323,7 @@ says less than the truth is how this table rotted the first time.
 | **The approval is enforced and still never observed** | The dialog exists and now **has a production caller** — `startLane` passes `confirm: host.confirmLaunch`, and the process port refuses without a confirmed presentation. What has not changed: no person has ever seen the dialog, and `approvedBy: z.literal("user")` is still written by the client itself, so "a person approved this" is enforced but not attested | E.3 (a person), then the final review |
 | ~~**Nothing produces a lane event, and the Postgres half has never run**~~ | **Closed 2026-10-29** (`929de91f`, `29da7389`, `36cfb5fc`, `c8013357`): a run's events map to envelopes one way, each post is once (a duplicate is `200`), the loop stops at the first refusal, `laneEvents` is in `PostgresPorts` and `main.ts` wires the route — proven against Docker PostgreSQL 16 | — |
 | **`tsc --build` can pass without checking** | 11 stale `.tsbuildinfo` files were present, so a green `typecheck` could mean nothing was compiled. **Narrowed, not closed:** the script now forces a build, but the stale files are still on this machine and the hazard is one flag away from returning | closed in the script by task 0.2 (§6.39) |
-| `authenticate` builds the actor from the device row, whose `role` is a snapshot taken when the device was bound | a member demoted by a future role-change route would keep their old permissions on every CP2 route until they signed in again. Latent today only because no route changes a role (`member.role.update` is currently used to ADD a member); the session service already avoids it by reading the live membership (§6.14) | wave D, before a role-change route exists |
+| ~~**`authenticate` builds the actor from the device row, whose `role` is a snapshot taken when the device was bound**~~ | **Closed 2026-11-01** (§6.51): the actor's role is read from the **live membership** on every request, through `resolveLiveActor` — the one implementation the session, comment, memory and presence services already authorize with. A demotion now applies to the next request, not the next sign-in; a removed or absent membership fails the request closed as `unauthorized`. Proven over HTTP against a real Postgres: a demoted owner was refused `403` on an owner-only route with the **same** token that had just been allowed, and the device row still said `owner` throughout | — |
 | `outbox_events` has no consumer and no claim protocol | the queue fills and nothing drains it. Deliberate for one process (§6.19, ADR-0005); a second drain needs `for update skip locked` or the same row is delivered twice | CP7, or the first second process |
 | `POST /v1/auth/fixture-session` still exists (gated) | the last client-supplied-identity path | wave B |
 | `packages/db`'s migration test is not re-runnable | it applies migrations to the database it connects to, so a second run in one job finds them applied and fails. CI runs it once; a persistent local database cannot re-run it | wave A |
