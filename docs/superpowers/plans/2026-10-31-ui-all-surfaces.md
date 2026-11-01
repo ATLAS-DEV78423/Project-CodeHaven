@@ -999,9 +999,26 @@ cd design/studio
 npm test                                  # unit: the copy and the structure
 npm run build                             # the bundle compiles
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
-  --hide-scrollbars --no-sandbox --virtual-time-budget=4000 --window-size=1440,960 \
-  --screenshot=".shots/<route>.png" "http://localhost:4310/#/<route>"
+  --hide-scrollbars --no-sandbox --force-prefers-reduced-motion --virtual-time-budget=12000 \
+  --window-size=1440,960 --screenshot=".shots/<route>.png" "http://localhost:4310/#/<route>"
 ```
+
+**`--force-prefers-reduced-motion` is not optional.** Without it a screenshot of any page with an
+entrance animation is a race: `/settings/invitations` photographed twice at the same budget showed
+three rows once and one faint row the next time, because the reveal is a `setTimeout` chain driving
+spring transitions and virtual time does not guarantee the spring settles. With the flag, three
+consecutive shots of that page were byte-identical (`md5sum` → one hash). `AnimatedList` and
+`AnimatedListItem` honour the preference, which is also the accessibility behaviour a person who asked
+for reduced motion should get. A future animation that ignores the preference will reintroduce the
+race, so a screenshot that disagrees with a re-run is this bug until proven otherwise.
+
+**`--virtual-time-budget` must exceed the longest `AnimatedList` delay on the page, not the fill
+time.** This said `4000`, which is exactly `Invitations.tsx`'s `delay={4000}` — so
+`/settings/invitations` photographed as an empty list under a header reading "3 links, 2 still
+usable", and the image was read back as a defect that was not there. 12000 clears every delay in the
+tree today (the only two are `320` and `4000`). A page that adds a longer delay needs this number
+raised again; a screenshot that shows a list header over blank space is this bug until proven
+otherwise.
 
 Then **read the screenshot back with the vision tool** and check, in this order:
 

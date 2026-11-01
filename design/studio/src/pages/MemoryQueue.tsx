@@ -7,6 +7,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../lib/cn.ts";
 import { navigate } from "../lib/router.ts";
+import { slashBreak } from "../lib/slash-break.tsx";
 
 interface Proposal {
   readonly id: string; readonly statement: string; readonly scope: string; readonly kind: string;
@@ -144,8 +145,8 @@ export const MemoryQueue = () => {
                   );
                 })}
               </ul>
-              <p className="mt-2 border-t border-line pt-2 font-mono text-[11px] leading-relaxed break-all text-fg-4">
-                POST /v1/workspaces/:id/memory/:memoryId/decision
+              <p className="mt-2 border-t border-line pt-2 font-mono text-[11px] leading-relaxed text-fg-4">
+                {slashBreak("POST /v1/workspaces/:id/memory/:memoryId/decision")}
               </p>
             </section>
 

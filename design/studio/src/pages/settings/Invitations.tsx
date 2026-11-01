@@ -101,11 +101,20 @@ export const Invitations = () => {
             <code className="mt-2.5 block break-all rounded-[8px] border border-line bg-ink-900 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-fg-2">
               {link}
             </code>
-            <div className="mt-2.5 flex items-center gap-2">
+            <div className="mt-2.5">
               <Button size="md" icon={<Copy size={13} />} onClick={() => copy(link)}>
                 Copy link
               </Button>
-              <span className="text-[11px] text-fg-4">Paste it into the channel you already share.</span>
+              {/*
+                The sentence sits under the button, not beside it. Beside it, the
+                row was wider than this card (a two-column grid, ~330px of text
+                width) and the sentence's first character was clipped by the
+                card's edge — the button and the text together do not fit, and
+                neither shrinks.
+              */}
+              <p className="mt-2 text-[11px] leading-relaxed text-fg-4">
+                Paste it into the channel you already share.
+              </p>
             </div>
             <p className="mt-2.5 text-[11.5px] leading-relaxed text-fg-3">
               <strong className="font-medium text-fg">This link is shown once.</strong> It is not stored —

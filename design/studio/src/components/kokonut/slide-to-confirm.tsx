@@ -126,7 +126,7 @@ export default function SlideToConfirm({
         {/* The ink the thumb leaves behind, with the label in ink-950 on it. */}
         <motion.div
           aria-hidden
-          className={cn("absolute inset-0 transition-colors duration-300 ease-out motion-reduce:transition-none", done ? "bg-success" : "bg-fg")}
+          className={cn("absolute inset-0 overflow-hidden transition-colors duration-300 ease-out motion-reduce:transition-none", done ? "bg-success" : "bg-fg")}
           style={{ width: fillWidth }}
         >
           <AnimatePresence initial={false} mode="popLayout">
@@ -138,7 +138,16 @@ export default function SlideToConfirm({
               exit={{ opacity: 0, y: -8, filter: "blur(2px)" }}
               transition={reduceMotion === true ? { duration: 0 } : { duration: 0.26, ease: EASE_OUT }}
             >
-              {stageLabel}
+              {/*
+                Nothing until the thumb moves. At rest the band is only
+                THUMB / 2 wide (fillWidth's floor), which is narrower than this
+                label — so a centred, non-wrapping label spilled out of it and
+                the visible fragment read "every…" over the track, beside a
+                control that had not been touched. `armed` is the pointer being
+                down, which is exactly when the band starts to mean something;
+                busy and done keep the label because by then the band is full.
+              */}
+              {armed || busy || done ? stageLabel : null}
             </motion.span>
           </AnimatePresence>
         </motion.div>

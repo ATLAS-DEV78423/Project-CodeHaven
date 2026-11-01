@@ -5,6 +5,7 @@ import { SquareTerminal, Wrench } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "../../lib/cn.ts";
+import { slashBreak } from "../../lib/slash-break.tsx";
 
 export type ToolCallState = "approval-requested" | "approval-responded" | "output-available" | "output-denied" | "output-error";
 
@@ -52,9 +53,9 @@ const inputSummary = (input: ToolCall["input"]): string =>
 
 const ToolInput = ({ input }: { readonly input: ToolCall["input"] }) =>
   typeof input === "string" ? (
-    <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-white/5 px-3 py-2.5 font-mono text-[13px] leading-relaxed text-fg ring-1 ring-inset ring-white/10">
+    <pre className="whitespace-pre-wrap rounded-lg bg-white/5 px-3 py-2.5 font-mono text-[13px] leading-relaxed text-fg ring-1 ring-inset ring-white/10">
       <span aria-hidden className="select-none text-fg-4">$ </span>
-      {input}
+      {slashBreak(input)}
     </pre>
   ) : (
     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-lg bg-white/5 px-3 py-2.5 text-[13px] ring-1 ring-inset ring-white/10">

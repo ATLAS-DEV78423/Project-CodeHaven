@@ -6,6 +6,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../lib/cn.ts";
 import { navigate } from "../lib/router.ts";
+import { slashBreak } from "../lib/slash-break.tsx";
 
 const SNAPSHOT = { lane: "ui-surface", commit: "299fbaaf", target: "main", files: 3, added: 188, removed: 41 };
 
@@ -185,8 +186,12 @@ export const IncomingChanges = () => {
                 ? "Disabled until the conflict above has a resolution."
                 : `Resolved: ${chosen?.label ?? ""}.`}
             </p>
-            <p className="mt-3 border-t border-line pt-2 font-mono text-[11px] leading-relaxed break-all text-fg-4">
-              POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots/:snapshotId/apply
+            {/* Breaks after a separator only: see `slash-break.tsx` for why
+                neither `break-all` nor a scroll was the right form. */}
+            <p className="mt-3 border-t border-line pt-2 font-mono text-[11px] leading-relaxed text-fg-4">
+              {slashBreak(
+                "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots/:snapshotId/apply",
+              )}
             </p>
           </section>
         </div>

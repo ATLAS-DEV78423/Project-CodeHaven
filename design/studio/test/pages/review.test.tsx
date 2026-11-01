@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderToHtml } from "../render.tsx";
+import { renderToHtml, renderToText } from "../render.tsx";
 import { IncomingChanges } from "../../src/pages/IncomingChanges.tsx";
 import { MemoryQueue } from "../../src/pages/MemoryQueue.tsx";
 
@@ -29,7 +29,7 @@ describe("the two review surfaces", () => {
     const html = renderToHtml(<IncomingChanges />);
     expect(html).toContain("Keep main");
     expect(html).toContain("Take ui-surface");
-    expect(html).toContain("snapshots/:snapshotId/apply");
+    expect(renderToText(<IncomingChanges />)).toContain("snapshots/:snapshotId/apply");
   });
 
   it("withholds a secret rather than redacting it", () => {
@@ -54,6 +54,6 @@ describe("the two review surfaces", () => {
   it("says what approving a proposal does to the next prompt", () => {
     const html = renderToHtml(<MemoryQueue />);
     expect(html).toContain("not shared truth until a person approves it");
-    expect(html).toContain("memory/:memoryId/decision");
+    expect(renderToText(<MemoryQueue />)).toContain("memory/:memoryId/decision");
   });
 });
