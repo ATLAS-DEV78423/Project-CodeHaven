@@ -237,11 +237,19 @@ export const createBffHandler = ({ config, identity, provider, apiFetch }: BffDe
     const rest = url.pathname.replace(/^\/bff\/api/, "/v1");
     const target = new URL(`${rest}${url.search}`, config.apiOrigin);
 
+    const method = request.method ?? "GET";
+    // A write through the proxy is a write on the API's side, so it carries the
+    // same double submit the auth routes require. `SameSite=Lax` on the session
+    // cookies already keeps a cross-site form from arriving with them, but that
+    // is one rule for the front door and a different one for the back: a page
+    // that could write here without the token would be the only mutating path
+    // in this server without it.
+    if (method !== "GET" && method !== "HEAD") assertCsrf(request);
+
     const headers: Record<string, string> = { accept: "application/json" };
     const contentType = request.headers["content-type"];
     if (typeof contentType === "string") headers["content-type"] = contentType;
 
-    const method = request.method ?? "GET";
     const hasBody = method !== "GET" && method !== "HEAD";
     const body = hasBody ? await readRawBody(request) : undefined;
 

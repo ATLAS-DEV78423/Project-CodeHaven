@@ -21,7 +21,11 @@ const PASSWORD = "a perfectly ordinary passphrase";
 
 interface Harness {
   readonly url: string;
-  readonly seen: Array<{ readonly url: string; readonly authorization: string | null }>;
+  readonly seen: Array<{
+    readonly url: string;
+    readonly method: string;
+    readonly authorization: string | null;
+  }>;
   /** Every port method that was reached, in order. */
   readonly calls: string[];
   /** The arguments of the last call, so a mapping can be asserted. */
@@ -36,7 +40,7 @@ const start = async (
 ): Promise<Harness> => {
   const calls: string[] = [];
   const received: unknown[][] = [];
-  const seen: Array<{ url: string; authorization: string | null }> = [];
+  const seen: Array<{ url: string; method: string; authorization: string | null }> = [];
 
   const base: IdentityPort = {
     register: async () => undefined,
@@ -76,7 +80,11 @@ const start = async (
 
   const proxy = apiFetch ?? (async () => new Response("{}", { status: 200 }));
   const wrapped: typeof globalThis.fetch = async (input, init) => {
-    seen.push({ url: String(input), authorization: new Headers(init?.headers).get("authorization") });
+    seen.push({
+      url: String(input),
+      method: init?.method ?? "GET",
+      authorization: new Headers(init?.headers).get("authorization"),
+    });
     return proxy(input, init);
   };
 
@@ -409,6 +417,44 @@ describe("the proxy", () => {
     assert.ok(
       cookiesFrom(response).some((cookie) => cookie.startsWith("ch_rt=") && cookie.includes("Max-Age=0")),
     );
+  });
+
+  it("refuses a write through the proxy without the CSRF token", async () => {
+    const harness = await start({});
+    const response = await fetch(`${harness.url}/bff/api/account`, {
+      method: "PATCH",
+      headers: { cookie: "ch_at=access-1", "content-type": "application/json" },
+      body: JSON.stringify({ displayName: "Ada" }),
+    });
+
+    assert.equal(response.status, 403);
+    assert.equal(((await response.json()) as { code: string }).code, "csrf_failed");
+    // Nothing reached the API: a refused write must not be a write that half
+    // happened, and the check runs before the body is even read.
+    assert.deepEqual(harness.seen, []);
+  });
+
+  it("forwards a write that carries a matching token", async () => {
+    const harness = await start(
+      {},
+      async () =>
+        new Response(JSON.stringify({ userId: "user-1", displayName: "Ada" }), { status: 200 }),
+    );
+    const response = await fetch(`${harness.url}/bff/api/account`, {
+      method: "PATCH",
+      headers: {
+        cookie: "ch_at=access-1; ch_csrf=token-1",
+        "content-type": "application/json",
+        "x-csrf-token": "token-1",
+      },
+      body: JSON.stringify({ displayName: "Ada" }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(harness.seen[0]?.url, "http://api.invalid/v1/account");
+    assert.equal(harness.seen[0]?.method, "PATCH");
+    // The token is this server's business, not the API's: it stops here.
+    assert.equal(harness.seen[0]?.authorization, "Bearer access-1");
   });
 
   it("relays the upstream status instead of pretending success", async () => {

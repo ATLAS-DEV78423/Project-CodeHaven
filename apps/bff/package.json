@@ -8,6 +8,6 @@
   },
   "types": "./src/index.ts",
   "scripts": {
-    "start": "node src/main.ts"
+    "start": "node --env-file-if-exists=.env.local src/main.ts"
   }
 }
