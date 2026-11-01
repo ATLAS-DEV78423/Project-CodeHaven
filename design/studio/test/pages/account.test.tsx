@@ -26,9 +26,17 @@ describe("account settings", () => {
     expect(html).toContain("Must be at least 8 characters.");
   });
 
-  it("disables the profile save and names the missing route inline", () => {
+  it("reads the profile before it offers to save, and never claims the route is missing", () => {
     const html = renderToHtml(<Account />);
-    expect(html).toContain("no route");
+    // The save is disabled because the read has not landed yet, not because the
+    // route is absent — a server render is always that first state.
     expect(html).toMatch(/<button[^>]*disabled[^>]*>Save profile</);
+    expect(html).not.toContain("no route");
+    expect(html).not.toContain("does not exist yet");
+  });
+
+  it("marks the address read-only with the reason, not as an oversight", () => {
+    const html = renderToHtml(<Account />);
+    expect(html).toMatch(/verification step/);
   });
 });

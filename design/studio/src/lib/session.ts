@@ -12,6 +12,16 @@
  * answer — `currentUser()` asks it.
  */
 
+import {
+  ensureCsrf,
+  failure as parseFailure,
+  request,
+  send,
+  SessionError,
+} from "./http.ts";
+
+export { SessionError, ensureCsrf };
+
 /**
  * Who is signed in.
  *
@@ -23,44 +33,6 @@
 export interface SessionUser {
   readonly id: string;
 }
-
-/** What a failed call looks like to a page: a status, a code, and a line to show. */
-export class SessionError extends Error {
-  readonly status: number;
-  readonly code: string;
-
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.name = "SessionError";
-    this.status = status;
-    this.code = code;
-  }
-}
-
-/**
- * The readable half of the double submit. It is set by the BFF on the first
- * `GET /bff/auth/session`; if it is missing the POST is refused with 403, so
- * `ensureCsrf` runs before anything that changes state.
- */
-const CSRF_COOKIES = ["ch_csrf", "__Host-ch_csrf"] as const;
-
-const readCookie = (name: string): string | null => {
-  if (typeof document === "undefined") return null;
-  for (const part of document.cookie.split(";")) {
-    const index = part.indexOf("=");
-    if (index <= 0) continue;
-    if (part.slice(0, index).trim() === name) return decodeURIComponent(part.slice(index + 1).trim());
-  }
-  return null;
-};
-
-const csrfToken = (): string | null => {
-  for (const name of CSRF_COOKIES) {
-    const value = readCookie(name);
-    if (value !== null && value !== "") return value;
-  }
-  return null;
-};
 
 /**
  * The server's codes, said the way a person reads them.
@@ -97,49 +69,9 @@ const MESSAGES: Readonly<Record<string, string>> = {
 
 const messageFor = (code: string, fallback: string): string => MESSAGES[code] ?? fallback;
 
-const request = async (path: string, init: RequestInit = {}): Promise<Response> => {
-  try {
-    return await fetch(path, {
-      // The session cookies must travel; they are httpOnly, so `credentials` is
-      // the only way the browser will attach them.
-      credentials: "same-origin",
-      ...init,
-    });
-  } catch {
-    throw new SessionError(0, "offline", MESSAGES.offline ?? "Could not reach the server.");
-  }
-};
+const post = async (path: string, body: unknown): Promise<Response> => send(path, "POST", body);
 
-const post = async (path: string, body: unknown): Promise<Response> => {
-  const token = csrfToken();
-  return request(path, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(token === null ? {} : { "x-csrf-token": token }),
-    },
-    body: JSON.stringify(body),
-  });
-};
-
-const failure = async (response: Response): Promise<SessionError> => {
-  let code = "unknown";
-  let message = MESSAGES.unknown ?? "Something went wrong. Try again.";
-  try {
-    const body = (await response.json()) as { code?: unknown; message?: unknown };
-    if (typeof body.code === "string") code = body.code;
-    if (typeof body.message === "string" && body.message !== "") message = body.message;
-  } catch {
-    // A body that is not JSON is not worth guessing at.
-  }
-  return new SessionError(response.status, code, messageFor(code, message));
-};
-
-/** Fetch a CSRF cookie if the page does not have one yet. Safe to call twice. */
-export const ensureCsrf = async (): Promise<void> => {
-  if (csrfToken() !== null) return;
-  await request("/bff/auth/session").catch(() => undefined);
-};
+const failure = (response: Response): Promise<SessionError> => parseFailure(response, MESSAGES);
 
 /**
  * Who is signed in, or `null`. This is the only question the app asks at boot,
@@ -163,7 +95,6 @@ const identityOf = async (response: Response): Promise<SessionUser> => {
 };
 
 export const signIn = async (email: string, password: string): Promise<SessionUser> => {
-  await ensureCsrf();
   const response = await post("/bff/auth/sign-in", { email, password });
   if (!response.ok) throw await failure(response);
   return identityOf(response);
@@ -186,7 +117,6 @@ export interface SignUpInput {
  * the form cannot be used to find out who is registered.
  */
 export const signUp = async (input: SignUpInput): Promise<void> => {
-  await ensureCsrf();
   const response = await post("/bff/auth/sign-up", {
     email: input.email,
     password: input.password,
@@ -198,7 +128,6 @@ export const signUp = async (input: SignUpInput): Promise<void> => {
 
 /** Spends the six-digit code. Succeeding signs the person in. */
 export const verifyEmail = async (email: string, code: string): Promise<SessionUser> => {
-  await ensureCsrf();
   const response = await post("/bff/auth/verify-email", { email, code });
   if (!response.ok) throw await failure(response);
   return identityOf(response);
@@ -206,13 +135,11 @@ export const verifyEmail = async (email: string, code: string): Promise<SessionU
 
 /** Sends the code again. Answers the same for an address with no account. */
 export const resendConfirmation = async (email: string): Promise<void> => {
-  await ensureCsrf();
   const response = await post("/bff/auth/resend", { email });
   if (!response.ok) throw await failure(response);
 };
 
 export const signOut = async (): Promise<void> => {
-  await ensureCsrf();
   // A refusal here must still land the person on the signed-out page: the server
   // is the authority on the cookie, but the browser can always forget its own UI.
   await post("/bff/auth/sign-out", {}).catch(() => undefined);

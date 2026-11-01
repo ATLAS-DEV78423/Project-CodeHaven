@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Bell, ChevronRight, KeyRound, MonitorSmartphone } from "lucide-react";
 import AvatarPicker, { type AvatarValue } from "../../components/kokonut/avatar-picker.tsx";
 import { navigate } from "../../lib/router.ts";
+import { readAccount, updateAccount, type Account as AccountRecord } from "../../lib/api.ts";
+import { describe } from "../../lib/session.ts";
 import { Alert } from "../../ui/Alert.tsx";
 import { Badge } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
@@ -14,8 +16,66 @@ const ELSEWHERE = [
   { href: "/account/notifications", label: "Notifications", detail: "What we would send you, and where", icon: Bell },
 ] as const;
 
+/**
+ * The profile form.
+ *
+ * Three states, and the page says which one it is in rather than looking
+ * identical in all of them: loading, loaded, and failed. A form that renders
+ * empty fields while the read is in flight invites a person to type over data
+ * they cannot see yet.
+ *
+ * The address is read-only and that is not a gap in the UI: `PATCH /v1/account`
+ * takes `displayName` only, because changing an address needs a verification
+ * step the API does not have. Showing an editable box for it would be a promise
+ * the server cannot keep.
+ */
 export const Account = () => {
   const [preview, setPreview] = useState<AvatarValue | null>(null);
+  const [record, setRecord] = useState<AccountRecord | null>(null);
+  const [name, setName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    readAccount()
+      .then((account) => {
+        if (!live) return;
+        setRecord(account);
+        setName(account.displayName ?? "");
+      })
+      .catch((reason: unknown) => {
+        if (live) setLoadError(describe(reason));
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const dirty = record !== null && name.trim() !== (record.displayName ?? "");
+  const empty = name.trim() === "";
+
+  const save = async (): Promise<void> => {
+    setSaving(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const updated = await updateAccount(name.trim());
+      // The server trims and is the authority on the stored value, so the field
+      // is reset from the answer rather than from what was typed.
+      setName(updated.displayName);
+      setRecord((current) => (current === null ? current : { ...current, displayName: updated.displayName }));
+      setSaved(true);
+    } catch (reason) {
+      setError(describe(reason));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const shown = preview !== null && preview.displayName !== "" ? preview.displayName : name;
 
   return (
     <SettingsShell section="account">
@@ -28,11 +88,11 @@ export const Account = () => {
         </p>
       </header>
 
-      <Alert className="mt-6">
-        <span className="font-medium text-fg-2">Profile updates have no route.</span>{" "}
-        <code className="font-mono text-[11.5px] text-fg-2">PATCH /v1/account</code> does not exist yet, so
-        every field below and the save button are disabled. Nothing you type leaves this page.
-      </Alert>
+      {loadError !== null && (
+        <Alert className="mt-6">
+          <span className="font-medium text-fg-2">The profile could not be read.</span> {loadError}
+        </Alert>
+      )}
 
       <div className="mt-6 grid gap-4 lg:grid-cols-[360px_1fr]">
         <section className="rounded-[16px] border border-line bg-ink-850 p-4">
@@ -43,7 +103,7 @@ export const Account = () => {
             onComplete={(value) => setPreview(value)}
           />
           <p className="mt-3 px-1 text-[11.5px] leading-snug text-fg-4">
-            Preview only — applying an avatar here does not save it.
+            A preview only — the API stores a name, not an image, so an avatar is not saved.
           </p>
         </section>
 
@@ -56,24 +116,38 @@ export const Account = () => {
           <div className="mt-4 flex flex-col gap-4">
             <Field
               label="Display name"
-              value={preview !== null && preview.displayName !== "" ? preview.displayName : "Dev"}
-              readOnly
-              disabled
-              hint="Shown on commits, comments and reviews."
+              value={shown}
+              onChange={(event) => {
+                setPreview(null);
+                setName(event.target.value);
+                setSaved(false);
+              }}
+              disabled={record === null}
+              placeholder={record === null ? "Loading…" : "Your name"}
+              maxLength={80}
+              error={error ?? undefined}
+              hint="Shown on commits, comments and reviews. Up to 80 characters."
             />
             <Field
               label="Email"
               type="email"
-              value="dev@codehaven.dev"
+              value={record?.email ?? ""}
               readOnly
               disabled
-              hint="Changing it needs a verification step, which has no route either."
+              placeholder={record === null ? "Loading…" : undefined}
+              hint="Read-only here: changing an address needs a verification step this server does not offer."
             />
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1">
-              <Button disabled>Save profile</Button>
-              <span className="text-[11.5px] leading-snug text-fg-4">
-                Disabled — there is no <code className="font-mono text-fg-3">PATCH /v1/account</code> route.
-              </span>
+              <Button onClick={save} disabled={record === null || saving || !dirty || empty}>
+                {saving ? "Saving…" : "Save profile"}
+              </Button>
+              {saved && <span className="text-[11.5px] leading-snug text-success">Saved.</span>}
+              {!saved && record !== null && dirty && empty && (
+                <span className="text-[11.5px] leading-snug text-fg-4">A display name cannot be empty.</span>
+              )}
+              {!saved && record !== null && !dirty && (
+                <span className="text-[11.5px] leading-snug text-fg-4">Nothing to save.</span>
+              )}
             </div>
           </div>
         </section>
