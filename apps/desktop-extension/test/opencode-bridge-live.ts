@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import { createOpenCodeAdapter, resolveOpenCodeExecutable } from "@codehaven/agent-core";
 import {
   type AgentEvent,
@@ -12,10 +13,10 @@ import {
   type SessionId,
   type WorkspaceId,
 } from "@codehaven/contracts";
-import { createBridgeServer } from "../../local-agent-bridge/src/server.ts";
+import { type BridgeServer, createBridgeServer } from "../../local-agent-bridge/src/server.ts";
 import { writeSessionFile } from "../../local-agent-bridge/src/session-file.ts";
 import { createWorkspaceRegistry } from "../../local-agent-bridge/src/workspace.ts";
-import { connectBridge } from "../src/bridge-client/client.ts";
+import { type BridgeClient, connectBridge } from "../src/bridge-client/client.ts";
 import { createLaneAgentPort, launchLaneAgent } from "../src/session/agent-transport.ts";
 import type { LaneStartHandoff } from "../src/session/worktree-provisioning.ts";
 
@@ -39,11 +40,7 @@ const TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 const SESSION = "66666666-6666-4666-8666-666666666666" as SessionId;
 const LANE = "88888888-8888-4888-8888-888888888888" as LaneId;
 
-const tempDirectory = (t: TestContext, prefix: string): string => {
-  const directory = mkdtempSync(path.join(tmpdir(), prefix));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  return directory;
-};
+const tempDirectory = (prefix: string): string => mkdtempSync(path.join(tmpdir(), prefix));
 
 const withTimeout = async <T>(promise: Promise<T>, message: string): Promise<T> => {
   let timer: NodeJS.Timeout | undefined;
@@ -79,22 +76,45 @@ test("OpenCode runs through the bridge protocol from a lane-start handoff", {
   timeout: LIVE_TIMEOUT_MS + 10_000,
 }, async (t) => {
   const executable = requireExecutable();
-  const root = tempDirectory(t, "codehaven-lane-root-");
+  const root = tempDirectory("codehaven-lane-root-");
   // The managed worktree is inside the approved workspace, as CP6 creates it.
   const worktree = path.join(root, "worktree");
   mkdirSync(worktree);
 
-  const sessionDirectory = tempDirectory(t, "codehaven-lane-session-");
+  const sessionDirectory = tempDirectory("codehaven-lane-session-");
   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
   const socketPath = path.join(sessionDirectory, "bridge.sock");
   const workspaces = createWorkspaceRegistry([root]);
-  const server = createBridgeServer({
+
+  // The teardown order is the point: the server's close reaps the agent, whose
+  // working directory is inside `root`, and Windows refuses to remove a
+  // directory a live process still holds (EPERM). So the directories are
+  // removed after the closes. The hooks are registered before anything can
+  // fail, so the directories are still removed when the test fails.
+  let server: BridgeServer | undefined;
+  let client: BridgeClient | undefined;
+  t.after(async () => {
+    await server?.close();
+  });
+  t.after(async () => {
+    await client?.close();
+  });
+  // The removal waits for the condition it checks: the directory becoming
+  // removable. OpenCode's own backend outlives the agent the bridge stopped by
+  // a moment, and Windows refuses to remove a directory a live process still
+  // holds. The retry is the platform's, and the removal still fails loudly when
+  // the directory never becomes removable.
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() =>
+    rm(sessionDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+  );
+
+  server = createBridgeServer({
     token: TOKEN,
     workspaces,
     logger: createLogger(() => {}),
   });
   await server.listen(socketPath);
-  t.after(() => server.close());
   const sessionFile = writeSessionFile(sessionDirectory, {
     socketPath,
     token: TOKEN,
@@ -104,8 +124,7 @@ test("OpenCode runs through the bridge protocol from a lane-start handoff", {
     workspaces: workspaces.workspaces,
   });
 
-  const client = await connectBridge({ sessionFilePath: sessionFile });
-  t.after(() => client.close());
+  client = await connectBridge({ sessionFilePath: sessionFile });
 
   const workspaceId = workspaces.workspaces[0]?.workspaceId as WorkspaceId;
   const handoff: LaneStartHandoff = {
