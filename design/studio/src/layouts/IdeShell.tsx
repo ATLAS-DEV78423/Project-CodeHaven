@@ -15,6 +15,7 @@ import { cn } from "../lib/cn.ts";
 import { navigate } from "../lib/router.ts";
 import { CommandPalette } from "../ui/CommandPalette.tsx";
 import { NotificationsPopover } from "../ui/NotificationsPopover.tsx";
+import { TitleBarMenu } from "./TitleBarMenu.tsx";
 
 export type ActivityId =
   | "files"
@@ -158,6 +159,11 @@ export const IdeShell = ({
               </span>
             ))}
           </nav>
+          {/* The menu bar: the scopes the frame reaches, hidden on a screen
+              too narrow for them — the sidebar is gone at the same width. */}
+          <div className="hidden sm:block">
+            <TitleBarMenu />
+          </div>
           <div className="ml-auto flex items-center gap-1.5">
             <button
               type="button"
