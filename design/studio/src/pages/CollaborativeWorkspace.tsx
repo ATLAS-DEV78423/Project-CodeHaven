@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { Brain, GitBranch, MemoryStick, Network, Play, Sparkles } from "lucide-react";
-import { AgentConnectionMap, activeLinkForTool, type LinkId } from "../components/kokonut/agent-connection-map.tsx";
-import { AgentWorkspaceCard, type AgentFile, type AgentId, type AgentTask, type ToolId } from "../components/kokonut/agent-workspace-card.tsx";
+import { Brain, GitBranch, Network, Play, Sparkles } from "lucide-react";
+import { AgentConnectionMap, linkForResource, type LinkId } from "../components/kokonut/agent-connection-map.tsx";
+import { AgentWorkspaceCard, type AgentFile, type AgentId, type AgentTask } from "../components/kokonut/agent-workspace-card.tsx";
+import { SharedResourceCard, type ResourceId } from "../components/kokonut/shared-resource-card.tsx";
 import { IdeShell, SidebarRow, SidebarSection } from "../layouts/IdeShell.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -35,13 +36,13 @@ const AGENT_FILES: Readonly<Record<AgentId, readonly AgentFile[]>> = {
   ],
 };
 
-const PLAYBACK: readonly LinkId[] = ["alex-browser", "alex-memory", "peer", "sarah-memory", "sarah-browser", "sarah-tools", "alex-tools"];
+const PLAYBACK: readonly LinkId[] = ["alex-skills", "alex-browser", "alex-memory", "peer", "sarah-memory", "sarah-browser", "sarah-skills"];
 
 const currentActivity = (link: LinkId): { readonly title: string; readonly detail: string } => {
   if (link === "peer") return { title: "Alex and Sarah are syncing the lane handoff", detail: "coordination/replay · 2 messages in flight" };
   if (link.includes("memory")) return { title: `${link.startsWith("alex") ? "Alex" : "Sarah"} is reading shared memory`, detail: "shared-state · history · project metadata" };
   if (link.includes("browser")) return { title: `${link.startsWith("alex") ? "Alex" : "Sarah"} is using the browser`, detail: "preview tab · localhost:4173/session" };
-  return { title: `${link.startsWith("alex") ? "Alex" : "Sarah"} is working with local tools`, detail: "files · terminal · approved workspace" };
+  return { title: `${link.startsWith("alex") ? "Alex" : "Sarah"} is using installed skills`, detail: "project-feature · project-test · opencode" };
 };
 
 const sidebar = (
@@ -55,6 +56,8 @@ const sidebar = (
     </SidebarSection>
     <SidebarSection title="Shared state">
       <SidebarRow label="Central memory" detail="24 memories" icon={<Brain size={13} />} tone="violet" />
+      <SidebarRow label="Shared browser" detail="ready" icon={<Network size={13} />} tone="success" />
+      <SidebarRow label="Installed skills" detail="6 available" icon={<Sparkles size={13} />} tone="violet" />
       <SidebarRow label="Lane handoff" detail="needs review" icon={<GitBranch size={13} />} tone="warning" />
     </SidebarSection>
   </>
@@ -63,7 +66,6 @@ const sidebar = (
 export const CollaborativeWorkspace = () => {
   const [tasks, setTasks] = useState(INITIAL_TASKS);
   const [activeLink, setActiveLink] = useState<LinkId>("alex-browser");
-  const [activeTool, setActiveTool] = useState<Readonly<Record<AgentId, ToolId>>>({ alex: "browser", sarah: "files" });
   const [isPlaying, setIsPlaying] = useState(false);
 
   useEffect(() => {
@@ -86,9 +88,8 @@ export const CollaborativeWorkspace = () => {
     }));
   };
 
-  const selectTool = (agent: AgentId, tool: ToolId): void => {
-    setActiveTool((current) => ({ ...current, [agent]: tool }));
-    setActiveLink(activeLinkForTool(agent, tool));
+  const selectResource = (agent: AgentId, resource: ResourceId): void => {
+    setActiveLink(linkForResource(agent, resource));
     setIsPlaying(false);
   };
 
@@ -101,10 +102,6 @@ export const CollaborativeWorkspace = () => {
       activeTab="graph"
       statusLeft={`Live channel · ${activity.title}`}
       statusRight={<><span>2 agents</span><span>5 channels</span><span className="text-success">connected</span></>}
-      tasks={[
-        { id: "agent-trace", label: "Agent trace", detail: `${selectedAgent === "alex" ? "Alex" : "Sarah"} active now`, status: "running" },
-        { id: "memory-sync", label: "Memory sync", detail: "Shared state is current", status: "done" },
-      ]}
     >
       <div className="mx-auto w-full max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8">
         <header className="flex flex-wrap items-end justify-between gap-4">
@@ -114,7 +111,7 @@ export const CollaborativeWorkspace = () => {
               <Badge tone="success">2 agents live</Badge>
             </div>
             <p className="mt-1.5 max-w-[700px] text-[12px] leading-relaxed text-fg-3">
-              See who is working, what each agent is touching, and which shared tool or memory channel carries the activity.
+              See who is working, what each agent is touching, and which shared resource carries the activity.
             </p>
           </div>
           <Button
@@ -137,27 +134,19 @@ export const CollaborativeWorkspace = () => {
               <span>live session</span>
             </div>
 
-            <AgentConnectionMap activeLink={activeLink} activeTool={activeTool} onLinkSelect={(link) => { setActiveLink(link); setIsPlaying(false); }} />
+            <AgentConnectionMap activeLink={activeLink} />
 
-            <div className="agent-memory-card pointer-events-auto absolute right-[3%] top-[4%] z-10 w-[270px] rounded-[16px] border border-line-2 bg-ink-850/95 p-3.5 shadow-[0_18px_55px_rgba(0,0,0,0.34)] backdrop-blur">
-              <div className="flex items-start gap-2.5">
-                <div className="grid size-8 place-items-center rounded-[9px] bg-violet-500/15 text-violet-300"><MemoryStick aria-hidden size={15} /></div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2"><h2 className="text-[12px] font-semibold text-fg">Central memory</h2><span className="size-1.5 rounded-full bg-success" /><span className="text-[10px] text-success">Synced</span></div>
-                  <p className="mt-0.5 text-[10px] text-fg-4">Shared context available to both lanes</p>
-                </div>
-              </div>
-              <div className="mt-3 space-y-2 rounded-[10px] border border-line bg-ink-900/75 p-2.5 text-[10px]">
-                <div className="flex items-center justify-between"><span className="text-fg-3">Shared state</span><span className="font-mono text-fg-4">v2.1 · current</span></div>
-                <div className="flex items-center justify-between"><span className="text-fg-3">Conversation history</span><span className="font-mono text-fg-4">24 entries</span></div>
-                <div className="flex items-center justify-between"><span className="text-fg-3">Project metadata</span><span className="font-mono text-fg-4">142 files</span></div>
-              </div>
-              <button type="button" onClick={() => { setActiveLink(selectedAgent === "alex" ? "alex-memory" : "sarah-memory"); setIsPlaying(false); }} className="ring-focus mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-line px-2 py-1.5 text-[10px] text-fg-3 hover:border-violet-500/50 hover:text-violet-300">
-                <Brain aria-hidden size={12} /> Focus shared memory
-              </button>
+            <div className="agent-resource-card agent-resource-card--skills pointer-events-auto absolute left-[3%] top-[4%] z-10 w-[270px]">
+              <SharedResourceCard kind="skills" activeAgent={activeLink.includes("skills") ? selectedAgent : undefined} onActivate={(agent) => selectResource(agent, "skills")} />
+            </div>
+            <div className="agent-resource-card agent-resource-card--browser pointer-events-auto absolute left-[37%] top-[4%] z-10 w-[270px]">
+              <SharedResourceCard kind="browser" activeAgent={activeLink.includes("browser") ? selectedAgent : undefined} onActivate={(agent) => selectResource(agent, "browser")} />
+            </div>
+            <div className="agent-resource-card agent-resource-card--memory pointer-events-auto absolute right-[3%] top-[4%] z-10 w-[270px]">
+              <SharedResourceCard kind="memory" activeAgent={activeLink.includes("memory") ? selectedAgent : undefined} onActivate={(agent) => selectResource(agent, "memory")} />
             </div>
 
-            <div className="agent-node agent-node--alex pointer-events-auto absolute left-[3%] top-[13%] z-10 w-[43%] max-w-[520px]">
+            <div className="agent-node agent-node--alex pointer-events-auto absolute left-[3%] top-[30%] z-10 w-[43%] max-w-[520px]">
               <AgentWorkspaceCard
                 id="alex"
                 name="Alex"
@@ -167,15 +156,12 @@ export const CollaborativeWorkspace = () => {
                 files={AGENT_FILES.alex}
                 activity={selectedAgent === "alex" ? activity.title : "Waiting for Sarah's handoff"}
                 activityDetail={selectedAgent === "alex" ? activity.detail : "peer sync · awaiting review"}
-                browserUrl="localhost:4173/session"
                 diff={{ additions: 28, deletions: 7 }}
-                activeTool={activeTool.alex}
                 onTaskToggle={(taskId) => toggleTask("alex", taskId)}
-                onToolSelect={(tool) => selectTool("alex", tool)}
               />
             </div>
 
-            <div className="agent-node agent-node--sarah pointer-events-auto absolute left-[49%] top-[29%] z-10 w-[43%] max-w-[520px]">
+            <div className="agent-node agent-node--sarah pointer-events-auto absolute left-[49%] top-[34%] z-10 w-[43%] max-w-[520px]">
               <AgentWorkspaceCard
                 id="sarah"
                 name="Sarah"
@@ -185,11 +171,8 @@ export const CollaborativeWorkspace = () => {
                 files={AGENT_FILES.sarah}
                 activity={selectedAgent === "sarah" ? activity.title : "Watching Alex's shared state"}
                 activityDetail={selectedAgent === "sarah" ? activity.detail : "memory stream · read only"}
-                browserUrl="localhost:4173/incoming-changes"
                 diff={{ additions: 16, deletions: 11 }}
-                activeTool={activeTool.sarah}
                 onTaskToggle={(taskId) => toggleTask("sarah", taskId)}
-                onToolSelect={(tool) => selectTool("sarah", tool)}
               />
             </div>
           </section>

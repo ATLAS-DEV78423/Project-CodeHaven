@@ -10,11 +10,13 @@ describe("collaborative workspace", () => {
     expect(html).toContain("Alex");
     expect(html).toContain("Sarah");
     expect(html).toContain("Central memory");
+    expect(html).toContain("Shared browser");
+    expect(html).toContain("Installed skills");
     expect(html).toContain("Agent communication map");
   });
 
   it("labels each connection so active work can be understood without colour", () => {
-    for (const label of ["Alex ↔ memory", "Sarah ↔ memory", "Alex ↔ Sarah", "Alex ↔ browser", "Sarah ↔ browser"]) {
+    for (const label of ["Alex ↔ memory", "Sarah ↔ memory", "Alex ↔ Sarah", "Alex ↔ browser", "Sarah ↔ browser", "Alex ↔ installed skills", "Sarah ↔ installed skills"]) {
       expect(html).toContain(label);
     }
     expect(html).toContain("using browser");
@@ -24,7 +26,7 @@ describe("collaborative workspace", () => {
   });
 
   it("keeps the agent work visible inside each node", () => {
-    for (const label of ["Task checklist", "File / code activity", "Files touched", "What we are doing", "Browser integration"]) {
+    for (const label of ["Task checklist", "File / code activity", "Files touched", "What we are doing", "Shared browser", "Installed skills"]) {
       expect(html).toContain(label);
     }
     expect(html).toContain("Implement shared authentication");

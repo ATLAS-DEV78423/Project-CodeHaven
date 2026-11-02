@@ -163,6 +163,7 @@ body {
   fill: none;
   stroke: var(--color-line-2);
   stroke-width: 1.3;
+  stroke-linecap: round;
   opacity: 0.72;
   transition: opacity 180ms ease, stroke-width 180ms ease;
 }
@@ -194,20 +195,17 @@ body {
 
 .connection-group.is-active .connection-line--active {
   opacity: 1;
-}
-
-.connection-pulse {
-  fill: var(--color-violet-500);
-  animation: connection-pulse 1.2s ease-in-out infinite;
+  stroke: var(--color-violet-300);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 6px var(--color-violet-500));
 }
 
 @keyframes connection-flow {
   to { stroke-dashoffset: -34; }
 }
 
-@keyframes connection-pulse {
-  0%, 100% { opacity: 0.35; transform: scale(0.75); transform-origin: center; }
-  50% { opacity: 1; transform: scale(1.35); transform-origin: center; }
+.shared-resource-card--active {
+  border-color: var(--color-violet-500);
 }
 
 @media (max-width: 800px) {
@@ -227,27 +225,11 @@ body {
     padding: 0 0 12px;
   }
 
-  .agent-graph-svg,
-  .agent-connection-map > .agent-link-legend > .sr-only + * {
+  .agent-graph-svg {
     display: none;
   }
 
-  .agent-link-legend {
-    position: relative;
-    inset: auto;
-    order: 1;
-  }
-
-  .agent-link-legend::before {
-    content: "Connection summary";
-    display: block;
-    margin-bottom: 2px;
-    color: var(--color-fg-3);
-    font-size: 11px;
-    font-weight: 600;
-  }
-
-  .agent-memory-card,
+  .agent-resource-card,
   .agent-node {
     position: relative;
     inset: auto;
@@ -258,16 +240,14 @@ body {
     max-width: none !important;
   }
 
-  .agent-memory-card { margin-bottom: 10px; }
+  .agent-resource-card { margin-bottom: 10px; }
   .agent-node--alex { margin-bottom: 10px; }
   .agent-node--sarah { margin-bottom: 0; }
-  .agent-connection-map + .agent-memory-card { order: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .connection-line,
-  .connection-line--active,
-  .connection-pulse {
+  .connection-line--active {
     animation: none !important;
     transition-duration: 1ms !important;
   }
