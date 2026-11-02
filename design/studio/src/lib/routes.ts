@@ -39,6 +39,7 @@ export const ROUTES = [
   { path: "/session", label: "Lane surface", group: "Editor" },
   { path: "/incoming-changes", label: "Incoming changes", group: "Editor" },
   { path: "/memory-queue", label: "Memory review", group: "Editor" },
+  { path: "/collaborative-workspace", label: "Collaborative workspace", group: "Editor" },
   { path: "/not-found", label: "Not found", group: "Front door" },
 ] as const;
 

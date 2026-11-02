@@ -32,6 +32,7 @@ import { Dashboard } from "./pages/Dashboard.tsx";
 import { Session } from "./pages/Session.tsx";
 import { IncomingChanges } from "./pages/IncomingChanges.tsx";
 import { MemoryQueue } from "./pages/MemoryQueue.tsx";
+import { CollaborativeWorkspace } from "./pages/CollaborativeWorkspace.tsx";
 
 /**
  * `Record<RoutePath, ...>` is the point: adding a path to `lib/routes.ts` without a
@@ -69,6 +70,7 @@ const RENDER: Record<RoutePath, () => ReactElement> = {
   "/session": () => <Session />,
   "/incoming-changes": () => <IncomingChanges />,
   "/memory-queue": () => <MemoryQueue />,
+  "/collaborative-workspace": () => <CollaborativeWorkspace />,
   "/not-found": () => <NotFound />,
 };
 
