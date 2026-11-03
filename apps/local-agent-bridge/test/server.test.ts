@@ -29,6 +29,7 @@ import {
   worktreeCreateResultSchema,
   worktreeListResultSchema,
 } from "@codehaven/contracts";
+import { bridgeEndpoint, isNamedPipe } from "../src/endpoint.ts";
 import { ProcessRegistry } from "../src/process-registry.ts";
 import { createBridgeServer } from "../src/server.ts";
 import { readSessionFile } from "../src/session-file.ts";
@@ -171,7 +172,7 @@ interface RunningBridge {
 const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBridge> => {
   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
-  const socketPath = path.join(base, "bridge.sock");
+  const socketPath = bridgeEndpoint(base);
   const registry = createWorkspaceRegistry(roots);
   const server = createBridgeServer({
     token: TOKEN,
@@ -184,6 +185,22 @@ const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBrid
     socketPath,
     workspaceId: (index) => registry.workspaces[index]?.workspaceId ?? "",
   };
+};
+
+/** The address is reachable: a fresh connection succeeds. */
+const isReachable = async (endpoint: string, timeoutMs = 2_000): Promise<boolean> => {
+  const { connect } = await import("node:net");
+  return new Promise((resolve) => {
+    const socket = connect(endpoint);
+    const finish = (value: boolean): void => {
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+    socket.once("timeout", () => finish(false));
+  });
 };
 
 const handshake = async (client: Client, token = TOKEN): Promise<void> => {
@@ -911,14 +928,7 @@ test("the bridge keeps its session file in a private session directory", async (
   const base = tempDir(t);
   const sessionDirectory = path.join(base, "session");
   const root = workspaceRoot(t);
-  const bridge = startBridgeProcess(t, [
-    "--socket",
-    path.join(sessionDirectory, "bridge.sock"),
-    "--session-dir",
-    sessionDirectory,
-    "--workspace",
-    root,
-  ]);
+  const bridge = startBridgeProcess(t, ["--session-dir", sessionDirectory, "--workspace", root]);
 
   const sessionFile = await withTimeout(
     bridge.stdout,
@@ -933,7 +943,38 @@ test("the bridge keeps its session file in a private session directory", async (
   bridge.child.kill("SIGTERM");
   assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 0);
   assert.equal(existsSync(sessionFile), false);
-  assert.equal(existsSync(path.join(sessionDirectory, "bridge.sock")), false);
+  // The guarantee under the old `existsSync(socket)` was "the address is free again", stated
+  // platform-neutrally. That the POSIX socket *file* is the thing removed is proven once in
+  // "a clean close unlinks the socket file" below.
+  assert.equal(await isReachable(bridgeEndpoint(sessionDirectory)), false);
+});
+
+test("a clean close unlinks the socket file", {
+  skip:
+    process.platform === "win32"
+      ? "a named pipe has no file to unlink; this proves the bridge removes the POSIX socket file it bound"
+      : false,
+}, async (t) => {
+  const base = tempDir(t);
+  const sessionDirectory = path.join(base, "session");
+  const workspace = path.join(base, "workspace");
+  mkdirSync(workspace);
+  const bridge = startBridgeProcess(t, [
+    "--session-dir",
+    sessionDirectory,
+    "--workspace",
+    workspace,
+  ]);
+  const sessionFile = await withTimeout(
+    bridge.stdout,
+    ANSWER_TIMEOUT_MS,
+    "the bridge never printed its session file",
+  );
+  const socketPath = readSessionFile(sessionFile).socketPath;
+
+  bridge.child.kill("SIGTERM");
+  assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 0);
+  assert.equal(existsSync(socketPath), false);
 });
 
 test("a signal that arrives right after the bridge announces itself still cleans up", async (t) => {
@@ -944,12 +985,9 @@ test("a signal that arrives right after the bridge announces itself still cleans
   for (let round = 0; round < 10; round += 1) {
     const base = tempDir(t);
     const sessionDirectory = path.join(base, "session");
-    const socketPath = path.join(sessionDirectory, "bridge.sock");
     const workspace = path.join(base, "workspace");
     mkdirSync(workspace);
     const bridge = startBridgeProcess(t, [
-      "--socket",
-      socketPath,
       "--session-dir",
       sessionDirectory,
       "--workspace",
@@ -968,24 +1006,17 @@ test("a signal that arrives right after the bridge announces itself still cleans
       `round ${round}`,
     );
     assert.equal(existsSync(path.join(sessionDirectory, "session.json")), false, `round ${round}`);
-    assert.equal(existsSync(socketPath), false, `round ${round}`);
+    // The address a clean close is supposed to free is the bridge's own endpoint, not a file path.
+    assert.equal(await isReachable(bridgeEndpoint(sessionDirectory)), false, `round ${round}`);
   }
 });
 
 test("the bridge starts again after a crash and refuses the old token", async (t) => {
   const base = tempDir(t);
   const sessionDirectory = path.join(base, "session");
-  const socketPath = path.join(sessionDirectory, "bridge.sock");
   const workspace = path.join(base, "workspace");
   mkdirSync(workspace);
-  const bridgeArguments = [
-    "--socket",
-    socketPath,
-    "--session-dir",
-    sessionDirectory,
-    "--workspace",
-    workspace,
-  ];
+  const bridgeArguments = ["--session-dir", sessionDirectory, "--workspace", workspace];
 
   const first = startBridgeProcess(t, bridgeArguments);
   const firstSession = await withTimeout(
@@ -993,15 +1024,20 @@ test("the bridge starts again after a crash and refuses the old token", async (t
     ANSWER_TIMEOUT_MS,
     "the bridge never printed its session file",
   );
+  const socketPath = readSessionFile(firstSession).socketPath;
   const firstToken = readSessionFile(firstSession).token;
 
-  // A crash leaves the socket file behind: the process is killed, so nothing
-  // cleans up after it.
+  // A crash leaves the socket behind: the process is killed, so nothing cleans
+  // up after it. On POSIX that is the file; a named pipe leaves no file, so the
+  // neutral fact both share is that nothing still answers on the address.
   first.child.kill("SIGKILL");
   await withTimeout(first.code, ANSWER_TIMEOUT_MS, "the bridge never died");
-  assert.equal(existsSync(socketPath), true);
+  if (!isNamedPipe(socketPath)) {
+    assert.equal(existsSync(socketPath), true);
+  }
+  assert.equal(await isReachable(socketPath), false);
 
-  // The new bridge takes the socket path over and starts again.
+  // The new bridge takes the address over and starts again.
   const second = startBridgeProcess(t, bridgeArguments);
   const secondSession = await withTimeout(
     second.stdout,
@@ -1026,20 +1062,17 @@ test("the bridge starts again after a crash and refuses the old token", async (t
 test("a second bridge refuses to take over a live bridge's socket", async (t) => {
   const base = tempDir(t);
   const sessionDirectory = path.join(base, "session");
-  const socketPath = path.join(sessionDirectory, "bridge.sock");
   const workspace = path.join(base, "workspace");
   mkdirSync(workspace);
-  const bridgeArguments = [
-    "--socket",
-    socketPath,
-    "--session-dir",
-    sessionDirectory,
-    "--workspace",
-    workspace,
-  ];
+  const bridgeArguments = ["--session-dir", sessionDirectory, "--workspace", workspace];
 
   const first = startBridgeProcess(t, bridgeArguments);
-  await withTimeout(first.stdout, ANSWER_TIMEOUT_MS, "the bridge never printed its session file");
+  const firstSession = await withTimeout(
+    first.stdout,
+    ANSWER_TIMEOUT_MS,
+    "the bridge never printed its session file",
+  );
+  const socketPath = readSessionFile(firstSession).socketPath;
 
   // The second bridge finds a live socket and refuses to start.
   const second = startBridgeProcess(t, bridgeArguments);
@@ -1065,20 +1098,17 @@ test("a second bridge refuses to take over a live bridge's socket", async (t) =>
 test("a bridge that refused to start leaves the live bridge's socket alone", async (t) => {
   const base = tempDir(t);
   const sessionDirectory = path.join(base, "session");
-  const socketPath = path.join(sessionDirectory, "bridge.sock");
   const workspace = path.join(base, "workspace");
   mkdirSync(workspace);
-  const bridgeArguments = [
-    "--socket",
-    socketPath,
-    "--session-dir",
-    sessionDirectory,
-    "--workspace",
-    workspace,
-  ];
+  const bridgeArguments = ["--session-dir", sessionDirectory, "--workspace", workspace];
 
   const live = startBridgeProcess(t, bridgeArguments);
-  await withTimeout(live.stdout, ANSWER_TIMEOUT_MS, "the bridge never printed its session file");
+  const liveSession = await withTimeout(
+    live.stdout,
+    ANSWER_TIMEOUT_MS,
+    "the bridge never printed its session file",
+  );
+  const socketPath = readSessionFile(liveSession).socketPath;
 
   // The second bridge finds the live socket and refuses to start. It is held
   // in that state, so the signal below reaches a bridge that never bound the
@@ -1093,8 +1123,8 @@ test("a bridge that refused to start leaves the live bridge's socket alone", asy
   second.child.kill("SIGTERM");
   await withTimeout(second.code, ANSWER_TIMEOUT_MS, "the second bridge never exited");
 
-  // The live bridge keeps its socket and still answers its clients.
-  assert.equal(existsSync(socketPath), true);
+  // The live bridge keeps its address and still answers its clients.
+  assert.equal(await isReachable(socketPath), true);
   const client = connectClient(socketPath);
   client.send({
     id: "r1",
@@ -1267,10 +1297,13 @@ test("the bridge accepts a socket in a nested directory of the session directory
   mkdirSync(sessionDirectory);
   const nested = path.join(sessionDirectory, "nested");
   mkdirSync(nested);
+  // The nested address is not the bridge's default (that would be derived from
+  // the session directory itself), so the socket is named here on purpose.
+  const socketPath = bridgeEndpoint(nested);
 
   const bridge = startBridgeProcess(t, [
     "--socket",
-    path.join(nested, "bridge.sock"),
+    socketPath,
     "--session-dir",
     sessionDirectory,
     "--workspace",
@@ -1284,7 +1317,7 @@ test("the bridge accepts a socket in a nested directory of the session directory
   );
 
   assert.equal(sessionFile, path.join(sessionDirectory, "session.json"));
-  assert.equal(existsSync(path.join(nested, "bridge.sock")), true);
+  assert.equal(await isReachable(socketPath), true);
 });
 
 test("agent.endInput closes the child's stdin, and an unknown agent is refused", async (t) => {

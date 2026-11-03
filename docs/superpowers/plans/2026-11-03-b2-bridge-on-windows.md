@@ -379,24 +379,26 @@ git commit -m "feat(bridge): start on a named pipe where a Unix socket cannot be
 ### Task 3: the bridge's own suites reach it on Windows
 
 **Files:**
-- Modify: `apps/local-agent-bridge/test/server.test.ts` (:174 builds the path; :915-1240 pass
-  `--socket`; :971/:1002/:1097 assert a socket *file* exists or does not)
-- Modify: `apps/local-agent-bridge/test/transport.test.ts`, `transport-recovery.test.ts`,
-  `apply.test.ts`, `apply-recovery.test.ts`, `agent-process.test.ts`, `diff.test.ts`,
-  `git-identity.test.ts`, `preview.test.ts`, `snapshot.test.ts`, `workspace.test.ts`, `worktree.test.ts`
-  — only where each builds or passes an address.
+- Modify: `apps/local-agent-bridge/test/server.test.ts` — and **only this file**. It holds all 52 of
+  the directory's address sites (`:174` builds the path, `:915-1240` pass `--socket`, `:971`/`:1002`/
+  `:1097` assert a socket *file*). Measured 2026-11-03 with
+  `grep -cE "bridge\.sock|--socket|listen\(" apps/local-agent-bridge/test/*.test.ts`: every other suite
+  in the directory returns 0, and `session-file.test.ts:21` is a fixture literal, not a bind. No other
+  file in this directory changes, and Tasks 5 and 6 own the two files that still fail for mode and
+  symlink reasons.
 
 **Interfaces:**
 - Consumes: `bridgeEndpoint`, `isNamedPipe` (Task 1).
 - Produces: no production change. The 37 `listen EACCES` + 5 "never printed its session file"
   failures in `apps/local-agent-bridge/test/` go to the platform-independent residue.
 
-- [ ] **Step 1: find every address the tests build**
+- [ ] **Step 1: find every address the suite builds**
 
-Run: `grep -rn "bridge\.sock\|--socket" apps/local-agent-bridge/test`
-Expected: a list. Every entry becomes `bridgeEndpoint(<the directory it already uses>)`, and every
-explicit `--socket <that>` becomes nothing — the bridge now names its own address, so a test that both
-names a session directory and passes a socket is asserting two things about one fact.
+Run: `grep -n "bridge\.sock\|--socket" apps/local-agent-bridge/test/server.test.ts`
+Expected: the 52 sites. Every `path.join(<dir>, "bridge.sock")` becomes
+`bridgeEndpoint(<the same directory>)`, and every explicit `--socket <that>` becomes nothing — the
+bridge now names its own address, so a test that both names a session directory and passes a socket is
+asserting two things about one fact.
 
 - [ ] **Step 2: replace the file-existence assertions with reachability**
 
