@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { realpath } from "node:fs/promises";
 import {
   type GitCommit,
   type GitDiffResult,
@@ -42,8 +43,14 @@ export const runGit = (args: string[], cwd: string): Promise<GitResult> =>
  */
 export const gitStatus = async (workspaceRoot: string): Promise<GitStatus> => {
   const toplevel = await runGit(["rev-parse", "--show-toplevel"], workspaceRoot);
+  // Git prints forward slashes on Windows; a client comparing this against its own
+  // `path.resolve` would find two different roots for one repository. The four other
+  // `--show-toplevel` readers here resolve before they compare or publish, and this is
+  // the same rule.
   const repositoryRoot =
-    toplevel.code === 0 && toplevel.stdout.trim() !== "" ? toplevel.stdout.trim() : workspaceRoot;
+    toplevel.code === 0 && toplevel.stdout.trim() !== ""
+      ? await realpath(toplevel.stdout.trim())
+      : workspaceRoot;
   const branchResult = await runGit(["rev-parse", "--abbrev-ref", "HEAD"], workspaceRoot);
   const headResult = await runGit(["rev-parse", "HEAD"], workspaceRoot);
   const branch = branchResult.code === 0 ? branchResult.stdout.trim() : "";
