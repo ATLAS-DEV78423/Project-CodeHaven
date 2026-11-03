@@ -7,15 +7,18 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { bridgeSessionFileSchema } from "@codehaven/contracts";
 import { readSessionFile, removeSessionFile, writeSessionFile } from "../src/session-file.ts";
+import {
+  assertPrivateDirectory,
+  assertPrivateFile,
+  plantDirectoryLink,
+  privateRoot,
+} from "./platform-privacy.ts";
 
 const SESSION = bridgeSessionFileSchema.parse({
   socketPath: "/tmp/bridge.sock",
@@ -27,7 +30,10 @@ const SESSION = bridgeSessionFileSchema.parse({
 });
 
 const tempDir = (t: TestContext): string => {
-  const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
+  // A session file holds the bridge token, so the fixture sits where the platform keeps it out of
+  // other users' hands: mode 0700 anywhere, and on Windows the app-data root whose security
+  // descriptor the OS already restricts — `privateRoot()` says which is which.
+  const base = mkdtempSync(path.join(privateRoot(), "codehaven-bridge-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   return base;
 };
@@ -38,8 +44,8 @@ test("writeSessionFile creates a 0700 directory and a 0600 session file", (t) =>
   const file = writeSessionFile(directory, SESSION);
 
   assert.equal(file, path.join(directory, "session.json"));
-  assert.equal(statSync(directory).mode & 0o777, 0o700);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assertPrivateDirectory(directory);
+  assertPrivateFile(file);
 });
 
 test("writeSessionFile corrects the modes of a pre-existing directory and file", (t) => {
@@ -52,23 +58,34 @@ test("writeSessionFile corrects the modes of a pre-existing directory and file",
 
   writeSessionFile(directory, SESSION);
 
-  assert.equal(statSync(directory).mode & 0o777, 0o700);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  // Outside Windows these are the corrections: a loose pre-existing path is tightened by the write.
+  // Here `chmodSync` changed no bit when it loosened them, so what the assertions below can hold is
+  // the end state — the token's directory and file are private to this user after the write.
+  assertPrivateDirectory(directory);
+  assertPrivateFile(file);
 });
 
-test("writeSessionFile replaces a planted symlink instead of writing through it", (t) => {
+test("writeSessionFile replaces a planted link instead of writing through it", (t) => {
   const base = tempDir(t);
   const directory = path.join(base, "session-dir");
   mkdirSync(directory);
-  const victim = path.join(base, "victim.txt");
+  // Something else's file stands behind the planted path: a write that followed the link would put
+  // the session record there instead of replacing the path. A junction is the link Windows allows
+  // without Developer Mode and a directory symlink its POSIX twin, so the plant is a directory link
+  // on both — `lstat` sees one reparse point either way, and `writeFileSync` on a link that leads to
+  // a directory fails rather than following it, which is what the missing-removal case looks like.
+  const refuge = path.join(base, "refuge");
+  mkdirSync(refuge);
+  const victim = path.join(refuge, "victim.txt");
   writeFileSync(victim, "original");
-  symlinkSync(victim, path.join(directory, "session.json"));
+  plantDirectoryLink(refuge, path.join(directory, "session.json"));
 
   const file = writeSessionFile(directory, SESSION);
 
   assert.equal(readFileSync(victim, "utf8"), "original");
+  assert.equal(existsSync(path.join(refuge, "session.json")), false);
   assert.equal(lstatSync(file).isFile(), true);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assertPrivateFile(file);
 });
 
 test("readSessionFile returns what was written", (t) => {

@@ -1,14 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import {
-  existsSync,
-  lstatSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -29,6 +21,12 @@ import {
   type GitRunner,
 } from "../src/commands/worktree.ts";
 import { GitRecoveryJournal } from "../src/git-recovery-journal.ts";
+import {
+  assertPrivateDirectory,
+  assertPrivateFile,
+  plantDirectoryLink,
+  privateRoot,
+} from "./platform-privacy.ts";
 
 const WORKSPACE = workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
 const SESSION = sessionIdSchema.parse("4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
@@ -166,6 +164,8 @@ test("creation refuses symlink escape and removal refuses dirty worktrees", asyn
   mkdirLink(root);
   const manager = createGitWorktreeManager({ root, managedDirectoryName: "link/worktrees" });
   await assert.rejects(manager.create(input(base)), { code: "unsafe_path" });
+  // A junction comes off with `rmSync` exactly as a directory symlink does: the link goes and the
+  // directory it pointed at stays, so the half of this test below it still runs against the repo.
   rmSync(path.join(root, "link"));
 
   const normal = createGitWorktreeManager({ root });
@@ -180,7 +180,9 @@ test("creation refuses symlink escape and removal refuses dirty worktrees", asyn
   assert.equal(existsSync(created.path), true);
 
   function mkdirLink(repositoryRoot: string): void {
-    symlinkSync(outside, path.join(repositoryRoot, "link"), "dir");
+    // A directory symlink needs Developer Mode on Windows; a junction is the same reparse point to
+    // `lstat`, needs no privilege, and points outside the repository just the same.
+    plantDirectoryLink(outside, path.join(repositoryRoot, "link"));
   }
 });
 
@@ -204,7 +206,9 @@ test("diff returns counts and paths, never patch text or stderr", async (t) => {
 });
 
 test("recovery journal writes atomic restrictive metadata-only records", async (t) => {
-  const directory = mkdtempSync(path.join(tmpdir(), "codehaven-journal-"));
+  // A recovery record names the lane's local path, so the journal sits where the platform keeps it
+  // out of other users' hands — the same root the session file needs.
+  const directory = mkdtempSync(path.join(privateRoot(), "codehaven-journal-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const journal = new GitRecoveryJournal(directory);
   await journal.record({
@@ -226,9 +230,9 @@ test("recovery journal writes atomic restrictive metadata-only records", async (
   assert.equal("localPath" in entry, true);
   assert.equal("stderr" in entry, false);
   assert.equal(JSON.stringify(entries).includes("repository source"), false);
-  assert.equal((lstatSync(directory).mode & 0o777).toString(8), "700");
+  assertPrivateDirectory(directory);
   const journalPath = path.join(directory, `${entry.journalId}.json`);
-  assert.equal((lstatSync(journalPath).mode & 0o777).toString(8), "600");
+  assertPrivateFile(journalPath);
   assert.equal(readFileSync(journalPath, "utf8").includes("repository source"), false);
 });
 

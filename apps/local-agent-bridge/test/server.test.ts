@@ -9,8 +9,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createConnection } from "node:net";
@@ -34,6 +32,13 @@ import { ProcessRegistry } from "../src/process-registry.ts";
 import { createBridgeServer } from "../src/server.ts";
 import { readSessionFile } from "../src/session-file.ts";
 import { createWorkspaceRegistry } from "../src/workspace.ts";
+import {
+  assertPrivateDirectory,
+  assertPrivateFile,
+  permissionsOf,
+  plantDirectoryLink,
+  privateRoot,
+} from "./platform-privacy.ts";
 
 const TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const CLIENT_VERSION = "1.0.0";
@@ -67,6 +72,20 @@ const removeTempDir = async (base: string): Promise<void> => {
 
 const tempDir = (t: TestContext): string => {
   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
+  t.after(() => removeTempDir(base));
+  return base;
+};
+
+/**
+ * A base whose directory the platform keeps to this user.
+ *
+ * A session file carries a live token, and the guarantee that only this user reads it is a mode bit
+ * outside Windows and an inherited security descriptor inside them. `privateRoot()` names the root
+ * that carries it here, which is not the temp directory on a Windows machine with a second local
+ * account.
+ */
+const privateTempDir = (t: TestContext): string => {
+  const base = mkdtempSync(path.join(privateRoot(), "codehaven-bridge-"));
   t.after(() => removeTempDir(base));
   return base;
 };
@@ -616,7 +635,7 @@ test("a launch through a symlink that leaves the workspace is refused", async (t
   const root = workspaceRoot(t);
   const outside = path.join(tempDir(t), "outside");
   mkdirSync(outside);
-  symlinkSync(outside, path.join(root, "escape"));
+  plantDirectoryLink(outside, path.join(root, "escape"));
   const bridge = await startBridge(t, [root]);
   const client = connectClient(bridge.socketPath);
   await handshake(client);
@@ -953,7 +972,7 @@ test("the registry passes the declared environment and nothing else", async (t) 
 });
 
 test("the bridge keeps its session file in a private session directory", async (t) => {
-  const base = tempDir(t);
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
   const root = workspaceRoot(t);
   const bridge = startBridgeProcess(t, ["--session-dir", sessionDirectory, "--workspace", root]);
@@ -965,8 +984,19 @@ test("the bridge keeps its session file in a private session directory", async (
   );
 
   assert.equal(sessionFile, path.join(sessionDirectory, "session.json"));
-  assert.equal(statSync(sessionDirectory).mode & 0o777, 0o700);
-  assert.equal(statSync(sessionFile).mode & 0o777, 0o600);
+  assertPrivateDirectory(sessionDirectory);
+  assertPrivateFile(sessionFile);
+
+  if (process.platform === "win32") {
+    // The privacy of the token has just been asserted here, against the file the real bridge wrote.
+    // What follows is the signal class: `kill("SIGTERM")` on Windows terminates the process outright,
+    // no handler runs, so the clean shutdown these three assertions read the effects of never happens
+    // — the same ruling that skips the two other signal cases in this file.
+    t.skip(
+      "Windows has no deliverable SIGTERM: the bridge dies with its default disposition, so its shutdown cannot be observed (the private-directory and private-file assertions above this line did run)",
+    );
+    return;
+  }
 
   bridge.child.kill("SIGTERM");
   assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 0);
@@ -1222,6 +1252,10 @@ test("the bridge refuses a socket outside the session directory", async (t) => {
   const shared = path.join(base, "shared");
   mkdirSync(shared);
   chmodSync(shared, 0o755);
+  const permissionsBefore = permissionsOf(shared);
+  // The loose mode this case starts from is a POSIX fact: `chmodSync` sets no bit a reader can see
+  // here, so on Windows the claim below rests on the descriptor comparison alone.
+  if (process.platform !== "win32") assert.equal(permissionsBefore, "755");
 
   const bridge = startBridgeProcess(t, [
     "--socket",
@@ -1237,8 +1271,13 @@ test("the bridge refuses a socket outside the session directory", async (t) => {
     1,
   );
   assert.match(await bridge.stderr, /session directory/);
-  // The bridge never locks down a directory it does not own.
-  assert.equal(statSync(shared).mode & 0o777, 0o755);
+  // The bridge never locks down a directory it does not own. What that state is made of is the
+  // platform's own: the mode bits outside Windows, the security descriptor inside them.
+  assert.equal(
+    permissionsOf(shared),
+    permissionsBefore,
+    "the bridge changed a directory it does not own",
+  );
 });
 
 test("the bridge refuses a session directory that is a symbolic link", async (t) => {
@@ -1246,8 +1285,12 @@ test("the bridge refuses a session directory that is a symbolic link", async (t)
   const target = path.join(base, "target");
   mkdirSync(target);
   chmodSync(target, 0o755);
+  const permissionsBefore = permissionsOf(target);
+  if (process.platform !== "win32") assert.equal(permissionsBefore, "755");
   const link = path.join(base, "session");
-  symlinkSync(target, link);
+  // A junction is the link Windows hands out without Developer Mode: `lstat` reports it as the same
+  // symbolic link the guard reads, and `realpath` sends it to the same foreign directory.
+  plantDirectoryLink(target, link);
 
   const bridge = startBridgeProcess(t, [
     "--socket",
@@ -1263,8 +1306,12 @@ test("the bridge refuses a session directory that is a symbolic link", async (t)
     1,
   );
   assert.match(await bridge.stderr, /symbolic link/);
-  // The target of the link is never touched.
-  assert.equal(statSync(target).mode & 0o777, 0o755);
+  // The target of the link is never touched — neither its permission state nor a session file in it.
+  assert.equal(
+    permissionsOf(target),
+    permissionsBefore,
+    "the bridge changed the directory behind the link",
+  );
   assert.equal(existsSync(path.join(target, "session.json")), false);
 });
 
@@ -1305,7 +1352,7 @@ test("the bridge refuses a socket inside a symlinked subdirectory", async (t) =>
   mkdirSync(sessionDirectory);
   const outside = path.join(base, "outside");
   mkdirSync(outside);
-  symlinkSync(outside, path.join(sessionDirectory, "link"));
+  plantDirectoryLink(outside, path.join(sessionDirectory, "link"));
 
   const bridge = startBridgeProcess(t, [
     "--socket",
