@@ -12,6 +12,7 @@ import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
+import { bridgeEndpoint, isNamedPipe } from "./endpoint.ts";
 import { BRIDGE_VERSION, createBridgeServer } from "./server.ts";
 import { removeSessionFile, SESSION_FILE_NAME, writeSessionFile } from "./session-file.ts";
 import { createWorkspaceRegistry, type WorkspaceRegistry } from "./workspace.ts";
@@ -130,36 +131,45 @@ const main = async (): Promise<void> => {
     process.stdout.write(`${BRIDGE_VERSION}\n`);
     return;
   }
-  if (options.socket === null || options.workspaces.length === 0) {
+  if (options.workspaces.length === 0) {
     process.stderr.write(`${USAGE}\n`);
     process.exitCode = 2;
     return;
   }
 
   const sessionDirectory = path.resolve(options.sessionDir ?? defaultSessionDir());
-  const socketPath = path.resolve(options.socket);
+  // An explicit `--socket` still wins, so a runbook that names an address keeps working; omitted,
+  // the address is the platform's and there is one rule for it rather than one per caller.
+  const socketPath =
+    options.socket === null ? bridgeEndpoint(sessionDirectory) : path.resolve(options.socket);
   assertSessionDirectory(sessionDirectory);
   // The socket lives in the bridge's own private directory, next to the
   // session file that holds the token. A shared directory is never locked
-  // down by the bridge, so the socket may not live in one.
-  const relative = path.relative(sessionDirectory, socketPath);
-  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new StartupError("the socket must be inside the session directory");
+  // down by the bridge, so the socket may not live in one. A pipe is inside
+  // no directory: the private-directory rule holds there through the session
+  // file that carries the token, and the address is a hash of it, not a path in it.
+  if (!isNamedPipe(socketPath)) {
+    const relative = path.relative(sessionDirectory, socketPath);
+    if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw new StartupError("the socket must be inside the session directory");
+    }
   }
   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
   chmodSync(sessionDirectory, 0o700);
   // The real paths decide: a symlinked subdirectory would put the socket
   // outside the private directory the bridge just locked down.
-  const realSessionDirectory = realpathSync(sessionDirectory);
-  let realSocketDirectory: string;
-  try {
-    realSocketDirectory = realpathSync(path.dirname(socketPath));
-  } catch {
-    throw new StartupError("the socket's directory does not exist");
-  }
-  const realRelative = path.relative(realSessionDirectory, realSocketDirectory);
-  if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
-    throw new StartupError("the socket must be inside the session directory");
+  if (!isNamedPipe(socketPath)) {
+    const realSessionDirectory = realpathSync(sessionDirectory);
+    let realSocketDirectory: string;
+    try {
+      realSocketDirectory = realpathSync(path.dirname(socketPath));
+    } catch {
+      throw new StartupError("the socket's directory does not exist");
+    }
+    const realRelative = path.relative(realSessionDirectory, realSocketDirectory);
+    if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
+      throw new StartupError("the socket must be inside the session directory");
+    }
   }
 
   let workspaces: WorkspaceRegistry;
@@ -208,8 +218,9 @@ const main = async (): Promise<void> => {
     }
     // The socket belongs to the bridge that bound it. A bridge that never
     // bound it must not remove the file, or the live bridge loses the socket
-    // its clients connect to.
-    if (boundSocket) {
+    // its clients connect to. A pipe has no file to remove, and removing its
+    // name would take a live bridge's address.
+    if (boundSocket && !isNamedPipe(socketPath)) {
       try {
         rmSync(socketPath, { force: true });
       } catch (error) {
@@ -238,7 +249,9 @@ const main = async (): Promise<void> => {
   if (await isSocketInUse(socketPath)) {
     throw new StartupError("another bridge is already listening on the socket");
   }
-  rmSync(socketPath, { force: true });
+  if (!isNamedPipe(socketPath)) {
+    rmSync(socketPath, { force: true });
+  }
   rmSync(path.join(sessionDirectory, SESSION_FILE_NAME), { force: true });
 
   // The socket listens before the session file appears, so a client that reads
