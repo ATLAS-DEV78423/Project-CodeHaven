@@ -2,7 +2,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   BRIDGE_SESSION_FILE_NAME,
-  bridgeSessionDirectoryName,
+  bridgeSessionDirectoryPath,
   type ProviderId,
 } from "@codehaven/contracts";
 import * as vscode from "vscode";
@@ -15,8 +15,10 @@ import { createVsCodeHost } from "./shell/vscode-host.ts";
 /**
  * The session file the shell reads when the user configures no path.
  *
- * The directory is per user, so two people on one machine never read each
- * other's bridge session.
+ * The directory is per user, so two people on one machine never read each other's bridge session,
+ * and it sits in the root the platform restricts to this one. `bridgeSessionDirectoryPath` is the
+ * same composition the bridge builds its own default from, so the writer and the reader cannot
+ * drift.
  */
 export function defaultSessionFilePath(): string {
   let username = "user";
@@ -25,7 +27,16 @@ export function defaultSessionFilePath(): string {
   } catch {
     // A system without a passwd entry still gets a usable directory.
   }
-  return path.join(os.tmpdir(), bridgeSessionDirectoryName(username), BRIDGE_SESSION_FILE_NAME);
+  return path.join(
+    bridgeSessionDirectoryPath({
+      platform: process.platform,
+      localAppData: process.env.LOCALAPPDATA,
+      homeDirectory: os.homedir(),
+      tempDirectory: os.tmpdir(),
+      username,
+    }),
+    BRIDGE_SESSION_FILE_NAME,
+  );
 }
 
 /**

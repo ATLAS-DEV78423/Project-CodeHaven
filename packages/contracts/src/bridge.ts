@@ -1,3 +1,4 @@
+import path from "node:path";
 import { z } from "zod";
 import { errorEnvelopeSchema } from "./errors.ts";
 import {
@@ -473,6 +474,91 @@ export const BRIDGE_SESSION_FILE_NAME = "session.json";
 /** The per-user directory the session file lives in. */
 export function bridgeSessionDirectoryName(username: string): string {
   return `codehaven-bridge-${username}`;
+}
+
+/** An absolute path on a local disk — neither a share nor a relative value dressed up as one. */
+const isLocalAbsolute = (root: string): boolean =>
+  root.length > 0 && path.win32.isAbsolute(root) && !root.startsWith("\\");
+
+/**
+ * Whether `root` is the temp directory or something inside it. A relative anything answers no, which
+ * keeps this pure: resolving a relative string reads the process's cwd, and the caller that owns a
+ * relative value refuses it before creating anything (`apps/local-agent-bridge/src/main.ts`).
+ *
+ * An ancestor answers no too, which is the point: on a default profile the temp directory is a *child*
+ * of local app data, and that is why app data carries the guarantee temp does not.
+ */
+const isInsideTemp = (root: string, temp: string): boolean => {
+  if (!path.win32.isAbsolute(root) || !path.win32.isAbsolute(temp)) return false;
+  // `resolve` drops any trailing separator and Windows compares case-insensitively, so two strings
+  // name the same directory exactly when these agree.
+  const rootPath = path.win32.resolve(root).toLowerCase();
+  const tempPath = path.win32.resolve(temp).toLowerCase();
+  if (rootPath === tempPath) return true;
+  const inside = tempPath.endsWith(path.win32.sep) ? tempPath : tempPath + path.win32.sep;
+  return rootPath.startsWith(inside);
+};
+
+/**
+ * The root the per-user session directory sits in: the directory the platform restricts to this
+ * user. On Windows that is the local app-data directory — the temp directory is not, its security
+ * descriptor can name other accounts on the machine. Elsewhere the temp directory is fine because
+ * the bridge sets 0700 on the directory it creates, which POSIX actually enforces.
+ *
+ * `LOCALAPPDATA` is used only when it is a local absolute directory outside the temp tree; every
+ * rejected shape is a way the token leaves this account or this machine:
+ * - not absolute (`""`, a blank, `AppData\Local`) joins to a path *under the process's working
+ *   directory* — the repository the person pointed the bridge at — where a `git add -A`, a backup or
+ *   a sync folder can carry the token out;
+ * - the temp directory itself **or anything inside it**, in any casing: a child inherits the
+ *   descriptor that names other accounts, which is the whole reason this root is not `os.tmpdir()`.
+ *   Equality alone left the first case open;
+ * - a leading backslash is a UNC share (`\\server\share`, `\\file.corp\Users$…`) or a
+ *   current-drive-rooted path — the token would sit where this account's descriptor does not govern.
+ * `??` and `||` each let the first group through. The fallback is joined with the win32 separator so
+ * a win32 input read on a POSIX host yields one string rather than a mixed-separator one.
+ *
+ * The home join is then checked the same way for the one thing that has no substitute: when it too is
+ * the temp directory or inside it — a profile whose temp *is* its app data, a `TEMP` set to a drive
+ * root — no root on this machine carries the guarantee, and this refuses rather than writing the
+ * token somewhere it just said it would not. Absoluteness of the composed result is still the
+ * create site's business: a relative home directory has no local root to substitute. An 8.3 short
+ * name (`\TEMP~1`), a `SUBST` drive or a junction into temp is invisible to string comparison and is
+ * not caught here; only the descriptor check in the test helper sees those.
+ */
+export function bridgeSessionDirectoryRoot(input: {
+  readonly platform: NodeJS.Platform;
+  readonly localAppData: string | undefined;
+  readonly homeDirectory: string;
+  readonly tempDirectory: string;
+}): string {
+  if (input.platform !== "win32") return input.tempDirectory;
+  const temp = input.tempDirectory?.trim() ?? "";
+  const candidate = input.localAppData?.trim() ?? "";
+  if (isLocalAbsolute(candidate) && !isInsideTemp(candidate, temp)) return candidate;
+  const fallback = path.win32.join(input.homeDirectory, "AppData", "Local");
+  if (isInsideTemp(fallback, temp)) {
+    throw new Error("no session directory root this platform restricts to this user");
+  }
+  return fallback;
+}
+
+/**
+ * The session directory of one user: the private root with the per-user name under it.
+ *
+ * This is the composition both processes call, so the reader cannot look somewhere the writer did
+ * not write. The separator follows `platform`, not the host process — the same rule the root now
+ * uses — so a win32 input composes the identical string wherever the test runs it.
+ */
+export function bridgeSessionDirectoryPath(input: {
+  readonly platform: NodeJS.Platform;
+  readonly localAppData: string | undefined;
+  readonly homeDirectory: string;
+  readonly tempDirectory: string;
+  readonly username: string;
+}): string {
+  const join = input.platform === "win32" ? path.win32.join : path.posix.join;
+  return join(bridgeSessionDirectoryRoot(input), bridgeSessionDirectoryName(input.username));
 }
 
 export type BridgeCommand = z.infer<typeof bridgeCommandSchema>;

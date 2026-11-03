@@ -11,7 +11,11 @@ import {
 import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { BRIDGE_PROTOCOL_VERSION, createLogger } from "@codehaven/contracts";
+import {
+  BRIDGE_PROTOCOL_VERSION,
+  bridgeSessionDirectoryPath,
+  createLogger,
+} from "@codehaven/contracts";
 import { bridgeEndpoint, isNamedPipe } from "./endpoint.ts";
 import { BRIDGE_VERSION, createBridgeServer } from "./server.ts";
 import { removeSessionFile, SESSION_FILE_NAME, writeSessionFile } from "./session-file.ts";
@@ -27,9 +31,46 @@ interface Options {
 const USAGE =
   "usage: [--socket <path>] [--session-dir <path>] --workspace <root> [--workspace <root> ...]";
 
-/** The private per-user directory the bridge keeps its session file in. */
-const defaultSessionDir = (): string =>
-  path.join(os.tmpdir(), `codehaven-bridge-${os.userInfo().username}`);
+/**
+ * The account the session directory is named for.
+ *
+ * The reader in the extension falls back to `"user"` when `os.userInfo()` throws, and the writer has
+ * to fall back the same way: a different username is a different directory, and a bridge that died
+ * here — or wrote where nobody looks — is worse than one that shares the fallback name.
+ */
+const sessionUsername = (): string => {
+  try {
+    return os.userInfo().username;
+  } catch {
+    // A system without a passwd entry still gets a usable directory.
+    return "user";
+  }
+};
+
+/**
+ * The private per-user directory the bridge keeps its session file in.
+ *
+ * `bridgeSessionDirectoryPath` is the one composition of the root rule and the name rule, and the
+ * extension calls the same function: the file carries the token that launches processes, and both
+ * processes have to agree on where it lives.
+ *
+ * That rule refuses a machine where every candidate root sits inside the temp directory. Here the
+ * refusal becomes one the operator reads; its message names no path, because a refused value never
+ * reaches a log line or an error response (AGENTS.md §5.3).
+ */
+const defaultSessionDir = (): string => {
+  try {
+    return bridgeSessionDirectoryPath({
+      platform: process.platform,
+      localAppData: process.env.LOCALAPPDATA,
+      homeDirectory: os.homedir(),
+      tempDirectory: os.tmpdir(),
+      username: sessionUsername(),
+    });
+  } catch {
+    throw new StartupError("no session directory root this platform restricts to this user");
+  }
+};
 
 /**
  * A startup failure the bridge explains itself.
@@ -48,8 +89,9 @@ class StartupError extends Error {
 /**
  * The session directory must be a real directory that this user owns.
  *
- * The default lives in a world-writable temp dir, where a symlink of the same
- * name would send the session file and the socket into a foreign directory.
+ * The default sits in a root the bridge does not own — the temp dir outside Windows,
+ * the app-data root inside them — where a symlink of the same name would send the
+ * session file and the socket into a foreign directory.
  * A directory owned by another user is not the bridge's to lock down either.
  * Both are refused before the directory is created or changed.
  */
@@ -137,7 +179,17 @@ const main = async (): Promise<void> => {
     return;
   }
 
-  const sessionDirectory = path.resolve(options.sessionDir ?? defaultSessionDir());
+  // The directory is refused while it is still the value the environment composed: `path.resolve`
+  // would anchor a relative one at the process's working directory — the repository the person
+  // pointed the bridge at — and `assertSessionDirectory` returns quietly when the path does not exist
+  // yet, so nothing downstream would catch it. The root rule cannot fix this case; a relative home
+  // directory, or an empty temp directory, has no local root to substitute. The message names no
+  // path: a refused value never reaches a log line or an error response (AGENTS.md §5.3).
+  const composedSessionDirectory = options.sessionDir ?? defaultSessionDir();
+  if (!path.isAbsolute(composedSessionDirectory)) {
+    throw new StartupError("a session directory must be an absolute path");
+  }
+  const sessionDirectory = path.resolve(composedSessionDirectory);
   assertSessionDirectory(sessionDirectory);
   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
   chmodSync(sessionDirectory, 0o700);

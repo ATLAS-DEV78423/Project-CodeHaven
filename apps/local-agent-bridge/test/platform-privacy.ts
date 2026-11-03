@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, realpathSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { bridgeSessionDirectoryRoot } from "@codehaven/contracts";
 
 /**
  * The two guarantees the bridge's suites assert, stated once, in the currency the running platform
@@ -13,7 +14,7 @@ import path from "node:path";
  * the session file lives in, `0600` on the file. Inside Windows there is no such bit — `chmodSync`
  * changes nothing a reader can see (measured 2026-11-03: `0700`, `0755` and `0644` all report `666`
  * here). What restricts a directory to its owner there is its security descriptor, the one `icacls`
- * prints, which a fresh directory inherits from this user's own app-data root.
+ * prints, which a fresh directory inherits from the app-data root the OS restricts to this account.
  *
  * **A planted link cannot lead a write or a launch out of an approved directory.** Windows refuses a
  * symlink without Developer Mode (`EPERM`, measured: the registry key is absent on this machine) and
@@ -21,19 +22,24 @@ import path from "node:path";
  * `realpath` resolves it to its target, so a guard under test sees the same thing it sees on POSIX.
  */
 
-/** The root Windows restricts to this account; `node:os` has no accessor for it. */
-const appData = (): string => process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming");
-
 /**
  * Where a test puts a fixture that has to be private to this user.
  *
- * Outside Windows it is the temp directory — the mode bits carry the guarantee there, and `chmod`
- * works on any path. On Windows it is app-data, because the descriptor inherited from it is what
- * carries the guarantee, and `os.tmpdir()` is not that directory: measured here, `%TEMP%` hands
- * `Modify` to two further account SIDs, so a session file written into it is readable by another
- * local account.
+ * This is the root production uses, not a copy of the rule: `bridgeSessionDirectoryRoot` is the one
+ * implementation, and a fixture that sat somewhere else would assert a property the product does
+ * not have. Outside Windows it is the temp directory — the mode bits carry the guarantee there, and
+ * `chmod` works on any path. On Windows it is the local app-data directory, because the descriptor
+ * inherited from it is what carries the guarantee, and `os.tmpdir()` is not that directory: measured
+ * here, `%TEMP%` hands `Modify` to two further account SIDs, so a session file written into it is
+ * readable by another local account.
  */
-export const privateRoot = (): string => (process.platform === "win32" ? appData() : os.tmpdir());
+export const privateRoot = (): string =>
+  bridgeSessionDirectoryRoot({
+    platform: process.platform,
+    localAppData: process.env.LOCALAPPDATA,
+    homeDirectory: os.homedir(),
+    tempDirectory: os.tmpdir(),
+  });
 
 /** The mode bits of `target` itself, not whatever it points at. */
 const modeOf = (target: string): string => (lstatSync(target).mode & 0o777).toString(8);
@@ -67,8 +73,21 @@ const foreignEntries = (target: string): string[] =>
   securityDescriptor(target).filter((entry) => !isOwnPrincipal(entry));
 
 /**
- * The Windows form of `0700` and `0600`: the path is its own object, it sits under the app-data root
- * whose descriptor the OS restricts, and that descriptor names no account beyond this one.
+ * The Windows form of `0700` and `0600`: the path is its own object, it sits under the root
+ * production resolves, and its security descriptor names no account beyond this one.
+ *
+ * **The descriptor below is the only carrier of privacy here.** No location assertion in this
+ * repository can separate `%TEMP%` from `%LOCALAPPDATA%` on this machine — `%TEMP%` is a *child* of
+ * `%LOCALAPPDATA%` (measured 2026-11-03), so any containment check a test could write passes for the
+ * very directory this rule exists to reject.
+ *
+ * So the containment check is a **wiring check**, not a privacy one: a fixture is made under
+ * `privateRoot()`, which is whatever root `bridgeSessionDirectoryRoot` answers, so this check passes
+ * for any root the rule names and holds only that the fixture and production agree on it — which is
+ * what makes the descriptor underneath a statement about the directory the bridge actually uses
+ * rather than about a directory the test invented. Where a root is wrong it is the rule that refuses
+ * it (an app-data value that is the temp directory, or a redirect to a share, falls back to the home
+ * join — see `packages/contracts/test/bridge.test.ts`); this check cannot and does not claim to.
  */
 const assertWindowsPrivate = (target: string): void => {
   assert.equal(
@@ -76,11 +95,13 @@ const assertWindowsPrivate = (target: string): void => {
     false,
     "a planted link carries no permissions of its own",
   );
+  // Anchored on `privateRoot()` itself, the root production resolves, so a fixture can never sit
+  // outside it — and the check stops depending on `LOCALAPPDATA` and `os.homedir()` agreeing.
+  const root = path.resolve(privateRoot());
   const resolved = path.resolve(realpathSync(target));
-  const privateRootPath = path.resolve(appData());
   assert.ok(
-    resolved === privateRootPath || resolved.startsWith(privateRootPath + path.sep),
-    `the token must live under this user's app data, not ${resolved}`,
+    resolved === root || resolved.startsWith(root + path.sep),
+    `the fixture is not under the root production resolves: ${resolved}`,
   );
   assert.deepEqual(
     foreignEntries(target),

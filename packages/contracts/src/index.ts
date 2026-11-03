@@ -53,6 +53,8 @@ export {
   bridgeRequestSchema,
   bridgeResponseSchema,
   bridgeSessionDirectoryName,
+  bridgeSessionDirectoryPath,
+  bridgeSessionDirectoryRoot,
   bridgeSessionFileSchema,
   bridgeWorkspaceSchema,
   gitDiffPayloadSchema,

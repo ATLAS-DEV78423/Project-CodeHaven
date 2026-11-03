@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 import {
   BRIDGE_MAX_MESSAGE_BYTES,
@@ -10,6 +11,8 @@ import {
   bridgeRequestSchema,
   bridgeResponseSchema,
   bridgeSessionDirectoryName,
+  bridgeSessionDirectoryPath,
+  bridgeSessionDirectoryRoot,
   bridgeSessionFileSchema,
   gitDiffPayloadSchema,
   gitStatusResultSchema,
@@ -409,6 +412,223 @@ test("the session file name is the shared convention", () => {
 
 test("the session directory belongs to one user", () => {
   assert.equal(bridgeSessionDirectoryName("ada"), "codehaven-bridge-ada");
+});
+
+test("the Windows session root is the local app-data directory, not the temp directory", () => {
+  const tempDirectory = "X:\\Users\\ada\\AppData\\Local\\Temp";
+  const root = bridgeSessionDirectoryRoot({
+    platform: "win32",
+    localAppData: "X:\\Users\\ada\\AppData\\Local",
+    homeDirectory: "X:\\Users\\ada",
+    tempDirectory,
+  });
+
+  assert.equal(root, "X:\\Users\\ada\\AppData\\Local");
+  // The reason this rule exists: `%TEMP%`'s security descriptor can name other accounts on the
+  // machine and a fresh directory inherits it, so a token written there is readable by another
+  // local account. The app-data root is the directory Windows restricts to this user.
+  assert.notEqual(root, tempDirectory);
+});
+
+/**
+ * The win32 root for a machine whose home directory is `X:\Users\ada`, with `LOCALAPPDATA` handed in
+ * exactly as the environment would carry it.
+ */
+const win32Root = (localAppData: string | undefined): string =>
+  bridgeSessionDirectoryRoot({
+    platform: "win32",
+    localAppData,
+    homeDirectory: "X:\\Users\\ada",
+    tempDirectory: "X:\\Users\\ada\\AppData\\Local\\Temp",
+  });
+
+/** The home fallback, spelled as a literal rather than re-joined by the test. */
+const WIN32_HOME_FALLBACK = "X:\\Users\\ada\\AppData\\Local";
+
+test("a Windows machine with no local app data falls back to app data under the home directory", () => {
+  const root = win32Root(undefined);
+
+  // The fallback is joined with the win32 separator by the rule itself, so this compares to a
+  // literal: a win32 input evaluated on a POSIX host must read exactly as it does here.
+  assert.equal(root, WIN32_HOME_FALLBACK);
+  assert.notEqual(root, "X:\\Users\\ada\\AppData\\Local\\Temp");
+});
+
+test("an empty local app data is no root at all, so it falls back", () => {
+  // `"" ?? fallback` is `""`, and `path.join("", "codehaven-bridge-ada")` is the RELATIVE
+  // `codehaven-bridge-ada` — which `main.ts` resolves against the process's cwd. The bridge would
+  // mkdir a token-bearing directory into the repository the person pointed it at, where `git add -A`,
+  // a backup or a sync folder can carry the token out.
+  assert.equal(win32Root(""), WIN32_HOME_FALLBACK);
+});
+
+test("a blank local app data falls back too", () => {
+  // `||` would keep this one: whitespace is truthy and joins to a relative directory all the same.
+  assert.equal(win32Root("   "), WIN32_HOME_FALLBACK);
+});
+
+test("a relative local app data falls back rather than naming a directory under the cwd", () => {
+  assert.equal(win32Root("AppData\\Local"), WIN32_HOME_FALLBACK);
+});
+
+test("a local app data that is the temp directory falls back too", () => {
+  // The rule exists because of the temp directory's descriptor, so a `LOCALAPPDATA` that points at it
+  // is the environment asking for the accounts that can read the token: measured here, the temp
+  // directory hands `Modify` to two further account SIDs. Being absolute is not enough.
+  const tempDirectory = "X:\\Users\\ada\\AppData\\Local\\Temp";
+  const root = bridgeSessionDirectoryRoot({
+    platform: "win32",
+    localAppData: tempDirectory,
+    homeDirectory: "X:\\Users\\ada",
+    tempDirectory,
+  });
+
+  assert.notEqual(root, tempDirectory, "the token's root must not be the temp directory");
+  assert.equal(root, WIN32_HOME_FALLBACK);
+  // Windows path comparison is case-insensitive, so a differently cased spelling of the same
+  // directory is the same directory and falls back the same way.
+  assert.equal(
+    bridgeSessionDirectoryRoot({
+      platform: "win32",
+      localAppData: tempDirectory.toLowerCase(),
+      homeDirectory: "X:\\Users\\ada",
+      tempDirectory,
+    }),
+    WIN32_HOME_FALLBACK,
+  );
+});
+
+test("a local app data redirected to a network share is refused", () => {
+  // Absolute AND a share, so absolute-ness alone accepts it: the token would sit on a server, which
+  // leaves the machine (AGENTS.md §5.3), and the descriptor the bridge depends on is the share's
+  // rather than this account's.
+  assert.equal(win32Root("\\\\file.corp\\Users$\\ada\\AppData\\Local"), WIN32_HOME_FALLBACK);
+});
+
+test("a local app data inside the temp directory is refused, not just one equal to it", () => {
+  // A child inherits the descriptor it is accused of, so pointing `LOCALAPPDATA` at a subdirectory of
+  // temp buys nothing: measured on this machine, `Modify` on the temp directory propagates down
+  // `(OI)(CI)`. The tree, not the one directory, is what the root has to stay out of.
+  const tempDirectory = "X:\\Users\\ada\\AppData\\Local\\Temp";
+  for (const candidate of [`${tempDirectory}\\codehaven`, `${tempDirectory}\\a\\b\\c`]) {
+    assert.equal(
+      bridgeSessionDirectoryRoot({
+        platform: "win32",
+        localAppData: candidate,
+        homeDirectory: "X:\\Users\\ada",
+        tempDirectory,
+      }),
+      WIN32_HOME_FALLBACK,
+      `${candidate} is inside the temp tree`,
+    );
+  }
+});
+
+test("the home fallback is held to the same rule, and a machine with no clean root is refused", () => {
+  // Checking only `LOCALAPPDATA` left the fallback unguarded: a profile whose temp directory IS its
+  // app data — or a `TEMP` set to a whole drive — has no root outside the temp tree at all. Writing
+  // the token there anyway is the defect arriving after the rule said it would not, so the rule
+  // refuses and the bridge reports it as a startup failure.
+  const appDataRoot = "X:\\Users\\ada\\AppData\\Local";
+  assert.throws(
+    () =>
+      bridgeSessionDirectoryRoot({
+        platform: "win32",
+        localAppData: undefined,
+        homeDirectory: "X:\\Users\\ada",
+        tempDirectory: appDataRoot,
+      }),
+    /no session directory root this platform restricts to this user/,
+  );
+  assert.throws(
+    () =>
+      bridgeSessionDirectoryRoot({
+        platform: "win32",
+        localAppData: undefined,
+        homeDirectory: "X:\\Users\\ada",
+        tempDirectory: "X:\\",
+      }),
+    /no session directory root this platform restricts to this user/,
+  );
+});
+
+test("a relative home directory composes a relative root, which this rule cannot fix", () => {
+  const rootForHome = (homeDirectory: string): string =>
+    bridgeSessionDirectoryRoot({
+      platform: "win32",
+      localAppData: undefined,
+      homeDirectory,
+      tempDirectory: "X:\\Users\\ada\\AppData\\Local\\Temp",
+    });
+
+  // There is no local root to fall back to when the home directory itself is relative, so the pure
+  // rule stops here and `main.ts` refuses a composed directory that is not absolute for the running
+  // platform before it creates anything — the `path.resolve` that would anchor these two at the cwd
+  // is the leak.
+  assert.equal(rootForHome(""), "AppData\\Local");
+  assert.equal(rootForHome("Users\\ada"), "Users\\ada\\AppData\\Local");
+  assert.equal(path.win32.isAbsolute(rootForHome("")), false);
+});
+
+test("outside Windows an empty temp directory composes a relative root, refused at the create site", () => {
+  // The non-win32 branch hands back `tempDirectory` verbatim, so an empty one is no root either, and
+  // there is nothing local to substitute — outside Windows the 0700 the bridge sets is what carries
+  // the guarantee, wherever the directory sits. Same resolution as the relative home above: the
+  // bridge refuses rather than creating the token's directory under the cwd.
+  const input = {
+    platform: "linux" as const,
+    localAppData: undefined,
+    homeDirectory: "/home/ada",
+    tempDirectory: "",
+  };
+
+  assert.equal(bridgeSessionDirectoryRoot(input), "");
+  assert.equal(
+    path.posix.isAbsolute(bridgeSessionDirectoryPath({ ...input, username: "ada" })),
+    false,
+    "the composed directory is relative, so only the refusal at the create site keeps it out of the cwd",
+  );
+});
+
+test("outside Windows the session root is the temp directory", () => {
+  for (const platform of ["aix", "darwin", "freebsd", "linux", "sunos"] as const) {
+    assert.equal(
+      bridgeSessionDirectoryRoot({
+        platform,
+        localAppData: "/home/ada/.config",
+        homeDirectory: "/home/ada",
+        tempDirectory: "/tmp",
+      }),
+      "/tmp",
+      `the ${platform} bridge sets 0700 on the directory it makes, so its root needs no descriptor`,
+    );
+  }
+});
+
+test("the session directory path is the private root with one user's name under it", () => {
+  // The composition both call sites use, checked against literals rather than re-joined by the test:
+  // this is the drift check for the separator rule, so a win32 platform on a POSIX host still names
+  // the string a Windows machine sees, and the other way round.
+  assert.equal(
+    bridgeSessionDirectoryPath({
+      platform: "win32",
+      localAppData: "C:\\Users\\ada\\AppData\\Local",
+      homeDirectory: "C:\\Users\\ada",
+      tempDirectory: "C:\\Users\\ada\\AppData\\Local\\Temp",
+      username: "ada",
+    }),
+    "C:\\Users\\ada\\AppData\\Local\\codehaven-bridge-ada",
+  );
+  assert.equal(
+    bridgeSessionDirectoryPath({
+      platform: "linux",
+      homeDirectory: "/home/ada",
+      localAppData: undefined,
+      tempDirectory: "/tmp",
+      username: "ada",
+    }),
+    "/tmp/codehaven-bridge-ada",
+  );
 });
 
 test("a handshake result parses", () => {

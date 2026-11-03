@@ -192,6 +192,8 @@ const PUBLIC_NAMES = [
   "bridgeRequestSchema",
   "bridgeResponseSchema",
   "bridgeSessionDirectoryName",
+  "bridgeSessionDirectoryPath",
+  "bridgeSessionDirectoryRoot",
   "bridgeSessionFileSchema",
   "bridgeWorkspaceSchema",
   "canonicalResourceKeySchema",
