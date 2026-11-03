@@ -81,9 +81,11 @@ What works, proven by commands run on this machine or in CI:
 
 - **the backend**: identity, workspaces, invitations, roles, sessions, lanes, plan, activity and SSE,
   comments, presence, memory and the agent-start route — over PostgreSQL 16 as a non-superuser, with
-  two servers over one database, and every adapter suite running live *(on 2026-10-25; the database is
-  not running today — §7.1)*;
-- **the local machine**: the bridge's authenticated IPC and process launch, the interactive agent
+  two servers over one database, and every adapter suite running live *(the newest such run is
+  2026-11-03, against `scripts/live-db.mjs` — §7.1)*;
+- **the local machine**: the bridge's authenticated IPC and process launch — **on both platforms
+  since 2026-11-03**, where `node:net` refuses a Unix bind on Windows and one address rule answers
+  a named pipe instead (§6.52) — the interactive agent
   transport the extension now speaks, the real OpenCode ACP smoke through that bridge, the local index
   (scan, chunk, FTS5 search over a disposable SQLite cache), the memory fabric, the context merge, the
   checkout observer, and the adapter contract with its deterministic fake;
@@ -96,8 +98,12 @@ What has never happened, and therefore cannot be claimed:
   joins, provisions, attaches, launches the agent behind the approval gate, and posts its events to the
   durable route (§6.40). What has still never happened is the same composition meeting a **real
   provider and a person**: every run outside the fake is unwitnessed, the extension launches OpenCode
-  and nothing else, and the OpenCode live completion failed 2/2 on 2026-10-27 and has not been re-probed
-  since. A fake adapter has driven the whole path; no agent has.
+  and nothing else. The live completion has been re-probed twice since it failed 2/2 on 2026-10-27:
+  **the adapter path passed 2/2 on 2026-11-01** (`packages/agent-core/test/opencode-live.ts`,
+  §6.49–§6.50) and **the bridge path passed 1/1 on 2026-11-03** — a real bridge server on a named pipe,
+  a real session file, the extension's own client, a lane-start handoff into a provisioned worktree
+  (§6.52). Neither is a watched run, and neither went through `codehaven.startLane`.
+  A fake adapter has driven the whole path; no agent has.
 - **the approval has a gate and has still never been shown to a person.** As of §6.39 the decision is
   made by `isApprovedChoice` behind `ShellHost.confirmLaunch`, the process port refuses to start a
   child without a confirmed presentation, the presentation is frozen and the port gets a fresh copy,
@@ -3132,11 +3138,104 @@ unmeasured. The user-scoped device — one with no workspace yet — still carri
 `workspaceId` and `role`, and continues to fail closed through the matrix's `cross_workspace` denial
 rather than through any check of its own.
 
+### 6.52 The bridge binds on Windows, and the address, the privacy and the count all move
+
+**Written:** 2026-11-03, after §6.51. **Commits:** eleven — `dd08e660` (the plan), `8b92fb56`, `03681a58`,
+`1598d4d7`, `cef1aaad`, `07fca5c6`, `07359875`, `2c4f3426`, `a4bd4438`, `4fac8928`, `9cc74206`.
+**Measured on Windows 11, node `v24.19.0`, at `9cc74206`:** unit **2182 — 2058 pass, 1 fail, 123 skip**
+with no `DATABASE_URL`, and **2182 — 2169 pass, 6 fail, 7 skip** against the embedded database;
+integration **62 — 62 pass, 0 fail** either way; `tsc --build --force` and `tsc -p tsconfig.test.json`
+exit 0; `biome check --formatter-enabled=false .` exit 0 over **410 files**.
+Full bundle: `docs/evidence/2026-11-03-b2-bridge-on-windows.md`.
+
+**The blocker was one platform call, not a design.** `node:net` refuses to bind a Unix-socket path on
+Windows — measured here as `listen EACCES`, not inferred — and every suite that needed a live bridge
+failed with it: 32 in `server.test.ts`, 17 in the extension's client, 3 in `session-file.test.ts`, 2 in
+`worktree.test.ts`, 1 in `agent-process.test.ts`, 14 in integration. One module,
+`apps/local-agent-bridge/src/endpoint.ts`, now answers the question "where is a bridge reached": a
+joined `bridge.sock` off-platform, a named pipe on win32 whose name is a truncated sha256 of the
+**resolved** session directory. Both the server's `listen` and the extension's `connect` call it, so a
+reader cannot look somewhere a writer did not write, and the hash keeps a private path out of the
+world-visible pipe namespace while still making a second bridge on the same directory fail with
+"address in use" instead of replacing a live one.
+
+**Two live defects fell out of the conversion, both on the Windows path.** `path.resolve` silently
+corrupts a pipe name — `\\.\pipe\x` became `C:\.pix` — so the documented promise "an explicit `--socket`
+still wins" was false for exactly the values Windows needs. And `git.status` was the fifth reader of
+`git rev-parse --show-toplevel` and the only one that did not resolve what it got, so on a machine where
+a junction reads back as a symlink an approved workspace could be reported as outside itself. Both fixed
+where the rule already lives, not at the call site that the symptom named.
+
+**The privacy assertions had to stop claiming POSIX semantics.** A suite that asserts `0600` on NTFS
+proves nothing: `chmodSync` there toggles the read-only bit and every mode reads back 438 or 493 whatever
+is asked. `apps/local-agent-bridge/test/platform-privacy.ts` is now the single home of both rules — the
+security descriptor parsed from `icacls` on win32, the mode bits elsewhere — and the link-escape test
+plants a **junction** on Windows, which needs no Developer Mode, so the escape is actually exercised here
+instead of skipping.
+
+**The default session directory was in the wrong place, and that is a product finding, not a test
+problem.** `defaultSessionDir()` put the bearer token in `%TEMP%`, and `icacls %TEMP%` on this machine
+grants inherited `(OI)(CI)(M)` to **two security principals besides SYSTEM, Administrators and this
+user**. `icacls %LOCALAPPDATA%` shows no foreign Modify. So the default moved: `packages/contracts/src/bridge.ts`
+owns `bridgeSessionDirectoryRoot` and `bridgeSessionDirectoryPath`, win32 takes `LOCALAPPDATA`, other
+platforms keep the temp directory, and the rule refuses an empty, relative, UNC or *temp-inside*
+candidate rather than guessing — then `main.ts` refuses a composed directory it cannot make absolute,
+before it creates anything, because `path.resolve` would anchor a relative value at the cwd, which is the
+repository the person pointed the bridge at. The refusal's message names no path (`AGENTS.md` §5.3). This
+took three review rounds: round 1 fixed a fail-open on an empty `LOCALAPPDATA`, round 2 the tautology of
+comparing with `path.win32` regardless of platform, round 3 the case a candidate *inside* temp had passed.
+
+**Rulings recorded here because they changed documents, not only code.** *(a)* The plan named
+`nextsteps.md` and `progress.md`; `AGENTS.md` §3, §5.1, §6.2 and §8 also assert the 55/14 counts as
+current state, and a stale one of those is this repository's most expensive recurring defect, so they are
+corrected in the same commit, with the 2026-11-01 measurements left in `nextsteps.md` as rows. *(b)* The
+OpenCode-over-bridge probe spends one tiny real completion; it was re-run to verify an implementer's
+reported pass before printing it, and the reason it was not treated as a gated action is that
+`nextsteps.md` §4 already lists this exact probe as the documented next step and the cost is one word.
+*(c)* `55 becomes 1` — the 1 is `agent-process.test.ts:140`'s SIGTERM→SIGKILL timing case, which
+`AGENTS.md` §3 already describes as a count that moves by one between runs. It was not weakened.
+
+**What this does not prove.** **No watched run** — E.3 is still open, and the probe's approval is
+`confirm: async () => true`, a test standing in for a person who chose to run it; the product's own
+`codehaven.startLane` path is still unrun against a real provider. **A pipe is not a mode bit:** the
+token's privacy rests on the directory's security descriptor and the token's secrecy, so a local process
+running as this user that can read the session file can still speak to the bridge — true on POSIX too, and
+the answer there is the per-workspace approval gate, not the filesystem. **The pipe's own Windows ACL was
+never measured**: nothing here asked who may open `\\.\pipe\codehaven-…`. **No Codex or Claude model
+call.** **CI was not re-run at this head and nothing was pushed**; Linux stays the arbiter, and the Linux
+unit numbers in §1 are still 2026-10-29's. **5 of the 6 database-run failures are `psql ENOENT`**, not
+logic — and the count is a finding: `AGENTS.md` §8 counted 4, and `packages/db/test/lane-events.test.ts:17`
+is a fifth such test. Finally, reading the realtime stream turned up something that is *not* a defect and
+is recorded so the next reader does not "fix" it: `apps/api/src/realtime-stream.ts:219-251` steps the lane
+watermark back one millisecond on a full batch, deliberately re-reading a tie the limit cut in half and
+leaving the client to drop duplicates by `laneSequence`.
+
+**Parked, measured, unfixed:** `server.test.ts:74`, `:214` and `workspace.test.ts:11` still build their
+temp base under `%TEMP%` — the same permissive descriptor, in a fixture; `apply-recovery.test.ts:203-208`
+skips a privacy claim the new helper can now assert on Windows; and `session-file.test.ts`'s wiring guard
+greps whole source files, so an unrelated `path.join(tmpdir())` in a comment would trip it — a false
+failure bought on purpose against the drift it stops.
+
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**Current as of 2026-10-31 (S6): §6.50 and `docs/evidence/2026-10-31-s6-outbox-drain.md`.** Its numbers
+**Current as of 2026-11-03: §6.52 and `docs/evidence/2026-11-03-b2-bridge-on-windows.md`.** These are
+**combined totals from two single runs** (Windows 11, node `v24.19.0`, `9cc74206`) — which is allowed
+here precisely because each came from one glob run rather than being added up from separate ones:
+**2182 unit tests — 2058 pass, 1 fail, 0 cancelled, 123 skip** with no `DATABASE_URL`, and **2182 — 2169
+pass, 6 fail, 0 cancelled, 7 skip** against the embedded database; **62 integration — 62 pass, 0 fail**
+either way; `tsc --build --force`, `tsc -p tsconfig.test.json` and `biome check
+--formatter-enabled=false .` (410 files) all exit 0. The suites measured individually:
+**local bridge 134** (126 pass, 1 fail, 7 skip — where 2026-10-31's run had 83 pass and **38
+socket/POSIX failures**), **desktop extension 406/406** (17 socket `EACCES` then),
+`packages/contracts/test/bridge.ts` 56/56, and the lane-event cursor suite 9/9 against PostgreSQL 16.
+Of the 1 combined failure and the 6 with a database: the 1 is `agent-process.test.ts:140`, the
+SIGTERM→SIGKILL timing case, and the other 5 are `psql ENOENT` — this machine has no `psql`.
+The Linux numbers below are still the newest Linux ones, from 2026-10-29 and
+2026-10-31, and **CI has not been re-run at this head.**
+
+**Previous, as of 2026-10-31 (S6): §6.50 and `docs/evidence/2026-10-31-s6-outbox-drain.md`.** Its numbers
 are **per suite, not combined**: contracts 299/299, collaboration-domain 301/301, memory-core 76/76,
 agent-core 71/71, context-core 44/44, index-core 83/83, `packages/db` 53 (48 pass, 5 `spawn psql
 ENOENT`), `apps/api` 588/588 with **0 skipped** under `DATABASE_URL` (162/162 for the live adapters),

@@ -58,10 +58,10 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 | **E8.2 — the loop** | **merged into `main` at `f51694cf`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. The wave in flight is on `cp5.7-lane-manifest`, where **`ui/surface` is merged in at `fb85e2c2` — the two lanes are one branch now**; `nextsteps.md` §3.1 is the list |
 | MVP | **~55% by scope, 0% demonstrated end to end** |
 | The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI. The web front door exists, but nobody has validated what it renders |
-| Tests | **Windows 11, 2026-11-01 (node `v24.19.0`, no `DATABASE_URL`), on `cp5.7-lane-manifest` at `fb85e2c2`** — 2153 unit: **1985 pass, 55 fail, 0 cancelled, 113 skip**; `tsc --build`, `tsc -p tsconfig.test.json` and `biome check --formatter-enabled=false .` (405 files) all exit 0. **CI is green at `a2e5ed73`** (`41202769890`, `41202774020`) — but **CI was not re-run on the merged head**. The 55 are the documented bridge/socket/POSIX/signal class and pass on Linux; the count moves by one between runs on this machine (`agent-process.test.ts`'s SIGKILL escalation is timing-dependent). Detail: `nextsteps.md` §1, `progress.md` §6.47–§6.49, `docs/evidence/2026-11-01-lane-merge.md` |
+| Tests | **Windows 11, 2026-11-03 (node `v24.19.0`), on `cp5.7-lane-manifest` at `9cc74206`** — 2182 unit: **2058 pass, 1 fail, 0 cancelled, 123 skip** with no `DATABASE_URL`, and **2169 pass, 6 fail, 7 skip** against the embedded database; integration **62/62 pass** either way; `tsc --build`, `tsc -p tsconfig.test.json` and `biome check --formatter-enabled=false .` (410 files) all exit 0. **CI is green at `a2e5ed73`** (`41202769890`, `41202774020`) — but **CI has not been re-run since**. The 1 is `agent-process.test.ts`'s SIGTERM→SIGKILL escalation, which is timing-dependent and moves the count by one between runs; the other 5 are `psql ENOENT` tests this machine has no `psql` for. **The 55-failure Windows bridge/socket/POSIX class is retired** — the bridge binds a named pipe where `node:net` refused the Unix path (`docs/evidence/2026-11-03-b2-bridge-on-windows.md`). Detail: `nextsteps.md` §1, `progress.md` §6.52 |
 | CI | **green** (`40262947619`, `40263288036`) on an earlier commit; **not re-run on the merged head**, and **not enforced** — a plan setting, not a commit |
 
-Full detail: `nextsteps.md` (state) and `progress.md` §1, §6.47 and §6.48 (record). Do not copy these
+Full detail: `nextsteps.md` (state) and `progress.md` §1, §6.52 and §7.1 (record). Do not copy these
 numbers into new documents; they will rot, and rot is this repository's most expensive recurring
 defect.
 
@@ -83,9 +83,12 @@ sixteen tasks have landed.
    packages/agent-core/test/codex-live.ts` and `…/claude-live.ts` are the deliberate, token-spending
    step that changes that. Do not claim either provider works until one of them passes.
    **OpenCode's adapter path was probed live on 2026-11-01 and passed** (2/2,
-   `node --test packages/agent-core/test/opencode-live.ts`) — but only the adapter path: the
-   bridge's Unix-socket bind is refused on Windows before OpenCode is launched, the test harness
-   reaps the children while the product does not, and nobody has watched a run in a product surface.
+   `node --test packages/agent-core/test/opencode-live.ts`), and **its bridge path on 2026-11-03**
+   (1/1 in 5.6 s, `node --test apps/desktop-extension/test/opencode-bridge-live.ts` — a real server on a
+   named pipe, the extension's own client, a lane-start handoff into a provisioned worktree). The
+   Unix-socket bind that blocked that path is gone (§6.2). What still limits it: the test harness
+   reaps the children while the product does not, its approval is `confirm: async () => true`, and
+   nobody has watched a run in a product surface.
 3. **A real email provider, configured** — the merge added a real delivery port:
    `apps/api/src/credentials/email.ts` gained `createResendEmailPort` and `createFileEmailPort`, and
    `apps/api/src/main.ts`'s `emailPortOf` selects Resend when `RESEND_API_KEY` **and**
@@ -113,13 +116,13 @@ realtime lane stream end to end, including its gate** (`docs/evidence/2026-10-30
 
 ### 5.1 Things that look like fixes and are regressions
 
-- **Do not weaken, skip, or delete a failing test to make a run green.** On Windows, 55 unit and 14
-  integration tests fail because they need a Unix domain socket, POSIX file modes, a symlink or a
-  signal — 32 in the bridge server, 17 in the extension's bridge client, 3 in the bridge's
-  session-file suite, 2 in the bridge's worktree suite and 1 in the bridge's agent-process suite.
-  They pass on Linux, and CI proves it. **The count grows with every new socket test, so re-measure
-  it; the number in this sentence was measured 2026-11-01 and will rot.** A green local run bought
-  by disabling them is a lie that costs someone a day later.
+- **Do not weaken, skip, or delete a failing test to make a run green.** That rule is not softened by
+  §6.2: the Windows suite passes now because the code learned what Windows does, not because the
+  assertions were lowered. **A skip is only honest when it names the platform property it cannot
+  express** — the skips on this machine are "no deliverable or ignorable `SIGTERM`", "a named pipe has no
+  socket file to unlink", "`process.getuid` does not exist here". Anything else is the lie that costs
+  someone a day later. **Re-measure the counts; the numbers in `§3` were measured 2026-11-03 and will
+  rot.**
 - **Do not conclude the repository is broken when a build fails on Windows with
   `Cannot find module …typescript/bin/tsc`.** That is the environment (see §6.1), not the tree.
 - **Do not "restore" Git LFS** for the 98 fixtures under
@@ -190,14 +193,21 @@ Windows refuses, **silently**: the install reports success, `node_modules` ends 
 `pnpm run <script>` also re-verifies `node_modules` and can prune links made by hand. When diagnosing,
 invoke the binary directly. **CI on `ubuntu-latest` is the authority on whether the tree is sound.**
 
-### 6.2 The socket failures are the platform, not the code
+### 6.2 The platform limits are real, and they are now expressed per platform
 
-The bridge binds a Unix domain socket and asserts POSIX `0600`/`0700`. Windows refuses with `EACCES`,
-so every suite that needs a live bridge fails there: 32 bridge-server tests, 17 extension
-bridge-client tests, 3 session-file tests, 2 worktree tests, 1 agent-process test, and the 14
-integration tests. **Measured 2026-11-01: 55 unit failures and 14 integration failures on
-Windows**, against 0 unit and 0 integration on Linux. The count moves whenever a socket test is
-added — re-measure it, do not quote a number from this file. See §5.1.
+`node:net` refuses to bind a Unix-domain socket path on Windows (`listen EACCES`), POSIX `0600`/`0700`
+are inert on NTFS (`chmodSync` toggles the read-only bit and every mode reads back 438 or 493), a symlink
+needs Developer Mode, and there is no deliverable `SIGTERM`. Since 2026-11-03 the bridge answers each of
+these with the platform's own mechanism rather than pretending: `apps/local-agent-bridge/src/endpoint.ts`
+returns a named pipe on win32 and the socket path elsewhere;
+`apps/local-agent-bridge/test/platform-privacy.ts` asserts the security descriptor (`icacls`) there and
+the mode bits elsewhere; the link-escape test plants a junction on Windows. **Measured 2026-11-03: 1 unit
+failure and 0 integration failures on Windows** against 55 and 14 on 2026-11-01. What is *not* carried by
+the filesystem any more: a named pipe has no mode, so the session token's privacy rests on the directory's
+security descriptor and the secrecy of the token itself — a local process running as this user that can
+read the session file can still speak to the bridge, exactly as on POSIX. The count moves whenever a
+platform-conditional test is added — re-measure it, do not quote a number from this file. See §5.1, and
+`docs/evidence/2026-11-03-b2-bridge-on-windows.md`.
 
 ### 6.3 `biome format` is unusable on a CRLF working tree
 
@@ -240,9 +250,10 @@ Rebuilding dirties the tree. Do not commit the rebuild as part of an unrelated c
 pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm test:integration && pnpm build
 ```
 
-Expected on Windows: the 55 unit and 14 integration socket failures, 4 `psql`-dependent tests when
-`DATABASE_URL` is set, and `format:check` (CRLF). Everything else green. **On CI, all of it green** —
-and CI is the arbiter.
+Expected on Windows: **1** unit failure (`agent-process.test.ts`'s SIGTERM→SIGKILL escalation, which is
+timing-dependent and may pass), **5** `psql`-dependent tests when `DATABASE_URL` is set (this machine has
+no `psql`), 0 integration failures, and `format:check` (CRLF). Everything else green. **On CI, all of it
+green** — and CI is the arbiter, and CI has not been re-run since this line was written.
 
 ---
 
