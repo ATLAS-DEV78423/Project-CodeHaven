@@ -25,7 +25,7 @@ interface Options {
 }
 
 const USAGE =
-  "usage: --socket <path> [--session-dir <path>] --workspace <root> [--workspace <root> ...]";
+  "usage: [--socket <path>] [--session-dir <path>] --workspace <root> [--workspace <root> ...]";
 
 /** The private per-user directory the bridge keeps its session file in. */
 const defaultSessionDir = (): string =>
@@ -138,11 +138,20 @@ const main = async (): Promise<void> => {
   }
 
   const sessionDirectory = path.resolve(options.sessionDir ?? defaultSessionDir());
+  assertSessionDirectory(sessionDirectory);
+  mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
+  chmodSync(sessionDirectory, 0o700);
   // An explicit `--socket` still wins, so a runbook that names an address keeps working; omitted,
   // the address is the platform's and there is one rule for it rather than one per caller.
+  // The default is named only after the directory exists, because it is derived from the
+  // directory's real path and a fresh first run has not created that path yet. A pipe is not a
+  // filesystem path: resolving one corrupts it, so only a plain path gets resolved.
   const socketPath =
-    options.socket === null ? bridgeEndpoint(sessionDirectory) : path.resolve(options.socket);
-  assertSessionDirectory(sessionDirectory);
+    options.socket === null
+      ? bridgeEndpoint(sessionDirectory)
+      : isNamedPipe(options.socket)
+        ? options.socket
+        : path.resolve(options.socket);
   // The socket lives in the bridge's own private directory, next to the
   // session file that holds the token. A shared directory is never locked
   // down by the bridge, so the socket may not live in one. A pipe is inside
@@ -154,8 +163,6 @@ const main = async (): Promise<void> => {
       throw new StartupError("the socket must be inside the session directory");
     }
   }
-  mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
-  chmodSync(sessionDirectory, 0o700);
   // The real paths decide: a symlinked subdirectory would put the socket
   // outside the private directory the bridge just locked down.
   if (!isNamedPipe(socketPath)) {
