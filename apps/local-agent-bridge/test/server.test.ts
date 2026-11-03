@@ -43,9 +43,31 @@ const ANSWER_TIMEOUT_MS = 5000;
 /** A launch declares its whole environment; this is the least a child needs. */
 const LAUNCH_ENV = { PATH: process.env.PATH ?? "" };
 
+/**
+ * Remove a temp base, waiting for the condition the removal needs.
+ *
+ * Windows keeps a process's current directory locked a moment past the close
+ * event, so the base a launched child ran in can answer EPERM right after the
+ * registry reports the child gone. POSIX has no such lock and removes at once.
+ */
+const removeTempDir = async (base: string): Promise<void> => {
+  const attempts = process.platform === "win32" ? 50 : 1;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      rmSync(base, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+  throw lastError;
+};
+
 const tempDir = (t: TestContext): string => {
   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTempDir(base));
   return base;
 };
 
@@ -839,6 +861,12 @@ test("Git/worktree commands reject unknown workspaces and map Git failures safel
 });
 
 test("stopping a child that ignores SIGTERM settles on the kill deadline", async (t) => {
+  if (process.platform === "win32") {
+    t.skip(
+      "Windows terminates a process outright, so a child cannot ignore SIGTERM and the escalation has no trigger to observe",
+    );
+    return;
+  }
   const root = workspaceRoot(t);
   const pidFile = path.join(root, "grandchild.pid");
   const registry = new ProcessRegistry();
@@ -978,6 +1006,12 @@ test("a clean close unlinks the socket file", {
 });
 
 test("a signal that arrives right after the bridge announces itself still cleans up", async (t) => {
+  if (process.platform === "win32") {
+    t.skip(
+      "Windows has no deliverable SIGTERM: the process dies with its default disposition, so no handler runs",
+    );
+    return;
+  }
   // The bridge used to register its signal handlers after it printed the
   // session file, so a signal that arrived in that window killed the process
   // with the default disposition and left a session file with a live token
