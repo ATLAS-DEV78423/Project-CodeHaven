@@ -18,6 +18,7 @@ import {
   userIdSchema,
   workspaceIdSchema,
 } from "@codehaven/contracts";
+import { bridgeEndpoint } from "../../../../apps/local-agent-bridge/src/endpoint.ts";
 import { createBridgeServer } from "../../../../apps/local-agent-bridge/src/server.ts";
 import { writeSessionFile } from "../../../../apps/local-agent-bridge/src/session-file.ts";
 import { createWorkspaceRegistry } from "../../../../apps/local-agent-bridge/src/workspace.ts";
@@ -51,7 +52,9 @@ interface RunningBridge {
 const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBridge> => {
   const sessionDirectory = path.join(tempDir(t), "session");
   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
-  const socketPath = path.join(sessionDirectory, "bridge.sock");
+  // The address is the bridge's own rule, not a name joined here: a joined
+  // `bridge.sock` is a file path Windows refuses to bind.
+  const socketPath = bridgeEndpoint(sessionDirectory);
   const registry = createWorkspaceRegistry(roots);
   const server = createBridgeServer({
     token: TOKEN,
@@ -94,7 +97,9 @@ const fakeBridge = async (
 ): Promise<FakeBridge> => {
   const directory = path.join(tempDir(t), "session");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const socketPath = path.join(directory, "bridge.sock");
+  // The same rule as the real bridge: the fake answers on the address the
+  // session file will name, whatever the platform calls that address.
+  const socketPath = bridgeEndpoint(directory);
   const workspaces: BridgeWorkspace[] = [
     {
       workspaceId: workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55"),
@@ -378,6 +383,13 @@ test("createSnapshot and applySnapshot send contract payloads that carry no path
               idempotencyKey: "client-snapshot-1",
               createdAt: new Date().toISOString(),
               state: "local",
+              // Required-nullable since 13a5248f/5093987a: a `local` snapshot
+              // has never been reviewed or applied, so each transition field
+              // is present and null, exactly as the real bridge answers.
+              reviewedBy: null,
+              appliedLaneId: null,
+              appliedResult: null,
+              resolvedAt: null,
             },
             resultCode: "ok",
           },

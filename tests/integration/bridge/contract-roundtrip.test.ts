@@ -56,7 +56,7 @@ const readSession = (file: string): BridgeSessionFile =>
 interface RunningBridge {
   /** The session file the bridge wrote. */
   sessionFile: string;
-  /** The socket the bridge listens on. */
+  /** The address the bridge listens on, as the session file names it. */
   socketPath: string;
   /** Stop the bridge and wait for it to exit. */
   stop: () => Promise<void>;
@@ -73,13 +73,13 @@ const startBridge = async (
   sessionDir: string,
   workspace: string,
 ): Promise<RunningBridge> => {
-  const socketPath = path.join(sessionDir, "bridge.sock");
-  // The socket must be free for the bridge to bind: a socket a previous run
-  // left behind would make the bridge refuse to start.
-  rmSync(socketPath, { force: true });
+  // The bridge names its own address (`bridgeEndpoint` of the session
+  // directory it creates), so the test never builds or clears one: a fresh
+  // mkdtemp dir holds nothing, and a bridge that crashed leaves an address
+  // the next one probes before taking over.
   const child = spawn(
     process.execPath,
-    [BRIDGE_ENTRY, "--session-dir", sessionDir, "--socket", socketPath, "--workspace", workspace],
+    [BRIDGE_ENTRY, "--session-dir", sessionDir, "--workspace", workspace],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
   let stdout = "";

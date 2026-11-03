@@ -1,14 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,6 +14,12 @@ import {
 } from "@codehaven/contracts";
 import { connectBridge } from "desktop-extension";
 import { BridgeError } from "desktop-extension/errors";
+import { isNamedPipe } from "../../../apps/local-agent-bridge/src/endpoint.ts";
+import {
+  assertPrivateDirectory,
+  assertPrivateFile,
+  privateRoot,
+} from "../../../apps/local-agent-bridge/test/platform-privacy.ts";
 
 /** The bridge entry point, resolved through the workspace link. */
 const BRIDGE_ENTRY = fileURLToPath(
@@ -69,7 +67,7 @@ const isBridgeError =
 interface RunningBridge {
   /** The session file the bridge wrote. */
   sessionFile: string;
-  /** The socket the bridge listens on. */
+  /** The address the bridge listens on, as the session file names it. */
   socketPath: string;
   /** Everything the bridge has written to stdout so far. */
   stdout: () => string;
@@ -92,12 +90,13 @@ const startBridge = async (
   sessionDir: string,
   workspace: string,
 ): Promise<RunningBridge> => {
-  const socketPath = path.join(sessionDir, "bridge.sock");
-  // The socket is not removed here: a socket a previous run left behind is
-  // what a crashed bridge leaves, and the bridge has to take it over.
+  // The bridge names its own address (`bridgeEndpoint` of the session
+  // directory it creates), so the test never builds one. Nothing is removed
+  // here: an address a previous run left behind is what a crashed bridge
+  // leaves, and the bridge probes it and takes it over.
   const child = spawn(
     process.execPath,
-    [BRIDGE_ENTRY, "--session-dir", sessionDir, "--socket", socketPath, "--workspace", workspace],
+    [BRIDGE_ENTRY, "--session-dir", sessionDir, "--workspace", workspace],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
   let stdout = "";
@@ -258,6 +257,20 @@ const handshakeFrame = (token: string, protocolVersion: number): string =>
     payload: { token, protocolVersion, clientVersion: "integration-test" },
   });
 
+/** The address is reachable: a fresh connection succeeds. */
+const isReachable = async (endpoint: string, timeoutMs = 2_000): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = connect(endpoint);
+    const finish = (value: boolean): void => {
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+    socket.once("timeout", () => finish(false));
+  });
+
 /** Wait until the child wrote the file. */
 const waitForFile = async (file: string): Promise<void> => {
   const deadline = Date.now() + 10_000;
@@ -269,13 +282,18 @@ const waitForFile = async (file: string): Promise<void> => {
   }
 };
 
-test("the bridge writes a session file with mode 0600 inside a directory with mode 0700", async (t) => {
-  const base = tempDir(t);
+test("the bridge writes a session file private to this user", async (t) => {
+  // The session file holds the bridge token, so a local process that can read it can launch
+  // processes. POSIX carries that with mode bits; Windows carries it with the security descriptor
+  // of the directory the file sits in, and its temp directory does not restrict to this user —
+  // which is why this fixture is under the private root and not under `tempDir`.
+  const base = mkdtempSync(path.join(privateRoot(), "codehaven-integration-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
   const sessionDir = path.join(base, "session");
   const bridge = await startBridge(t, sessionDir, workspaceRoot(base));
 
-  assert.equal(statSync(sessionDir).mode & 0o777, 0o700);
-  assert.equal(statSync(bridge.sessionFile).mode & 0o777, 0o600);
+  assertPrivateDirectory(sessionDir);
+  assertPrivateFile(bridge.sessionFile);
   const session = readSession(bridge.sessionFile);
   assert.equal(session.socketPath, bridge.socketPath);
   assert.equal(session.protocolVersion, BRIDGE_PROTOCOL_VERSION);
@@ -400,6 +418,12 @@ test("a launch inside the approved workspace succeeds and a launch outside it is
     }),
     isBridgeError("invalid_request"),
   );
+  // The launched child is stopped over the wire, not by the bridge's shutdown:
+  // on POSIX the bridge reaps its children on SIGTERM, and on Windows a killed
+  // bridge cannot, where the child's open working directory then holds the temp
+  // dir against the teardown's removal. Stopping it here is the one order that
+  // is deterministic on every platform.
+  await client.stopProcess(launched.processId);
   await client.close();
   await bridge.stop();
 });
@@ -478,12 +502,17 @@ test("the bridge starts again after a crash and refuses the old token", async (t
   const first = await startBridge(t, sessionDir, root);
   const firstToken = readSession(first.sessionFile).token;
 
-  // A crash leaves the socket file behind: the bridge is killed, so nothing
-  // cleans up after it.
+  // A crash leaves the address behind: the bridge is killed, so nothing cleans
+  // up after it. On POSIX that is the socket file; a named pipe leaves no
+  // file, so the fact both platforms share is that nothing still answers on
+  // the address — the next bridge can take it over.
   await first.crash();
-  assert.equal(existsSync(first.socketPath), true);
+  if (!isNamedPipe(first.socketPath)) {
+    assert.equal(existsSync(first.socketPath), true);
+  }
+  assert.equal(await isReachable(first.socketPath), false);
 
-  // The new bridge takes the socket path over and starts again.
+  // The new bridge takes the address over and starts again.
   const second = await startBridge(t, sessionDir, root);
   assert.notEqual(readSession(second.sessionFile).token, firstToken);
 
@@ -514,7 +543,7 @@ test("a secret-shaped argument never reaches the bridge's output", async (t) => 
   const workspaceId = (await client.listWorkspaces())[0]?.workspaceId ?? "";
   const secret = "sk-abcdefghijklmnopqrstuvwxyz012345";
 
-  await client.launchProcess({
+  const launched = await client.launchProcess({
     workspaceId,
     executable: process.execPath,
     args: ["-e", "setTimeout(() => {}, 60000)", secret],
@@ -524,6 +553,9 @@ test("a secret-shaped argument never reaches the bridge's output", async (t) => 
 
   assert.equal(bridge.stdout().includes(secret), false);
   assert.equal(bridge.stderr().includes(secret), false);
+  // Stop the child over the wire so it cannot outlive the test and hold the
+  // temp directory against the teardown, as above.
+  await client.stopProcess(launched.processId);
   await client.close();
   await bridge.stop();
 });

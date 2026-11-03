@@ -13,6 +13,7 @@ import {
   type SessionId,
   type WorkspaceId,
 } from "@codehaven/contracts";
+import { bridgeEndpoint } from "../../local-agent-bridge/src/endpoint.ts";
 import { type BridgeServer, createBridgeServer } from "../../local-agent-bridge/src/server.ts";
 import { writeSessionFile } from "../../local-agent-bridge/src/session-file.ts";
 import { createWorkspaceRegistry } from "../../local-agent-bridge/src/workspace.ts";
@@ -83,7 +84,9 @@ test("OpenCode runs through the bridge protocol from a lane-start handoff", {
 
   const sessionDirectory = tempDirectory("codehaven-lane-session-");
   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
-  const socketPath = path.join(sessionDirectory, "bridge.sock");
+  // The bridge's own address rule: a joined `bridge.sock` is a path Windows
+  // refuses to bind, and the extension's client reaches a named pipe the same way.
+  const socketPath = bridgeEndpoint(sessionDirectory);
   const workspaces = createWorkspaceRegistry([root]);
 
   // The teardown order is the point: the server's close reaps the agent, whose
