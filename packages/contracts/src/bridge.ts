@@ -482,8 +482,9 @@ const isLocalAbsolute = (root: string): boolean =>
 
 /**
  * Whether `root` is the temp directory or something inside it. A relative anything answers no, which
- * keeps this pure: resolving a relative string reads the process's cwd, and the caller that owns a
- * relative value refuses it before creating anything (`apps/local-agent-bridge/src/main.ts`).
+ * keeps this pure: resolving a relative string reads the process's cwd. The refusal of a relative
+ * value is the composition's own ({@link bridgeSessionDirectoryPath}), so neither process that calls
+ * this rule can act on one.
  *
  * An ancestor answers no too, which is the point: on a default profile the temp directory is a *child*
  * of local app data, and that is why app data carries the guarantee temp does not.
@@ -518,13 +519,17 @@ const isInsideTemp = (root: string, temp: string): boolean => {
  * `??` and `||` each let the first group through. The fallback is joined with the win32 separator so
  * a win32 input read on a POSIX host yields one string rather than a mixed-separator one.
  *
- * The home join is then checked the same way for the one thing that has no substitute: when it too is
- * the temp directory or inside it — a profile whose temp *is* its app data, a `TEMP` set to a drive
- * root — no root on this machine carries the guarantee, and this refuses rather than writing the
- * token somewhere it just said it would not. Absoluteness of the composed result is still the
- * create site's business: a relative home directory has no local root to substitute. An 8.3 short
- * name (`\TEMP~1`), a `SUBST` drive or a junction into temp is invisible to string comparison and is
- * not caught here; only the descriptor check in the test helper sees those.
+ * The home join is then held to the same two rules, because each of them has no substitute: when it
+ * too is the temp directory or inside it — a profile whose temp *is* its app data, a `TEMP` set to a
+ * drive root — no root on this machine carries the guarantee, and when it is not a local absolute
+ * directory — a roaming profile share, a relative `HOME`/`USERPROFILE` — the join would name a
+ * directory this account's descriptor does not govern, or one the caller resolves against its own
+ * working directory. Both refuse rather than writing the token somewhere this rule just said it
+ * would not. Outside Windows the root is the temp directory verbatim, so the absoluteness of the
+ * composed result is settled one step later, by {@link bridgeSessionDirectoryPath}, which both
+ * processes call. An 8.3 short name (`\TEMP~1`), a `SUBST` drive or a junction into temp is invisible
+ * to string comparison and is not caught here; only the descriptor check in the test helper sees
+ * those.
  */
 export function bridgeSessionDirectoryRoot(input: {
   readonly platform: NodeJS.Platform;
@@ -537,7 +542,12 @@ export function bridgeSessionDirectoryRoot(input: {
   const candidate = input.localAppData?.trim() ?? "";
   if (isLocalAbsolute(candidate) && !isInsideTemp(candidate, temp)) return candidate;
   const fallback = path.win32.join(input.homeDirectory, "AppData", "Local");
-  if (isInsideTemp(fallback, temp)) {
+  // The fallback is held to the same two rules as the candidate, not one of them. Temp-containment
+  // alone left open the two shapes the candidate refuses: a domain-joined `os.homedir()` answers the
+  // roaming profile (`\\file.corp\Users$\ada`), which `path.win32.isAbsolute` accepts and which puts
+  // the token on a server, and a relative home composes a relative directory that the caller's
+  // `path.resolve` anchors at its cwd. Both are the rule saying it refuses a shape and returning it.
+  if (!isLocalAbsolute(fallback) || isInsideTemp(fallback, temp)) {
     throw new Error("no session directory root this platform restricts to this user");
   }
   return fallback;
@@ -549,6 +559,14 @@ export function bridgeSessionDirectoryRoot(input: {
  * This is the composition both processes call, so the reader cannot look somewhere the writer did
  * not write. The separator follows `platform`, not the host process — the same rule the root now
  * uses — so a win32 input composes the identical string wherever the test runs it.
+ *
+ * It also carries the refusal both processes get. A directory the caller cannot make absolute is a
+ * directory `path.resolve` anchors at the caller's cwd — the repository for the extension, the
+ * launch directory for the bridge — and the token would land where a `git add -A`, a backup or a
+ * sync folder carries it out; the reader would equally read a `session.json` planted there and
+ * honour its token. The check belongs to the composition because that is where both processes meet
+ * (AGENTS.md §5.2), and its message names no path: a refused value never reaches a log line or an
+ * error response (§5.3).
  */
 export function bridgeSessionDirectoryPath(input: {
   readonly platform: NodeJS.Platform;
@@ -558,7 +576,15 @@ export function bridgeSessionDirectoryPath(input: {
   readonly username: string;
 }): string {
   const join = input.platform === "win32" ? path.win32.join : path.posix.join;
-  return join(bridgeSessionDirectoryRoot(input), bridgeSessionDirectoryName(input.username));
+  const isAbsolute = input.platform === "win32" ? path.win32.isAbsolute : path.posix.isAbsolute;
+  const directory = join(
+    bridgeSessionDirectoryRoot(input),
+    bridgeSessionDirectoryName(input.username),
+  );
+  if (!isAbsolute(directory)) {
+    throw new Error("no session directory root this platform restricts to this user");
+  }
+  return directory;
 }
 
 export type BridgeCommand = z.infer<typeof bridgeCommandSchema>;

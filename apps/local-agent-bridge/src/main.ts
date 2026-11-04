@@ -8,7 +8,6 @@ import {
   type Stats,
   statSync,
 } from "node:fs";
-import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -16,7 +15,7 @@ import {
   bridgeSessionDirectoryPath,
   createLogger,
 } from "@codehaven/contracts";
-import { bridgeEndpoint, isNamedPipe } from "./endpoint.ts";
+import { bridgeEndpoint, isNamedPipe, probeBridgeAddress } from "./endpoint.ts";
 import { BRIDGE_VERSION, createBridgeServer } from "./server.ts";
 import { removeSessionFile, SESSION_FILE_NAME, writeSessionFile } from "./session-file.ts";
 import { createWorkspaceRegistry, type WorkspaceRegistry } from "./workspace.ts";
@@ -54,9 +53,10 @@ const sessionUsername = (): string => {
  * extension calls the same function: the file carries the token that launches processes, and both
  * processes have to agree on where it lives.
  *
- * That rule refuses a machine where every candidate root sits inside the temp directory. Here the
- * refusal becomes one the operator reads; its message names no path, because a refused value never
- * reaches a log line or an error response (AGENTS.md §5.3).
+ * That shared function carries both refusals — a machine whose every candidate root sits inside the
+ * temp directory or on a share, and a composition it cannot make absolute for the platform. Either
+ * one throws with a message that names no path, and here it becomes a startup refusal the operator
+ * reads; the bridge never reaches the create site with a relative directory (AGENTS.md §5.3).
  */
 const defaultSessionDir = (): string => {
   try {
@@ -116,22 +116,16 @@ const assertSessionDirectory = (directory: string): void => {
 };
 
 /**
- * True when a bridge is already listening on the socket path.
+ * True when the address is not this bridge's to take.
  *
- * A crashed bridge leaves its socket file behind, and that file has to go
- * before the bridge can start again. A bridge that is still running must not
- * be taken over: the second start refuses instead.
+ * A crashed bridge leaves its socket file behind, and that file has to go before the bridge can
+ * start again. A bridge that is still running must not be taken over: the second start refuses.
+ * An address that neither accepts nor refuses is refused too — `probeBridgeAddress` fails closed,
+ * so a process holding the name without completing a connection cannot wedge this startup, and the
+ * operator gets the one message that is true in both cases: the place is taken.
  */
-const isSocketInUse = (socketPath: string): Promise<boolean> =>
-  new Promise((resolve) => {
-    const socket = connect(socketPath);
-    const finish = (inUse: boolean): void => {
-      socket.destroy();
-      resolve(inUse);
-    };
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
+const isSocketInUse = async (endpoint: string): Promise<boolean> =>
+  (await probeBridgeAddress(endpoint)) !== "refused";
 
 /**
  * Read the command line.
@@ -179,17 +173,16 @@ const main = async (): Promise<void> => {
     return;
   }
 
-  // The directory is refused while it is still the value the environment composed: `path.resolve`
-  // would anchor a relative one at the process's working directory — the repository the person
-  // pointed the bridge at — and `assertSessionDirectory` returns quietly when the path does not exist
-  // yet, so nothing downstream would catch it. The root rule cannot fix this case; a relative home
-  // directory, or an empty temp directory, has no local root to substitute. The message names no
-  // path: a refused value never reaches a log line or an error response (AGENTS.md §5.3).
-  const composedSessionDirectory = options.sessionDir ?? defaultSessionDir();
-  if (!path.isAbsolute(composedSessionDirectory)) {
+  // The default is the shared rule's output and that rule already refuses a composition it cannot
+  // make absolute, so the only value left to check is the operator's own: `--session-dir` is not the
+  // rule's output, and `path.resolve` would anchor a relative one at the process's working directory
+  // — the repository the person pointed the bridge at — while `assertSessionDirectory` returns
+  // quietly when the path does not exist yet, so nothing downstream would catch it. The message
+  // names no path: a refused value never reaches a log line or an error response (AGENTS.md §5.3).
+  if (options.sessionDir !== null && !path.isAbsolute(options.sessionDir)) {
     throw new StartupError("a session directory must be an absolute path");
   }
-  const sessionDirectory = path.resolve(composedSessionDirectory);
+  const sessionDirectory = path.resolve(options.sessionDir ?? defaultSessionDir());
   assertSessionDirectory(sessionDirectory);
   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
   chmodSync(sessionDirectory, 0o700);

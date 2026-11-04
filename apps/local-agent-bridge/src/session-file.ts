@@ -16,10 +16,18 @@ export { SESSION_FILE_NAME };
 
 /**
  * Write the session file into `directory` and return its path.
- * The directory is 0700 and the file is 0600, so only the owner can read the token.
- * The modes are enforced, not merely requested: a directory or file that already
- * exists keeps its own mode otherwise. An existing `session.json` is removed first,
- * so a planted symlink is replaced instead of written through.
+ *
+ * Who may read the token is a per-platform answer, and the modes are only half of it. On POSIX the
+ * directory is 0700 and the file 0600, and they are enforced rather than requested: a directory or
+ * file that already exists keeps its own mode otherwise, so both are chmodded after the write. On
+ * Windows those calls are inert — NTFS reads every mode back as 438 or 493 — and the carrier is the
+ * security descriptor the directory inherits, which the default-directory rule in
+ * `@codehaven/contracts` chooses a root for. Nothing in this process sets or verifies that
+ * descriptor; the suite asserts it (`test/platform-privacy.ts`), so an operator who points
+ * `--session-dir` somewhere the platform does not restrict gets no refusal from here.
+ *
+ * An existing `session.json` is removed first, so a planted symlink is replaced instead of written
+ * through.
  */
 export const writeSessionFile = (directory: string, session: BridgeSessionFile): string => {
   mkdirSync(directory, { recursive: true, mode: 0o700 });

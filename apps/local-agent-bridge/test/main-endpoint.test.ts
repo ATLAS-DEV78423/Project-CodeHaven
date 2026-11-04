@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { BRIDGE_SESSION_FILE_NAME } from "@codehaven/contracts";
 import { bridgeEndpoint, isNamedPipe } from "../src/endpoint.ts";
+import { privateRoot } from "./platform-privacy.ts";
 
 const MAIN = path.join(import.meta.dirname, "../src/main.ts");
 const WORKSPACE = path.join(import.meta.dirname, "../..", "..");
@@ -74,7 +74,9 @@ const stop = async (child: ChildProcess): Promise<void> => {
 };
 
 test("the bridge binds the address its own rule names, and a second bridge refuses its place", async (t) => {
-  const sessionDir = mkdtempSync(path.join(tmpdir(), "codehaven-main-endpoint-"));
+  // Both cases write a real session file, so their base sits under the root the platform restricts
+  // to this user rather than under the shared temp directory.
+  const sessionDir = mkdtempSync(path.join(privateRoot(), "codehaven-main-endpoint-"));
   t.after(() => {
     rmSync(sessionDir, { recursive: true, force: true });
   });
@@ -112,7 +114,7 @@ test("a first run creates the session directory before it names the address", as
   // names a directory that does not exist yet. The default address is a hash of the
   // directory's real path, so computing it before the directory exists threw ENOENT
   // and the first run died at startup.
-  const parent = mkdtempSync(path.join(tmpdir(), "codehaven-main-fresh-"));
+  const parent = mkdtempSync(path.join(privateRoot(), "codehaven-main-fresh-"));
   const sessionDir = path.join(parent, "first-run");
   t.after(() => {
     rmSync(parent, { recursive: true, force: true });

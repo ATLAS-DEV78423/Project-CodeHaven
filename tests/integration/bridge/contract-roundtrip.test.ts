@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { connect, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,6 +16,7 @@ import {
   workspaceListResultSchema,
 } from "@codehaven/contracts";
 import { connectBridge } from "desktop-extension";
+import { privateRoot } from "../../../apps/local-agent-bridge/test/platform-privacy.ts";
 
 /** The bridge entry point, resolved through the workspace link. */
 const BRIDGE_ENTRY = fileURLToPath(
@@ -35,9 +35,16 @@ const REQUEST_FIXTURE = {
   payload: {},
 };
 
-/** A temporary directory that is removed when the test ends. */
+/**
+ * A temporary directory that is removed when the test ends.
+ *
+ * The one base here holds a live session file — `startBridge` writes it into the session directory
+ * under this base — so the base is under `privateRoot()`, the root the platform restricts to this
+ * user, rather than the shared temp directory whose descriptor a Windows machine can open to other
+ * accounts. Outside Windows the two are the same directory.
+ */
 const tempDir = (t: TestContext): string => {
-  const base = mkdtempSync(path.join(tmpdir(), "codehaven-integration-"));
+  const base = mkdtempSync(path.join(privateRoot(), "codehaven-integration-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   return base;
 };

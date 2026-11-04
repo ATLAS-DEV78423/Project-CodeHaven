@@ -18,7 +18,13 @@ import { createVsCodeHost } from "./shell/vscode-host.ts";
  * The directory is per user, so two people on one machine never read each other's bridge session,
  * and it sits in the root the platform restricts to this one. `bridgeSessionDirectoryPath` is the
  * same composition the bridge builds its own default from, so the writer and the reader cannot
- * drift.
+ * drift — and it carries the same refusal, so the reader cannot fall back to a relative directory
+ * that resolves against the editor's working directory.
+ *
+ * A refusal is this file's to report, not `activate()`'s to rethrow: an unusable machine is stated
+ * as a warning and answers with no path, exactly as a malformed `codehaven.api.baseUrl` does. The
+ * shell then says the bridge is unavailable when it is asked for it, and never reads a
+ * `session.json` out of the working tree.
  */
 export function defaultSessionFilePath(): string {
   let username = "user";
@@ -27,16 +33,25 @@ export function defaultSessionFilePath(): string {
   } catch {
     // A system without a passwd entry still gets a usable directory.
   }
-  return path.join(
-    bridgeSessionDirectoryPath({
-      platform: process.platform,
-      localAppData: process.env.LOCALAPPDATA,
-      homeDirectory: os.homedir(),
-      tempDirectory: os.tmpdir(),
-      username,
-    }),
-    BRIDGE_SESSION_FILE_NAME,
-  );
+  try {
+    return path.join(
+      bridgeSessionDirectoryPath({
+        platform: process.platform,
+        localAppData: process.env.LOCALAPPDATA,
+        homeDirectory: os.homedir(),
+        tempDirectory: os.tmpdir(),
+        username,
+      }),
+      BRIDGE_SESSION_FILE_NAME,
+    );
+  } catch {
+    // The rule refuses a machine with no root it restricts to this user, and a composition it cannot
+    // make absolute; its message names no path, and neither does this one (AGENTS.md §5.3).
+    void vscode.window.showWarningMessage(
+      "This machine has no CodeHaven bridge session directory the platform restricts to this user, so the bridge is unavailable.",
+    );
+    return "";
+  }
 }
 
 /**

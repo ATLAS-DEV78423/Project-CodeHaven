@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -21,6 +21,7 @@ import {
   type GitRunner,
 } from "../src/commands/worktree.ts";
 import { GitRecoveryJournal } from "../src/git-recovery-journal.ts";
+import { assertPrivateFile, privateRoot } from "./platform-privacy.ts";
 
 const WORKSPACE = workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
 const SESSION = sessionIdSchema.parse("4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
@@ -201,14 +202,13 @@ test("a second apply of the same snapshot into a mid-merge target is refused as 
 });
 
 test("the journal file is unreadable to other users", async (t) => {
-  // On Windows `chmod` only toggles the read-only bit, so this assertion would
-  // pass without proving the file is closed to other users; a green test that
-  // proves nothing is worse than one that skips. This runs on POSIX only.
-  if (process.platform === "win32") {
-    t.skip("POSIX file modes are not enforced on Windows");
-    return;
-  }
-  const directory = mkdtempSync(path.join(tmpdir(), "codehaven-recovery-"));
+  // The record's directory is the one the journal itself creates (`mkdir` 0700, `chmod` 0700, the
+  // file opened `wx` at 0600), so this asserts the privacy of what that code path wrote. The
+  // assertion is the platform's own currency — the mode bits where POSIX enforces them, the
+  // security descriptor where Windows does — which is why the old "POSIX file modes are not enforced
+  // on Windows" skip is gone: the property is expressible here now. The fixture sits under
+  // `privateRoot()` because that is the root whose descriptor the platform restricts to this user.
+  const directory = mkdtempSync(path.join(privateRoot(), "codehaven-recovery-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const record = await new GitRecoveryJournal(directory).record({
     workspaceId: WORKSPACE,
@@ -225,5 +225,5 @@ test("the journal file is unreadable to other users", async (t) => {
   });
 
   const file = path.join(directory, `${record.journalId}.json`);
-  assert.equal((lstatSync(file).mode & 0o777).toString(8), "600");
+  assertPrivateFile(file);
 });

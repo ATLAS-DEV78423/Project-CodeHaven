@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -88,6 +89,29 @@ test("writeSessionFile replaces a planted link instead of writing through it", (
   assert.equal(existsSync(path.join(refuge, "session.json")), false);
   assert.equal(lstatSync(file).isFile(), true);
   assertPrivateFile(file);
+
+  // POSIX carries the file form of the plant too, and it is the sharper one: a reparse point that
+  // leads to a *file* is what `writeFileSync` writes through, where a directory link only fails.
+  // Windows hands out no unprivileged symlink at all (`EPERM` without Developer Mode), so the
+  // junction above is the whole of the claim there and this half runs only where the platform
+  // creates the link.
+  if (process.platform !== "win32") {
+    const fileDirectory = path.join(base, "file-session-dir");
+    mkdirSync(fileDirectory);
+    const fileVictim = path.join(base, "file-victim.txt");
+    writeFileSync(fileVictim, "original");
+    const planted = path.join(fileDirectory, "session.json");
+    symlinkSync(fileVictim, planted);
+    // The plant really is a link and not a file — the state a write-through would leave behind.
+    assert.equal(lstatSync(planted).isFile(), false);
+
+    const replaced = writeSessionFile(fileDirectory, SESSION);
+
+    assert.equal(readFileSync(fileVictim, "utf8"), "original", "the write went through the link");
+    assert.equal(lstatSync(replaced).isSymbolicLink(), false);
+    assert.equal(lstatSync(replaced).isFile(), true);
+    assertPrivateFile(replaced);
+  }
 });
 
 test("readSessionFile returns what was written", (t) => {
@@ -196,24 +220,34 @@ test("both default resolvers compose the directory with the shared rule", () => 
     );
   }
 
-  // The writer also refuses a directory it cannot make absolute, BEFORE it creates one:
-  // `path.resolve` anchors a relative value at the process's cwd — the repository the person pointed
-  // the bridge at — and `assertSessionDirectory` returns quietly when the path does not exist yet, so
-  // nothing downstream catches it. One anchored pattern, not two first-match indices: an unrelated
-  // `isAbsolute` check elsewhere in the file must not be able to satisfy this, and a wording fix that
-  // keeps the behaviour must not break it. The message is pinned as a literal that interpolates
-  // nothing, because a refused path never reaches a log line or an error response (AGENTS.md §5.3).
-  const bridgeSource = readFileSync(mainSource, "utf8");
-  const guard = /if \(!path\.isAbsolute\(\w+\)\) \{\s*throw new StartupError\("[^"$]*"\)/.exec(
-    bridgeSource,
+  // The reader's own half of the shared rule: the refusal has to land as an ordinary editor error,
+  // not as a throw out of `activate()` — one unusable setting must not take the whole extension
+  // down, which is the ruling this file's `api.baseUrl` case already follows. Neither resolver is
+  // callable from a test (the bridge runs `main()` on import, the extension imports `vscode`), so
+  // this half is pinned on the source; the refusal itself is pinned where it now lives, in
+  // `packages/contracts/test/bridge.test.ts`, and the bridge's half — that a relative
+  // `--session-dir` is refused before the directory exists — is a behaviour test in
+  // `server.test.ts`.
+  const extensionSource = readFileSync(
+    new URL("../../desktop-extension/src/extension.ts", import.meta.url),
+    "utf8",
   );
-  assert.ok(
-    guard !== null,
-    "the bridge refuses a session directory it cannot make absolute, with a fixed message that names no path",
+  const resolver = /function defaultSessionFilePath\([\s\S]*?\n\}/.exec(extensionSource);
+  assert.ok(resolver !== null, "the extension has a default session-file resolver to pin");
+  const resolverSource = resolver[0];
+  assert.match(
+    resolverSource,
+    /bridgeSessionDirectoryPath\([\s\S]*\} catch \{[\s\S]*vscode\.window\.showWarningMessage\(/,
+    "the resolver turns the shared rule's refusal into an editor message",
   );
-  const firstCreation = bridgeSource.indexOf("mkdirSync(");
-  assert.ok(
-    firstCreation !== -1 && firstCreation > guard.index,
-    "the refusal comes before the directory holding the token is created",
+  assert.doesNotMatch(
+    resolverSource,
+    /throw/,
+    "the resolver throws nothing: a refused root must not reach the editor's activation",
+  );
+  assert.match(
+    resolverSource,
+    /return "";/,
+    "a refusal leaves no path, so the shell never reads a session file out of the working tree",
   );
 });

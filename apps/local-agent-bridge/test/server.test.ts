@@ -35,6 +35,7 @@ import { createWorkspaceRegistry } from "../src/workspace.ts";
 import {
   assertPrivateDirectory,
   assertPrivateFile,
+  isReachable,
   permissionsOf,
   plantDirectoryLink,
   privateRoot,
@@ -228,22 +229,6 @@ const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBrid
   };
 };
 
-/** The address is reachable: a fresh connection succeeds. */
-const isReachable = async (endpoint: string, timeoutMs = 2_000): Promise<boolean> => {
-  const { connect } = await import("node:net");
-  return new Promise((resolve) => {
-    const socket = connect(endpoint);
-    const finish = (value: boolean): void => {
-      socket.destroy();
-      resolve(value);
-    };
-    socket.setTimeout(timeoutMs, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-    socket.once("timeout", () => finish(false));
-  });
-};
-
 const handshake = async (client: Client, token = TOKEN): Promise<void> => {
   client.send({
     id: "hs",
@@ -317,14 +302,22 @@ interface BridgeProcess {
   stderr: Promise<string>;
 }
 
-/** Start the real bridge as a child process. */
+/**
+ * Start the real bridge as a child process.
+ *
+ * `cwd` defaults to the test runner's own, which is what every case here has used; the cases that
+ * hand the bridge a *relative* path pass a base, so a regression writes into that base instead of
+ * into the repository the runner is standing in.
+ */
 const startBridgeProcess = (
   t: TestContext,
   args: string[],
   nodeArgs: string[] = [],
+  cwd: string = process.cwd(),
 ): BridgeProcess => {
   const child = spawn(process.execPath, [...nodeArgs, MAIN, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
+    cwd,
   });
   t.after(() => {
     child.kill("SIGKILL");
@@ -1013,7 +1006,8 @@ test("a clean close unlinks the socket file", {
       ? "a named pipe has no file to unlink; this proves the bridge removes the POSIX socket file it bound"
       : false,
 }, async (t) => {
-  const base = tempDir(t);
+  // The base holds a live token: this bridge writes its session file before the signal removes it.
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
   const workspace = path.join(base, "workspace");
   mkdirSync(workspace);
@@ -1047,7 +1041,8 @@ test("a signal that arrives right after the bridge announces itself still cleans
   // with the default disposition and left a session file with a live token
   // and a stale socket behind. The race is narrow, so it is run repeatedly.
   for (let round = 0; round < 10; round += 1) {
-    const base = tempDir(t);
+    // A signal in this window is the case that used to leave a live token's file behind.
+    const base = privateTempDir(t);
     const sessionDirectory = path.join(base, "session");
     const workspace = path.join(base, "workspace");
     mkdirSync(workspace);
@@ -1076,7 +1071,8 @@ test("a signal that arrives right after the bridge announces itself still cleans
 });
 
 test("the bridge starts again after a crash and refuses the old token", async (t) => {
-  const base = tempDir(t);
+  // The crash leaves the session file — and the live token in it — behind on purpose.
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
   const workspace = path.join(base, "workspace");
   mkdirSync(workspace);
@@ -1124,7 +1120,9 @@ test("the bridge starts again after a crash and refuses the old token", async (t
 });
 
 test("a second bridge refuses to take over a live bridge's socket", async (t) => {
-  const base = tempDir(t);
+  // The live bridge's session file, and the live token inside it, sit in this base for the whole
+  // case; the second bridge refuses before it writes anything.
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
   const workspace = path.join(base, "workspace");
   mkdirSync(workspace);
@@ -1160,7 +1158,8 @@ test("a second bridge refuses to take over a live bridge's socket", async (t) =>
 });
 
 test("a bridge that refused to start leaves the live bridge's socket alone", async (t) => {
-  const base = tempDir(t);
+  // The live bridge holds a session file with a live token in this base.
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
   const workspace = path.join(base, "workspace");
   mkdirSync(workspace);
@@ -1202,6 +1201,30 @@ test("a bridge that refused to start leaves the live bridge's socket alone", asy
   const response = await client.next();
 
   assert.equal(response.status, "ok");
+});
+
+test("the bridge refuses a relative session directory before it creates one", async (t) => {
+  // The default is the shared rule's output and that rule refuses a composition it cannot make
+  // absolute (`packages/contracts/test/bridge.test.ts` carries that half). What is still the bridge's
+  // own to refuse is the operator's value: `path.resolve` anchors a relative one at the process's
+  // cwd, and `assertSessionDirectory` answers quietly for a path that does not exist yet, so nothing
+  // downstream would catch it. The refusal has to come before the directory holding the token exists.
+  const base = tempDir(t);
+  const workspace = path.join(base, "workspace");
+  mkdirSync(workspace);
+  const bridge = startBridgeProcess(
+    t,
+    ["--session-dir", "relative-session-dir", "--workspace", workspace],
+    [],
+    base,
+  );
+
+  assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 1);
+  const stderr = await bridge.stderr;
+  assert.match(stderr, /a session directory must be an absolute path/);
+  assert.equal(existsSync(path.join(base, "relative-session-dir")), false);
+  // The refusal is the bridge's own message and it names no path (AGENTS.md §5.3).
+  assert.equal(stderr.includes(base), false);
 });
 
 test("a startup failure names the reason without naming a path", async (t) => {
@@ -1373,7 +1396,8 @@ test("the bridge refuses a socket inside a symlinked subdirectory", async (t) =>
 });
 
 test("the bridge accepts a socket in a nested directory of the session directory", async (t) => {
-  const base = tempDir(t);
+  // This one starts: its session file carries a live token for the whole case.
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
   mkdirSync(sessionDirectory);
   const nested = path.join(sessionDirectory, "nested");

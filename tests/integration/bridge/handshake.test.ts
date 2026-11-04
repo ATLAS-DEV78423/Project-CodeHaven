@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -18,6 +17,7 @@ import { isNamedPipe } from "../../../apps/local-agent-bridge/src/endpoint.ts";
 import {
   assertPrivateDirectory,
   assertPrivateFile,
+  isReachable,
   privateRoot,
 } from "../../../apps/local-agent-bridge/test/platform-privacy.ts";
 
@@ -37,9 +37,17 @@ interface BridgeFrame {
   payload?: Record<string, unknown>;
 }
 
-/** A temporary directory that is removed when the test ends. */
+/**
+ * A temporary directory that is removed when the test ends.
+ *
+ * Every base here ends up holding a session file — `startBridge` writes one into whatever session
+ * directory it is handed, and the test's own patched copies sit beside it — so the base is under
+ * `privateRoot()`, the root the platform restricts to this user, and not under `os.tmpdir()`, whose
+ * security descriptor on a Windows machine can name other accounts. Outside Windows the two are the
+ * same directory: the mode bits carry the guarantee there.
+ */
 const tempDir = (t: TestContext): string => {
-  const base = mkdtempSync(path.join(tmpdir(), "codehaven-integration-"));
+  const base = mkdtempSync(path.join(privateRoot(), "codehaven-integration-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   return base;
 };
@@ -257,20 +265,6 @@ const handshakeFrame = (token: string, protocolVersion: number): string =>
     payload: { token, protocolVersion, clientVersion: "integration-test" },
   });
 
-/** The address is reachable: a fresh connection succeeds. */
-const isReachable = async (endpoint: string, timeoutMs = 2_000): Promise<boolean> =>
-  new Promise((resolve) => {
-    const socket = connect(endpoint);
-    const finish = (value: boolean): void => {
-      socket.destroy();
-      resolve(value);
-    };
-    socket.setTimeout(timeoutMs, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-    socket.once("timeout", () => finish(false));
-  });
-
 /** Wait until the child wrote the file. */
 const waitForFile = async (file: string): Promise<void> => {
   const deadline = Date.now() + 10_000;
@@ -284,11 +278,10 @@ const waitForFile = async (file: string): Promise<void> => {
 
 test("the bridge writes a session file private to this user", async (t) => {
   // The session file holds the bridge token, so a local process that can read it can launch
-  // processes. POSIX carries that with mode bits; Windows carries it with the security descriptor
-  // of the directory the file sits in, and its temp directory does not restrict to this user —
-  // which is why this fixture is under the private root and not under `tempDir`.
-  const base = mkdtempSync(path.join(privateRoot(), "codehaven-integration-"));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  // processes. POSIX carries that with mode bits; Windows carries it with the security descriptor of
+  // the directory the file sits in, and its temp directory does not restrict to this user — which is
+  // why `tempDir` builds every base under `privateRoot()`.
+  const base = tempDir(t);
   const sessionDir = path.join(base, "session");
   const bridge = await startBridge(t, sessionDir, workspaceRoot(base));
 

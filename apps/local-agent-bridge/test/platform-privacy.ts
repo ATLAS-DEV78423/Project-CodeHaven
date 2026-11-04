@@ -4,11 +4,16 @@ import { lstatSync, realpathSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { bridgeSessionDirectoryRoot } from "@codehaven/contracts";
+import { probeBridgeAddress } from "../src/endpoint.ts";
 
 /**
  * The two guarantees the bridge's suites assert, stated once, in the currency the running platform
  * actually keeps. Every file that tests them imports these helpers rather than carrying its own
  * copy of the rule.
+ *
+ * The file carries one more shared helper, `isReachable`: a suite that claims the token is private
+ * usually has to claim the address is free beside it, and the two are made of the same fixture, so
+ * they live together rather than in a second file every suite has to import.
  *
  * **Only this user reaches the token.** Outside Windows that is a mode bit: `0700` on the directory
  * the session file lives in, `0600` on the file. Inside Windows there is no such bit — `chmodSync`
@@ -137,6 +142,18 @@ export const assertPrivateFile = (file: string): void => {
  */
 export const permissionsOf = (target: string): string =>
   process.platform === "win32" ? securityDescriptor(target).join("\n") : modeOf(target);
+
+/**
+ * Ask the platform whether an address still answers, in the one currency both platforms share.
+ *
+ * A named pipe has no file to check, so `existsSync` says nothing about it; a fresh connect says
+ * everything. This is the suites' half of `probeBridgeAddress` — reachable means it answered, and
+ * nothing else — written once because the two suites that needed it each carried a byte-identical
+ * copy of it, and the bridge's own startup probe carried a third without a timeout. One rule, one
+ * implementation (AGENTS.md §5.2).
+ */
+export const isReachable = async (endpoint: string, timeoutMs = 2_000): Promise<boolean> =>
+  (await probeBridgeAddress(endpoint, timeoutMs)) === "answered";
 
 /** Plant a directory link at `link` pointing at `target`, of the kind this platform allows. */
 export const plantDirectoryLink = (target: string, link: string): void => {
