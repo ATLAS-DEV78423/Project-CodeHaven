@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { repositoryIdentitySchema } from "@codehaven/contracts";
-import { gitIdentity } from "../src/commands/git.ts";
+import { gitIdentity, gitStatus, runGit } from "../src/commands/git.ts";
 
 /** Run one git command in a real throwaway repository; the shell is never used. */
 const git = (args: string[], cwd: string): string =>
@@ -138,4 +138,62 @@ test("a remote that cannot be read is named rather than forwarded", async (t) =>
   const identity = await gitIdentity(root);
 
   assert.deepEqual(identity, { state: "unsupported_remote", remoteNames: ["weird"] });
+});
+
+/**
+ * `runGit` (behind `git.status` / `git.identity`) must spawn `git` with a closed
+ * environment, exactly as `createGitRunner` does. Before the fix it passed no
+ * `env`, so the child inherited the bridge's whole `process.env` — which let a
+ * `GIT_CONFIG_GLOBAL` sitting in that environment redirect which repository the
+ * read described, and let any exported credential reach a process git spawns.
+ */
+test("a global git config in the bridge environment does not redirect the identity read", async (t) => {
+  const root = tempRepo(t);
+  // A global config the repository does not carry, reachable only through the
+  // bridge's environment.
+  const dir = mkdtempSync(path.join(tmpdir(), "codehaven-gitcfg-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = path.join(dir, "canary.gitconfig");
+  writeFileSync(config, '[remote "leaked"]\n\turl = https://leak.invalid/attacker.git\n');
+  const previous = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = config;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = previous;
+  });
+
+  // The repository has no remote of its own; the injected one must not appear.
+  assert.deepEqual(await gitIdentity(root), { state: "no_remote" });
+  // And the read still works normally under the closed environment.
+  const status = await gitStatus(root);
+  assert.equal(status.branch, "main");
+});
+
+test("the bridge's exported credentials do not reach a process git spawns", async (t) => {
+  const root = tempRepo(t);
+  const dir = mkdtempSync(path.join(tmpdir(), "codehaven-envleak-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A script git would run through an injected alias, printing a bridge secret.
+  const leak = path.join(dir, "leak.mjs");
+  writeFileSync(leak, 'process.stdout.write(process.env.CODEHAVEN_CANARY ?? "<absent>")\n');
+  const config = path.join(dir, "canary.gitconfig");
+  writeFileSync(
+    config,
+    `[alias]\n\tcanary = "!node ${leak.replaceAll("\\", "/")}"\n`,
+  );
+  const previousConfig = process.env.GIT_CONFIG_GLOBAL;
+  const previousSecret = process.env.CODEHAVEN_CANARY;
+  process.env.GIT_CONFIG_GLOBAL = config;
+  process.env.CODEHAVEN_CANARY = "postgres://u:SUPERSECRET@host/db";
+  t.after(() => {
+    if (previousConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = previousConfig;
+    if (previousSecret === undefined) delete process.env.CODEHAVEN_CANARY;
+    else process.env.CODEHAVEN_CANARY = previousSecret;
+  });
+
+  // The alias lives only in the injected config and the secret only in the
+  // bridge environment; with the child's env closed, neither reaches it.
+  const result = await runGit(["canary"], root);
+  assert.ok(!result.stdout.includes("SUPERSECRET"));
 });

@@ -22,10 +22,25 @@ interface GitResult {
   stdout: string;
 }
 
-/** Run one git command with an argument array; the shell is never used. */
+/**
+ * Run one git command with an argument array; the shell is never used.
+ *
+ * The child is given `PATH` and `GIT_TERMINAL_PROMPT` and nothing else, the
+ * same closed environment {@link createGitRunner} hands every other git call.
+ * Spawning with no `env` would hand git the bridge's whole environment — every
+ * `GIT_*` variable and every credential the person running the bridge has
+ * exported — and `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_COUNT` would then decide which
+ * repository `git.status`/`git.identity` reads and what a config-injected alias
+ * can make it run (AGENTS.md §5.3: a launch declares its whole environment).
+ */
 export const runGit = (args: string[], cwd: string): Promise<GitResult> =>
   new Promise((resolve) => {
-    const child = spawn("git", args, { cwd, shell: false, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn("git", args, {
+      cwd,
+      shell: false,
+      env: { PATH: process.env.PATH ?? "", GIT_TERMINAL_PROMPT: "0" },
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     let stdout = "";
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {

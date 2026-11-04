@@ -321,6 +321,20 @@ export const createBridgeServer = (options: {
    * workspace root and the cwd are resolved through the filesystem so a
    * symlink cannot smuggle a launch out of the approved root. A plain launch
    * and an agent launch share this, so they cannot drift apart.
+   *
+   * THE TRUST BOUNDARY IS THE TOKEN, NOT `approvedBy`.
+   *
+   * The handshake above already authenticated this connection, so `approvedBy:
+   * "user"` is a provenance record, not the check that lets a launch run. The
+   * human gate lives in the surface that holds the token (the extension's
+   * `createConfirmedProcessPort`, whose `confirm` is required to compile), and a
+   * process that holds the token could always launch directly — the same
+   * capability class as any authenticated client. Verifying inside the bridge
+   * that a *person*, not just the token, approved a given frame is a
+   * cross-process approval-attestation protocol, and that design is a
+   * `AGENTS.md` §9 human decision: it is deliberately not invented here. What
+   * the bridge owns and enforces is the workspace, the cwd and the closed
+   * environment allowlist.
    */
   const approvedCommand = (
     payload: AgentLaunchPayload,
