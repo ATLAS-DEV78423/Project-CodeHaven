@@ -528,13 +528,22 @@ const IDENTITY_HEADERS_FLAG = "CODEHAVEN_ALLOW_IDENTITY_HEADERS";
 /**
  * Whether the fixture-session seam is open.
  *
- * Production never sets the flag, so the route that trusts request-body
- * identity is closed there — the real path is the first-party sign-in,
- * which reads the account, the credential and the role from storage and
- * never from the request — and this gate is what keeps the fixture seam
- * from being a production hole.
+ * Production never opens it, and the flag cannot be used to override that. The
+ * seam trusts a request-body identity — account, credential and role read from
+ * the request instead of storage — so a deployment that both sets the flag and
+ * still trusts `NODE_ENV` to mean production would otherwise be an
+ * unauthenticated path to every tenant. A single `production` check makes the
+ * seam a test-only affordance by construction, not by the operator's memory:
+ * the real path is first-party sign-in, which reads identity from storage and
+ * never from the request, and closing the seam in production cannot turn that
+ * real path off.
  */
 const identityHeadersAllowed = (): boolean => {
+  // Read in the one place the seam is opened, so no caller re-derives it and a
+  // future route cannot widen the seam by re-reading only the flag.
+  if (process.env.NODE_ENV === "production") {
+    return false;
+  }
   const value = process.env[IDENTITY_HEADERS_FLAG];
   return value !== undefined && value.length > 0;
 };
@@ -2197,7 +2206,10 @@ const memoryFailure = (
     : memoryError(result.reason);
 
 const memoryStoreError = (code: MemoryStoreRejection, message: string): ApiError =>
-  code === "event_id_reuse" || code === "sequence_gap" || code === "out_of_order"
+  code === "event_id_reuse" ||
+  code === "memory_id_reuse" ||
+  code === "sequence_gap" ||
+  code === "out_of_order"
     ? apiError("conflict", message)
     : apiError("invalid_request", message);
 
@@ -3209,7 +3221,10 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           sendError(response, apiError("invalid_request", "the sign-in body is not valid"));
           return;
         }
-        const result = await accountService.signIn(parsed);
+        const result = await accountService.signIn({
+          ...parsed,
+          address: clientAddressOf(request),
+        });
         if (result.status === "rejected") {
           // One code for everything: unknown email, wrong password,
           // unverified account, locked account and a throttled address
@@ -3982,6 +3997,12 @@ export const createApiServer = (options: ApiServerOptions): Server => {
         // The account store is optional: without it the roster still lists ids
         // and roles, and the names are simply unknown rather than invented.
         const accounts = accountPorts?.accounts;
+        // A member's email is disclosed only to the role that administers the
+        // roster — `owner`, the same role that alone may change membership. Any
+        // role carries `workspace.read`, so without this a `viewer` could harvest
+        // every other member's address from a roster read. The id, role and
+        // display name stay visible to all members; only the address narrows.
+        const emailsAreDisclosed = auth.actor.role === "owner";
         const members = await Promise.all(
           memberships.map(async (membership) => {
             const account =
@@ -3990,7 +4011,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
               userId: membership.userId,
               role: membership.role,
               displayName: account?.displayName ?? null,
-              email: account?.normalizedEmail ?? null,
+              email: emailsAreDisclosed ? (account?.normalizedEmail ?? null) : null,
               joinedAt: membership.createdAt ?? null,
             };
           }),

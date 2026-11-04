@@ -148,6 +148,68 @@ const emailPortOf = (env: Readonly<Record<string, string | undefined>>): EmailDe
   return createRecordingEmailPort();
 };
 
+/**
+ * Thrown when a production deployment connects as a role that ignores
+ * row-level security.
+ *
+ * It names the property, never the role. A role name is not a credential, but it
+ * is still input from a database this process is refusing, and an error that
+ * repeats the other side's data is the habit that becomes a leak.
+ */
+export class PrivilegedDatabaseRoleError extends Error {
+  constructor() {
+    super("the database role bypasses row-level security");
+    this.name = "PrivilegedDatabaseRoleError";
+  }
+}
+
+/**
+ * Whether this start must be served by a role that enforces RLS.
+ *
+ * Only a production deployment. A developer's local or embedded Postgres is
+ * routinely a superuser, and the guard's subject is the silent production
+ * failure — a tenant-isolation policy that reads green but does nothing — not
+ * a convenience anyone chose on their own laptop. This is the same production
+ * gate the dev seed and the identity ports already refuse on, so a local test
+ * run does not become the thing the guard forbids.
+ */
+const mustEnforceRowLevelSecurity = (
+  env: Readonly<Record<string, string | undefined>>,
+): boolean => env.NODE_ENV === "production";
+
+/**
+ * Refuse to serve when the connected role voids every policy.
+ *
+ * RLS is the whole tenancy model — every tenant table has a policy, and the
+ * routes deliberately reuse one pool. A superuser or a `BYPASSRLS` role ignores
+ * those policies unconditionally (ADR and `ci.yml`: even under `FORCE ROW LEVEL
+ * SECURITY`, a superuser bypasses), so a production `DATABASE_URL` that
+ * connects as one turns every "the policy rejected this read" test into a
+ * green lie. The check runs once, at startup, before the server listens: a
+ * deployment must fail to boot rather than serve cross-tenant reads.
+ *
+ * The one-row query is deliberately independent of `current_user` being listed
+ * in `pg_roles`: `is_superuser` is the effective setting and `EXISTS` degrades
+ * to `false` rather than to zero rows, so a role name the catalog does not list
+ * never reads back as "safe" by accident.
+ */
+export const assertRoleEnforcesRowLevelSecurity = async (
+  query: (
+    sql: string,
+  ) => Promise<
+    { readonly rows: ReadonlyArray<{ readonly superuser: boolean; readonly bypassrls: boolean }> }
+  >,
+): Promise<void> => {
+  const { rows } = await query(
+    "SELECT (SELECT current_setting('is_superuser') = 'on') AS superuser, " +
+      "EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolbypassrls) AS bypassrls",
+  );
+  const role = rows[0];
+  if (role === undefined || role.superuser || role.bypassrls) {
+    throw new PrivilegedDatabaseRoleError();
+  }
+};
+
 /** A running API, and the one way to stop it. */
 export type StartedApi = {
   readonly url: string;
@@ -248,6 +310,13 @@ export const startApi = async (
   let federationKey: string | undefined;
   try {
     await migrateDatabase(pool);
+    // A production role that bypasses RLS would serve every tenant table with
+    // its policies silently off. Refuse to boot rather than read green. The
+    // migration ran first, so a connection is already open and this query costs
+    // no new pool checkout; a refusal closes the pool with every other failure.
+    if (mustEnforceRowLevelSecurity(env)) {
+      await assertRoleEnforcesRowLevelSecurity((sql) => pool.query(sql));
+    }
     ports = createPostgresPorts({ pool });
     // The identity group, from the same three credential stores the seed and
     // the routes use. A refusal here — a short key, or the recorder named in

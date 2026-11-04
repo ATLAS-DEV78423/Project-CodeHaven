@@ -1703,7 +1703,8 @@ export type MemoryStoreRejection =
   | "event_id_reuse"
   | "sequence_gap"
   | "out_of_order"
-  | "private_scope";
+  | "private_scope"
+  | "memory_id_reuse";
 
 /**
  * The store's answer to an append.

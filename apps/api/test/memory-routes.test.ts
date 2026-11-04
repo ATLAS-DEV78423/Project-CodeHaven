@@ -183,6 +183,26 @@ test("an editor proposes, and a viewer reads it but may not propose", async (t) 
   assert.deepEqual(asObject(refused.body), FORBIDDEN);
 });
 
+test("re-proposing an existing memory id is a conflict, and the original stands", async (t) => {
+  // The `memoryId` rides in the request body, so a caller can aim a new proposal
+  // at a memory that already exists — which the projection used to answer by
+  // quietly replacing it (and resetting an approved memory to `proposed`). The
+  // store now refuses the reuse, and the first proposal is untouched.
+  const api = await startApi(t);
+  const token = await api.signInAs(EDITOR, "editor");
+
+  assert.equal((await post(memoryUrl(api), content(MEMORY_A), token)).status, 201);
+
+  const reused = await post(memoryUrl(api), content(MEMORY_A), token);
+  assert.equal(reused.status, 409);
+  assert.equal(asObject(reused.body).code, "conflict");
+
+  const listed = await get(memoryUrl(api), token);
+  const memories = asObject(listed.body).memories as { memoryId: string }[];
+  assert.equal(memories.length, 1);
+  assert.equal(memories[0]?.memoryId, MEMORY_A);
+});
+
 test("a proposal reaches the queue, so a drain has something to claim", async (t) => {
   const api = await startApi(t);
   const token = await api.signInAs(EDITOR, "editor");

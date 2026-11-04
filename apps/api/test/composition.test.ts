@@ -9,7 +9,12 @@ import {
 } from "../src/adapters/memory-credentials.ts";
 import { createRecordingEmailPort } from "../src/credentials/email.ts";
 import { identityPortsOf } from "../src/identity.ts";
-import { MissingConfigurationError, startApi } from "../src/main.ts";
+import {
+  assertRoleEnforcesRowLevelSecurity,
+  MissingConfigurationError,
+  PrivilegedDatabaseRoleError,
+  startApi,
+} from "../src/main.ts";
 import { createApiServer } from "../src/server.ts";
 
 /**
@@ -189,4 +194,46 @@ test("the composition root builds the consumer over the ports the producer write
   const block = group[1] ?? "";
   assert.match(block, /service:\s*notificationService\b/);
   assert.match(block, /audit:\s*ports\.audit\b/);
+});
+
+test("a production role that ignores row-level security refuses to boot", async () => {
+  // RLS is the entire tenancy model, and every route reuses one pool: a
+  // superuser or BYPASSRLS role makes every "the policy rejected this" test pass
+  // while enforcing nothing. The guard is asserted against a stand-in for the
+  // catalog read so the property — refuse — holds without a live database.
+  const refuse = (superuser: boolean, bypassrls: boolean) =>
+    assertRoleEnforcesRowLevelSecurity(async () => ({ rows: [{ superuser, bypassrls }] }));
+
+  await assert.rejects(refuse(true, false), PrivilegedDatabaseRoleError);
+  await assert.rejects(refuse(false, true), PrivilegedDatabaseRoleError);
+  await assert.rejects(refuse(true, true), PrivilegedDatabaseRoleError);
+});
+
+test("a role that cannot see itself in the catalog is refused, not read as safe", async () => {
+  // Zero rows is the accidental-green path: a query that returned nothing would
+  // `rows[0] === undefined`, and a guard that only checks truthy flags would let
+  // an unknown role boot. It must fail closed.
+  await assert.rejects(
+    assertRoleEnforcesRowLevelSecurity(async () => ({ rows: [] })),
+    PrivilegedDatabaseRoleError,
+  );
+});
+
+test("a non-superuser role with no bypass passes the guard", async () => {
+  // CI provisions exactly this role (`nosuperuser nobypassrls`); the guard must
+  // accept it, or the fix would break the suite it is meant to protect.
+  await assertRoleEnforcesRowLevelSecurity(async () => ({
+    rows: [{ superuser: false, bypassrls: false }],
+  }));
+});
+
+test("the refusal names the property, not the role", async () => {
+  await assert.rejects(
+    assertRoleEnforcesRowLevelSecurity(async () => ({ rows: [{ superuser: true, bypassrls: false }] })),
+    (error: unknown) => {
+      assert.ok(error instanceof PrivilegedDatabaseRoleError);
+      assert.match(error.message, /bypasses row-level security/);
+      return true;
+    },
+  );
 });

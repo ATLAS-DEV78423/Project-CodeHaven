@@ -41,7 +41,7 @@ export const isAcceptablePassword = (password: string): boolean =>
 /** The one shape of a deliverable address; everything else is `invalid-email`. */
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Sign-in throttling: one fixed window per normalized email. */
+/** Sign-in throttling: one fixed window per `(email, source address)`. */
 export const SIGN_IN_RATE_LIMIT = {
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -97,6 +97,16 @@ export type VerifyEmailResult =
 export type SignInInput = {
   readonly email: string;
   readonly password: string;
+  /**
+   * The connection's source address, when the caller has one.
+   *
+   * It scopes the sign-in throttle to `(email, address)`, so a flood aimed at a
+   * known address fills that flood's own budget and not the account owner's —
+   * an attacker cannot throttle a real user out of their own sign-in. Absent
+   * (a caller with no connection, e.g. the seed), the throttle keys on the email
+   * alone, which is the previous behavior.
+   */
+  readonly address?: string;
 };
 
 /**
@@ -293,8 +303,13 @@ export const createAccountService = (options: AccountServiceOptions): AccountSer
 
   const signIn: AccountService["signIn"] = async (input) => {
     const normalizedEmail = normalizeEmail(input.email);
-    if (!rateLimiter.check(normalizedEmail)) {
-      // Over the per-email limit: the same refusal, after the same
+    // The budget is scoped by source address when one is known, so exhausting
+    // it against a known email denies the attacker's own address and leaves the
+    // account owner's separate budget intact.
+    const throttleKey =
+      input.address === undefined ? normalizedEmail : `${normalizedEmail} ${input.address}`;
+    if (!rateLimiter.check(throttleKey)) {
+      // Over the limit for this address: the same refusal, after the same
       // bounded delay, so throttling is indistinguishable from a wrong
       // password to anyone timing responses.
       await sleep(signInDelayMs(SIGN_IN_LOCK_AFTER_FAILURES));

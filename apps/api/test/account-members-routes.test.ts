@@ -238,6 +238,34 @@ test("the roster lists live members with the name behind each id", async (t) => 
   assert.equal(byId.get(VIEWER)?.role, "viewer");
 });
 
+test("a viewer reading the roster sees ids and names but not member emails", async (t) => {
+  // Reading the roster is `workspace.read`, which every role carries — so a
+  // `viewer` could otherwise harvest every other member's address. The address is
+  // disclosed only to the role that administers the roster (`owner`); the id,
+  // role and display name stay visible to all. The owner's read above proves the
+  // disclosure still happens for an owner; this proves it does not for a viewer.
+  const api = await startApi(t);
+  const viewer = await signIn(api, VIEWER, "viewer");
+
+  const result = await listMembers(api, viewer.accessToken);
+  assert.equal(result.status, 200);
+  const body = result.body as {
+    members: ReadonlyArray<{
+      userId: string;
+      role: string;
+      displayName: string | null;
+      email: string | null;
+    }>;
+  };
+  assert.equal(body.members.length, 3);
+  // The roster itself is still readable by a viewer.
+  const ownerEntry = body.members.find((member) => member.userId === OWNER);
+  assert.equal(ownerEntry?.role, "owner");
+  assert.equal(ownerEntry?.displayName, "John Doe");
+  // But no member's address reaches them.
+  assert.deepEqual(body.members.map((member) => member.email), [null, null, null]);
+});
+
 test("an owner changes a role, and the member's device snapshot moves with it", async (t) => {
   const api = await startApi(t);
   const owner = await signIn(api, OWNER, "owner");

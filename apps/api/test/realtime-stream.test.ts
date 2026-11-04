@@ -585,6 +585,28 @@ test("a removed member is refused at subscribe, before any frame", async (t) => 
   assert.deepEqual(await response.json(), FORBIDDEN);
 });
 
+test("a removed member — a non-member by the time they ask — is never issued a ticket", async (t) => {
+  // The claim this closes: the ticket route must not mint for someone who is no
+  // longer a member. Membership is re-read on the way in (the token port joins
+  // the live `removedAt`) and again at the mint, so a removal before the request
+  // means no ticket is ever signed. Which layer refuses is not the contract;
+  // minting nothing is — so the assertion is "no 200 and no ticket", not one
+  // code, and it holds whichever of the two gates the request reaches.
+  const api = await startApi(t);
+  const token = await api.signInAs(OWNER, "owner");
+
+  const key = membershipKey(OWNER, WORKSPACE);
+  const live = api.memberships.memberships.get(key);
+  assert.ok(live);
+  api.memberships.memberships.set(key, { ...live, removedAt: START });
+
+  const result = await post(`${api.baseUrl}/v1/realtime/ticket`, {}, token);
+  assert.notEqual(result.status, 200, "a non-member must not receive a ticket");
+  assert.ok(result.status === 401 || result.status === 403, "the mint must refuse");
+  const body = asObject(result.body);
+  assert.ok(!("ticket" in body), "the refusal carries no ticket");
+});
+
 test("the stream accepts only a valid ticket for its own workspace", async (t) => {
   const api = await startApi(t);
   const token = await api.signInAs(OWNER, "owner");
