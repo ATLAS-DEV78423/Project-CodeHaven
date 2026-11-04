@@ -1,10 +1,11 @@
 # Next steps — the roadmap, and what is actually done
 
 **Written:** 2026-10-26 · **Re-audited:** 2026-10-27 (§6.38 of `progress.md`) · **Updated:**
-2026-11-03, after the bridge learned to bind on Windows
-(`docs/evidence/2026-11-03-b2-bridge-on-windows.md`) · **Previously:** 2026-11-01, after the
-`ui/surface` lane merged into `cp5.7-lane-manifest` (`docs/evidence/2026-11-01-lane-merge.md`) ·
-**Baseline for the newest numbers:** `9cc74206`, measured on Windows/Node `v24.19.0` both with and
+2026-11-04, after the Windows slice's whole-branch review and its fix batch
+(`docs/evidence/2026-11-03-b2-bridge-on-windows.md` §12) · **Previously:** 2026-11-03, after the
+bridge learned to bind on Windows, and 2026-11-01, after the `ui/surface` lane merged into
+`cp5.7-lane-manifest` (`docs/evidence/2026-11-01-lane-merge.md`) ·
+**Baseline for the newest numbers:** `31e924ac`, measured on Windows/Node `v24.19.0` both with and
 without `DATABASE_URL` · **Branch:**
 `cp5.7-lane-manifest`; **`ui/surface` is merged into it at `fb85e2c2` — the two lanes are one
 branch now** — and `e8.2-first-watched-run` is merged into `main` at `f51694cf` and pushed
@@ -43,12 +44,12 @@ launch that consumes a ready lane-start handoff.
 | Packages / apps | 7 / 5 (the new apps are `apps/bff` and `apps/web`) |
 | API routes | **67** route cases over **55** distinct paths — both counts are in `apps/api/src/server.ts`, and they are two different things |
 | Migrations | **18** (RLS on every tenant table) |
-| Test files | **179** (167 in packages+apps, 12 in `tests/`) |
-| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, measured 2026-11-03 at `9cc74206`** | **2182 — 2058 pass, 1 fail, 0 cancelled, 123 skip** — the documented 55 is down to the one `agent-process` SIGKILL timing case |
-| Unit suite — **Windows, Node `v24.19.0`, `DATABASE_URL` set (the embedded `live-db.mjs`), measured 2026-11-03 at `9cc74206`** | **2182 — 2169 pass, 6 fail, 0 cancelled, 7 skip** — the 6 are 1 timing case and **5** `psql` `ENOENT` tests (`AGENTS.md` §8 counted 4; `packages/db/test/lane-events.test.ts:17` is the fifth) |
-| Integration — **Windows, measured 2026-11-03 at `9cc74206`** | **62 — 62 pass, 0 fail, 0 skip**, both with and without `DATABASE_URL` (was 48/14; the 14 were the Unix socket) |
-| The bridge on Windows | **it binds.** `node:net` refuses a Unix-socket path (`listen EACCES`), so `apps/local-agent-bridge/src/endpoint.ts` answers a named pipe on win32 and `…/bridge.sock` elsewhere; the server and the extension's client both call it |
-| Live provider probe — **Windows, 2026-11-03 at `9cc74206`** | **`opencode-bridge-live.ts` 1 — 1 pass (5.6 s): OpenCode launched by the real bridge over a named pipe, from a lane-start handoff, through the extension's client.** `packages/agent-core/test/opencode-live.ts` (adapter path) was 2/2 on 2026-11-01. **Codex and Claude: no model call made** |
+| Test files | **181** (169 in packages+apps, 12 in `tests/`) — `git ls-tree -r --name-only HEAD -- packages apps tests`, re-measured 2026-11-04 |
+| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, measured 2026-11-04 at `31e924ac`** | **2187 — 2064 pass, 1 fail, 0 cancelled, 122 skip** — the documented 55 is down to the one `agent-process` SIGKILL timing case |
+| Unit suite — **Windows, Node `v24.19.0`, `DATABASE_URL` set (the embedded `live-db.mjs`), measured 2026-11-04 at `31e924ac`** | **2187 — 2175 pass, 6 fail, 0 cancelled, 6 skip** — the 6 are 1 timing case and **5** `psql` `ENOENT` tests (`AGENTS.md` §8 counted 4; `packages/db/test/lane-events.test.ts:17` is the fifth) |
+| Integration — **Windows, measured 2026-11-04 at `31e924ac`** | **62 — 62 pass, 0 fail, 0 skip**, both with and without `DATABASE_URL` (was 48/14; the 14 were the Unix socket) |
+| The bridge on Windows | **it binds.** `node:net` refuses a Unix-socket path (`listen EACCES`), so `apps/local-agent-bridge/src/endpoint.ts` answers a named pipe on win32 and `…/bridge.sock` elsewhere. The **server** derives the address with `bridgeEndpoint` and publishes it in the session file; the extension's client connects to the published value (`client.ts`) — what the two processes share a call on is `bridgeSessionDirectoryPath`, the directory |
+| Live provider probe — **Windows, 2026-11-04 at `9cc74206`** | **`opencode-bridge-live.ts` 1 — 1 pass (5.6 s): OpenCode launched by the real bridge over a named pipe, from a lane-start handoff, through the extension's client.** The handoff's cwd is an empty directory standing in for a worktree — the probe provisions none. `packages/agent-core/test/opencode-live.ts` (adapter path) was 2/2 on 2026-11-01. **Codex and Claude: no model call made** |
 | Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, measured 2026-11-01 at `fb85e2c2` (the merged tree)** | **2153 — 1985 pass, 55 fail, 0 cancelled, 113 skip** |
 | Unit suite — **Windows, Node `v22.22.2`, no `DATABASE_URL`, measured 2026-10-31 at `f8ec0994` (S3a)** | **1937 — 1792 pass, 55 fail, 0 cancelled, 90 skip** |
 | Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, per directory, measured 2026-10-31 at `1a1a6b82`** | **1927 — 1783 pass, 54 fail, 0 cancelled, 90 skip** |
@@ -61,7 +62,7 @@ launch that consumes a ready lane-start handoff.
 | Integration — **Linux, `DATABASE_URL` set** | **60 — 60 pass** (2026-10-29) |
 | Live adapters — **Windows, `DATABASE_URL` set** | **121 — 121 pass, 0 fail** (2026-10-28) |
 | Live provider probe — **Windows, Node `v24.19.0`, 2026-11-01 at `69c4c0b1`** | **OpenCode 2.0.32: 2 — 2 pass, 0 fail** (`node --test packages/agent-core/test/opencode-live.ts`, 26.5 s). **Codex and Claude: no model call made.** The limits are in §2.1 |
-| Integration — **Windows, 2026-11-01 at `fb85e2c2`** | 62 — 48 pass, 14 fail (the Unix socket) — superseded by the 2026-11-03 row above |
+| Integration — **Windows, 2026-11-01 at `fb85e2c2`** | 62 — 48 pass, 14 fail (the Unix socket) — superseded by the 2026-11-04 row above |
 | Integration — **Linux CI** | 60 — 60 pass |
 | Editor-hosted smoke tests | **4 — pass under Xvfb in CI** |
 | CI | **not re-run on this merge** — the last green run is `40262947619`, `40263288036`, on an earlier commit; **not a required check**. The branch merged into `main` at `f51694cf`; the wave after that is on `cp5.7-lane-manifest` and has not been pushed |
@@ -103,9 +104,11 @@ they were a pending promise, not a pass (§6.39).
       `node --test packages/agent-core/test/opencode-live.ts` → 2/2 (2026-11-01, `69c4c0b1`):
       OpenCode 2.0.32 completed a run through the bridge-owned ACP transport, and `session/cancel`
       returned `{ state: "cancelled", graceful: true }`. **The bridge path now runs live too** —
-      `node --test apps/desktop-extension/test/opencode-bridge-live.ts` → 1/1 in 5.6 s (2026-11-03,
+      `node --test apps/desktop-extension/test/opencode-bridge-live.ts` → 1/1 in 5.6 s (2026-11-04,
       `9cc74206`): the real bridge server on a named pipe, the real session file, the extension's real
-      client, and the launch from a lane-start handoff into a provisioned worktree. The first of that
+      client, and the launch from a lane-start handoff whose cwd is an empty directory standing in for
+      a worktree (`opencode-bridge-live.ts` provisions none, fabricates `baseCommit`, and stubs
+      `fileExists`). The first of that
       entry's three limits — adapter path only, because the Unix-socket bind was refused on Windows —
       is **closed**. Two remain, and they are not platform limits: the **harness reaps the children,
       the product does not** — `opencode acp` does not exit on its own (a standalone child was still
@@ -113,7 +116,7 @@ they were a pending promise, not a pass (§6.39).
       a production lane would still leak an `opencode.exe`; and **this is not E.3** — nobody has
       watched a run in a product surface.
 - [P] `packages/db` — migrations and the SQL helpers. 4 test files; **5** of its tests spawn `psql`, which
-      this machine does not have (CI runs them) — measured 2026-11-03 at `9cc74206`: the four in
+      this machine does not have (CI runs them) — measured 2026-11-04 at `9cc74206`, unchanged at `31e924ac`: the four in
       `migrations.test.ts`/`policies.test.ts` plus `lane-events.test.ts:17`.
 
 **Apps**
@@ -350,7 +353,7 @@ observed**, and neither is selected by the product yet)
       exchanging source (no Git host), a display for a published snapshot, concurrent publishers, a
       raw cross-tenant RLS read, and two simultaneous applies into one target (per-connection
       serialization only). What that entry listed as unproven about the socket — the bridge binding on
-      Windows — **is proven as of 2026-11-03** (`docs/evidence/2026-11-03-b2-bridge-on-windows.md`);
+      Windows — **is proven as of 2026-11-04** (`docs/evidence/2026-11-03-b2-bridge-on-windows.md`);
       Linux remains the arbiter for everything else. The
       CP6.9 incoming-changes UI is still open
 
@@ -445,10 +448,10 @@ see `progress.md` §6.40)
       is a machine looking, not a person.
 - [ ] **Two desktop clients converging** (CP8.1). The client half is proven; the second client is not.
 - [P] **A real provider through the bridge.** OpenCode (v2.0.32, then v2.1.3 on the 2026-10-27 re-run)
-      has completed the explicit live ACP test through `process.launch`. **On 2026-11-03 the same
+      has completed the explicit live ACP test through `process.launch`. **On 2026-11-04 the same
       provider ran through the bridge protocol itself** — real server, named pipe, session file, the
-      extension's client, a lane-start handoff into a provisioned worktree — 1/1 in 5.6 s
-      (`apps/desktop-extension/test/opencode-bridge-live.ts` at `9cc74206`). Product composition can now
+      extension's client, a lane-start handoff into a directory standing in for a worktree — 1/1 in
+      5.6 s (`apps/desktop-extension/test/opencode-bridge-live.ts` at `9cc74206`). Product composition can now
       start a lane through the real adapter (B.2), and has not yet run one to completion: the sentence
       that must exist is a provisioned worktree and a lane row fed by its events.
 - [ ] **A real agent run end to end** — person → lane → agent → events → review.
@@ -467,17 +470,26 @@ see `progress.md` §6.40)
       127.0.0.1:55432, role `codehaven`, db `codehaven_test`); the `initdb`/ICU limitation it hit in
       2026-10-28 is not the state of the box.
 - [P] **A Windows story for the bridge** — recorded, and it is "Windows is supported". The bridge
-      binds a named pipe where `node:net` refuses a Unix path, both sides call one address rule, the
-      privacy assertions are made the way each platform actually carries them, and the session
-      directory default moved to the root this machine restricts to this user. Measured 2026-11-03 at
-      `9cc74206`: the documented **55 local failures are retired — 1 remains**, the
-      `agent-process.test.ts:140` SIGKILL timing case `AGENTS.md` already calls a count that moves by
-      one, and 10 further cases skip because Windows cannot express what they assert (no deliverable
-      or ignorable `SIGTERM`, a pipe has no socket file to unlink, no `process.getuid`). Bundle:
-      `docs/evidence/2026-11-03-b2-bridge-on-windows.md`. **What is *not* the story:** a pipe carries
-      no POSIX mode, so the token's privacy rests on the directory's security descriptor and the
-      token's secrecy — a local process that can read the session file can still speak to the bridge,
-      as on POSIX; and the pipe's own Windows ACL was never measured.
+      binds a named pipe where `node:net` refuses a Unix path, the server derives that address and
+      publishes it in the session file the client reads, the privacy assertions are made the way each
+      platform actually carries them, and the session directory default moved to the root this machine
+      restricts to this user. Measured 2026-11-04 at `31e924ac`: the documented **55 local failures
+      are retired — 1 remains**, the `agent-process.test.ts:140` SIGKILL timing case `AGENTS.md`
+      already calls a count that moves by one. The bridge directory's skips are now **6**, each naming
+      its platform property: 3 signal-class (no deliverable or ignorable `SIGTERM`), 1 clean-close
+      unlink (a pipe has no socket file), 1 foreign-owner refusal (no `process.getuid`), 1 POSIX
+      address shape (a pipe is not a file to compare against). The whole-branch review's fix batch
+      converted the one pre-existing skip that had become expressible
+      (`apply-recovery.test.ts`'s journal privacy) into a real Windows assertion. Bundle:
+      `docs/evidence/2026-11-03-b2-bridge-on-windows.md` §12. **What is *not* the story:** a pipe
+      carries no POSIX mode, so the token's privacy rests on the directory's **inherited** security
+      descriptor and the token's secrecy — production sets and verifies no descriptor of its own, so an
+      explicit `--session-dir` outside the restricted root is accepted unchecked; a local process that
+      can read the session file can still speak to the bridge, as on POSIX; the pipe's own Windows
+      ACL was never measured; and two suites still write a live session file under `%TEMP%` —
+      `apps/desktop-extension/test/bridge-client/client.test.ts:34` and the live probe's
+      `opencode-bridge-live.ts:44` (the bridge's own suites moved every token-holding base to the private
+      root; bundle §10).
 
 ### 3.3 Left to integrate
 
@@ -600,9 +612,9 @@ node node_modules/@biomejs/biome/bin/biome check --formatter-enabled=false .
 nothing was compiled. `live-db.mjs up` is a foreground supervisor — it belongs in its own terminal,
 and killing it stops the database.
 
-**Expected on this machine today (Windows 11, node `v24.19.0`, measured 2026-11-03 at `9cc74206`,
-no `DATABASE_URL`):** unit suite **2182 tests — 2058 pass, 1 fail, 0 cancelled, 123 skip**; with
-`DATABASE_URL` pointed at `scripts/live-db.mjs`, **2182 — 2169 pass, 6 fail, 7 skip**, the extra 5
+**Expected on this machine today (Windows 11, node `v24.19.0`, measured 2026-11-04 at `31e924ac`,
+no `DATABASE_URL`):** unit suite **2187 tests — 2064 pass, 1 fail, 0 cancelled, 122 skip**; with
+`DATABASE_URL` pointed at `scripts/live-db.mjs`, **2187 — 2175 pass, 6 fail, 6 skip**, the extra 5
 being the `psql` `ENOENT` tests this machine cannot run; integration **62 — 62 pass, 0 fail** either
 way; `biome check --formatter-enabled=false .` clean over **410 files**; `tsc --build --force` and `tsc
 -p tsconfig.test.json` both exit 0. **The one unit failure is
@@ -617,7 +629,7 @@ with the pre-E8.2 wave, and **not re-run at this head**.
 
 **Run the suite per directory on this machine, not as one glob.** The single glob hung twice at ~957
 tests under parallel load, and `packages/contracts` timed out once inside a per-directory loop while
-passing alone in four seconds. A timeout is not a failure until it is re-run. *(2026-11-03: the full
+passing alone in four seconds. A timeout is not a failure until it is re-run. *(2026-11-04: the full
 single glob completed twice here — 69 s without the database, 84 s with it — so the hang did not
 reproduce; the per-directory habit is still the cheaper diagnosis.)*
 

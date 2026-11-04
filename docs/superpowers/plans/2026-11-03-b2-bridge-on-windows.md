@@ -382,10 +382,16 @@ git commit -m "feat(bridge): start on a named pipe where a Unix socket cannot be
 - Modify: `apps/local-agent-bridge/test/server.test.ts` — and **only this file**. It holds all 52 of
   the directory's address sites (`:174` builds the path, `:915-1240` pass `--socket`, `:971`/`:1002`/
   `:1097` assert a socket *file*). Measured 2026-11-03 with
-  `grep -cE "bridge\.sock|--socket|listen\(" apps/local-agent-bridge/test/*.test.ts`: every other suite
-  in the directory returns 0, and `session-file.test.ts:21` is a fixture literal, not a bind. No other
+  `grep -cE "bridge\.sock|--socket|listen\(" apps/local-agent-bridge/test/*.test.ts`: `server.test.ts`
+  holds the bind sites, and the only other matches are `endpoint.test.ts` (3 — the POSIX address-*shape*
+  expectations Task 1 added; it builds no bind) and `session-file.test.ts:21` (1 — a fixture literal, not a
+  bind). No other
   file in this directory changes, and Tasks 5 and 6 own the two files that still fail for mode and
   symlink reasons.
+  *(Corrected 2026-11-04, review finding M-8: an amendment committed inside `07fca5c6` said "every other
+  suite in the directory returns 0", which the same grep contradicts — `endpoint.test.ts` returns 3. The
+  scope conclusion was right; the measurement sentence was not. Plan amendments belong in a
+  `docs(plan)` commit, not in a test commit's diff.)*
 
 **Interfaces:**
 - Consumes: `bridgeEndpoint`, `isNamedPipe` (Task 1).

@@ -100,9 +100,10 @@ What has never happened, and therefore cannot be claimed:
   provider and a person**: every run outside the fake is unwitnessed, the extension launches OpenCode
   and nothing else. The live completion has been re-probed twice since it failed 2/2 on 2026-10-27:
   **the adapter path passed 2/2 on 2026-11-01** (`packages/agent-core/test/opencode-live.ts`,
-  §6.49–§6.50) and **the bridge path passed 1/1 on 2026-11-03** — a real bridge server on a named pipe,
-  a real session file, the extension's own client, a lane-start handoff into a provisioned worktree
-  (§6.52). Neither is a watched run, and neither went through `codehaven.startLane`.
+  §6.49–§6.50) and **the bridge path passed 1/1 on 2026-11-04** — a real bridge server on a named pipe,
+  a real session file, the extension's own client, a lane-start handoff into a directory standing in for
+  a worktree (§6.52, corrected in §6.53: the probe provisions no worktree, fabricates `baseCommit` and
+  stubs `fileExists`). Neither is a watched run, and neither went through `codehaven.startLane`.
   A fake adapter has driven the whole path; no agent has.
 - **the approval has a gate and has still never been shown to a person.** As of §6.39 the decision is
   made by `isApprovedChoice` behind `ShellHost.confirmLaunch`, the process port refuses to start a
@@ -3216,20 +3217,103 @@ skips a privacy claim the new helper can now assert on Windows; and `session-fil
 greps whole source files, so an unrelated `path.join(tmpdir())` in a comment would trip it — a false
 failure bought on purpose against the drift it stops.
 
+### 6.53 The whole-branch review, its fix batch, and what it corrected in this file
+
+**Written:** 2026-11-04, after §6.52. **Commits:** `2c704f16` (the §6.52 bundle), `0d3302cc` (the next
+plan), `31e924ac` (the fix batch) and the docs commit that carries this section.
+**Measured on Windows 11, node `v24.19.0`, at `31e924ac`:** unit **2187 — 2064 pass, 1 fail, 122 skip**
+with no `DATABASE_URL`, and **2187 — 2175 pass, 6 fail, 6 skip** against the embedded database;
+integration **62 — 62 pass, 0 fail** either way; `tsc --build --force` and `tsc -p tsconfig.test.json`
+exit 0; `biome check --formatter-enabled=false .` exit 0 over **410 files**.
+
+A single fresh-seat reviewer read the whole slice (diff `e563d22a..2c704f16`, ~249 KB) and returned
+**0 critical, 11 important, 11 minor**. Eight findings were ruled fix-in-code and landed in `31e924ac`:
+the win32 home fallback's missing absoluteness screen; the absoluteness refusal moving into
+`bridgeSessionDirectoryPath`, the one composition both processes call (the bridge keeps only the
+operator's `--session-dir` check; the extension warns instead of throwing out of `activate`); the
+`apply-recovery` privacy skip converted to the platform's own currency; both address-rule skips given
+their reason strings; the POSIX file-symlink half of the planted-link test restored beside the junction
+case; every fixture base that holds a live token moved to the private root; `isSocketInUse` replaced by
+one shared three-state `probeBridgeAddress` with a deadline, read fail-closed at startup; and
+`isReachable` written once. `writeSessionFile`'s doc no longer claims modes are "enforced" on NTFS.
+
+The count moved exactly as the arithmetic predicts: **+5 tests, +6 pass, −1 skip** in both runs, the
+−1 being the converted skip becoming a pass. The failures are the documented set (one
+`agent-process.test.ts:140` timing case; five `spawn psql ENOENT`). No assertion was weakened. The
+scoped re-review was done **by the controller, not by an independent seat** — the reviewer dispatch was
+declined — and its report, with the three minors it parked, is
+`.superpowers/sdd/2026-11-03-b2-bridge-on-windows/fix-re-review.md`.
+
+**Corrections to §6.52 and the bundle, which §5.4 says to make here rather than by rewriting the diary:**
+
+- **§6.52's "Both the server's `listen` and the extension's `connect` call it" was false when written.**
+  `bridgeEndpoint` has one production caller, `apps/local-agent-bridge/src/main.ts`; the extension's
+  client reads `session.socketPath` out of the session file. The anti-drift property is real and is
+  delivered by the file, not by a shared call. What both processes *do* share a call on is
+  `bridgeSessionDirectoryPath`. The bundle's §5 now says so.
+- **"A provisioned worktree" overstated the live probe** (§6.52, and §1.1 above until this section).
+  `opencode-bridge-live.ts` makes an empty directory with `mkdirSync`, fabricates `baseCommit`, stubs
+  `fileExists: () => true` and approves with `confirm: async () => true`. It proves the bridge path,
+  not worktree provisioning.
+- **The no-database decomposition in the bundle was wrong.** Five of the 29 new tests are the DB-gated
+  `changedAfter` cases and *skip* without a database, so at most 24 of the 29 pass. The conservation
+  that holds against the printed gate file is **24 new passes + 49 formerly-failing cases now pass**,
+  and **5 formerly-failing cases now skip**, plus the 5 new DB-gated skips. The bundle's §3 carries the
+  corrected arithmetic — restated at `31e924ac`, where the fix batch has added 5 tests of its own:
+  **+34 tests, +79 pass, −54 fail, +9 skip** against the 2026-11-01 baseline is **29 new passes + 50
+  formerly-failing cases now pass, and 4 formerly-failing cases now skip** plus the 5 new DB-gated skips.
+- **The with-database baseline was misattributed and mis-read.** `nextsteps.md` §1 had no with-DB
+  Windows row at `e563d22a`; the figures are the plan's (`…2026-11-03-b2-bridge-on-windows.md:32`), and
+  **2091 is a pass count, not a total** — the row is `2153 — 2091 pass / 60 fail / 2 skip`.
+- **The skip enumeration listed six of the seven.** The omitted one was `apply-recovery.test.ts`'s
+  pre-existing "POSIX file modes are not enforced on Windows" skip — the same one §10 conceded was now
+  expressible. It is converted in `31e924ac`, so the bridge directory's skips are **6**, each with a
+  reason.
+- **The residual temp-rooted token exposure was understated as "three sites".** The real set was ~23
+  bases across `server.test.ts`, `handshake.test.ts` and `main-endpoint.test.ts`, plus
+  `contract-roundtrip.test.ts`, which the finding's enumeration missed. All token-holding bases moved;
+  what remains on temp is enumerated in `fix-re-review.md` with the reason each holds no token byte.
+- **On Windows production sets and verifies no security descriptor.** The privacy of the default token
+  directory is the descriptor it **inherits** from `%LOCALAPPDATA%`, which the suite asserts and the
+  process does not. Verifying it before the write, or refusing an explicit `--session-dir` outside the
+  restricted root, is **parked as a person's deployment decision** — a refusal would break any operator
+  who deliberately chose a shared location, and the token is still the authority on every request.
+- **The plan's Task 3 amendment contained a false measurement sentence** (its grep returns 3 for
+  `endpoint.test.ts`, not 0). Corrected in the plan file by the docs commit, which is also where plan
+  amendments belong — not inside a test commit.
+- **`nextsteps.md`'s test-file count was stale by two**: 181 (169 in packages+apps, 12 in `tests/`),
+  re-measured with `git ls-tree` at `31e924ac`.
+- **The bundle's gate captures were stamped 2026-11-04**, not 2026-11-03: the runs crossed midnight.
+  The file keeps the plan's date in its name; its Date field says so.
+
+**Parked minors, with the reason each is not a hole:** the pipe hash buys collision freedom, not
+secrecy — a local process can predict the name and pre-register it, which is a denial of service, not a
+takeover, because the token is written after the in-use check (the bundle's §5 says this now); the
+`icacls` allow-list deliberately exempts SYSTEM and Administrators, and its username match fails
+*closed* (a loud false failure on a localized or Microsoft-account principal, not a silent pass); the
+case-sensitivity mismatch between the rule and its helper also fails closed; the `icacls` prefix-strip
+is a no-op against today's output and is harmless until the format changes; `removeTempDir`'s 1 s retry
+budget is a known Windows limit, not a leak; and the session-directory rule living in
+`packages/contracts` is deliberate — it is the only package both processes already import, and §5.2
+forbids a second implementation.
+
+**Next:** `docs/superpowers/plans/2026-11-04-i1-front-door-on-the-wire.md` — the integration increment.
+CI has still not been re-run at this head, and pushing so it runs is a person's call.
+
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**Current as of 2026-11-03: §6.52 and `docs/evidence/2026-11-03-b2-bridge-on-windows.md`.** These are
-**combined totals from two single runs** (Windows 11, node `v24.19.0`, `9cc74206`) — which is allowed
+**Current as of 2026-11-04: §6.53 and `docs/evidence/2026-11-03-b2-bridge-on-windows.md` §12.** These are
+**combined totals from two single runs** (Windows 11, node `v24.19.0`, `31e924ac`) — which is allowed
 here precisely because each came from one glob run rather than being added up from separate ones:
-**2182 unit tests — 2058 pass, 1 fail, 0 cancelled, 123 skip** with no `DATABASE_URL`, and **2182 — 2169
-pass, 6 fail, 0 cancelled, 7 skip** against the embedded database; **62 integration — 62 pass, 0 fail**
+**2187 unit tests — 2064 pass, 1 fail, 0 cancelled, 122 skip** with no `DATABASE_URL`, and **2187 — 2175
+pass, 6 fail, 0 cancelled, 6 skip** against the embedded database; **62 integration — 62 pass, 0 fail**
 either way; `tsc --build --force`, `tsc -p tsconfig.test.json` and `biome check
 --formatter-enabled=false .` (410 files) all exit 0. The suites measured individually:
-**local bridge 134** (126 pass, 1 fail, 7 skip — where 2026-10-31's run had 83 pass and **38
+**local bridge 137** (130 pass, 1 fail, 6 skip — where 2026-10-31's run had 83 pass and **38
 socket/POSIX failures**), **desktop extension 406/406** (17 socket `EACCES` then),
-`packages/contracts/test/bridge.ts` 56/56, and the lane-event cursor suite 9/9 against PostgreSQL 16.
+`packages/contracts/test/bridge.test.ts` 58/58, and the lane-event cursor suite 9/9 against PostgreSQL 16.
 Of the 1 combined failure and the 6 with a database: the 1 is `agent-process.test.ts:140`, the
 SIGTERM→SIGKILL timing case, and the other 5 are `psql ENOENT` — this machine has no `psql`.
 The Linux numbers below are still the newest Linux ones, from 2026-10-29 and

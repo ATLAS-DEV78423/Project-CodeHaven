@@ -58,7 +58,7 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 | **E8.2 — the loop** | **merged into `main` at `f51694cf`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. The wave in flight is on `cp5.7-lane-manifest`, where **`ui/surface` is merged in at `fb85e2c2` — the two lanes are one branch now**; `nextsteps.md` §3.1 is the list |
 | MVP | **~55% by scope, 0% demonstrated end to end** |
 | The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI. The web front door exists, but nobody has validated what it renders |
-| Tests | **Windows 11, 2026-11-03 (node `v24.19.0`), on `cp5.7-lane-manifest` at `9cc74206`** — 2182 unit: **2058 pass, 1 fail, 0 cancelled, 123 skip** with no `DATABASE_URL`, and **2169 pass, 6 fail, 7 skip** against the embedded database; integration **62/62 pass** either way; `tsc --build`, `tsc -p tsconfig.test.json` and `biome check --formatter-enabled=false .` (410 files) all exit 0. **CI is green at `a2e5ed73`** (`41202769890`, `41202774020`) — but **CI has not been re-run since**. The 1 is `agent-process.test.ts`'s SIGTERM→SIGKILL escalation, which is timing-dependent and moves the count by one between runs; the other 5 are `psql ENOENT` tests this machine has no `psql` for. **The 55-failure Windows bridge/socket/POSIX class is retired** — the bridge binds a named pipe where `node:net` refused the Unix path (`docs/evidence/2026-11-03-b2-bridge-on-windows.md`). Detail: `nextsteps.md` §1, `progress.md` §6.52 |
+| Tests | **Windows 11, 2026-11-04 (node `v24.19.0`), on `cp5.7-lane-manifest` at `31e924ac`** — 2187 unit: **2064 pass, 1 fail, 0 cancelled, 122 skip** with no `DATABASE_URL`, and **2175 pass, 6 fail, 6 skip** against the embedded database; integration **62/62 pass** either way; `tsc --build`, `tsc -p tsconfig.test.json` and `biome check --formatter-enabled=false .` (410 files) all exit 0. **CI is green at `a2e5ed73`** (`41202769890`, `41202774020`) — but **CI has not been re-run since**. The 1 is `agent-process.test.ts`'s SIGTERM→SIGKILL escalation, which is timing-dependent and moves the count by one between runs; the other 5 are `psql ENOENT` tests this machine has no `psql` for. **The 55-failure Windows bridge/socket/POSIX class is retired** — the bridge binds a named pipe where `node:net` refused the Unix path (`docs/evidence/2026-11-03-b2-bridge-on-windows.md`). Detail: `nextsteps.md` §1, `progress.md` §6.53 and §7.1 |
 | CI | **green** (`40262947619`, `40263288036`) on an earlier commit; **not re-run on the merged head**, and **not enforced** — a plan setting, not a commit |
 
 Full detail: `nextsteps.md` (state) and `progress.md` §1, §6.52 and §7.1 (record). Do not copy these
@@ -83,9 +83,10 @@ sixteen tasks have landed.
    packages/agent-core/test/codex-live.ts` and `…/claude-live.ts` are the deliberate, token-spending
    step that changes that. Do not claim either provider works until one of them passes.
    **OpenCode's adapter path was probed live on 2026-11-01 and passed** (2/2,
-   `node --test packages/agent-core/test/opencode-live.ts`), and **its bridge path on 2026-11-03**
+   `node --test packages/agent-core/test/opencode-live.ts`), and **its bridge path on 2026-11-04**
    (1/1 in 5.6 s, `node --test apps/desktop-extension/test/opencode-bridge-live.ts` — a real server on a
-   named pipe, the extension's own client, a lane-start handoff into a provisioned worktree). The
+   named pipe, the extension's own client, a lane-start handoff into a directory standing in for a
+   worktree: the probe provisions none, fabricates `baseCommit`, and stubs `fileExists`). The
    Unix-socket bind that blocked that path is gone (§6.2). What still limits it: the test harness
    reaps the children while the product does not, its approval is `confirm: async () => true`, and
    nobody has watched a run in a product surface.
@@ -120,9 +121,10 @@ realtime lane stream end to end, including its gate** (`docs/evidence/2026-10-30
   §6.2: the Windows suite passes now because the code learned what Windows does, not because the
   assertions were lowered. **A skip is only honest when it names the platform property it cannot
   express** — the skips on this machine are "no deliverable or ignorable `SIGTERM`", "a named pipe has no
-  socket file to unlink", "`process.getuid` does not exist here". Anything else is the lie that costs
-  someone a day later. **Re-measure the counts; the numbers in `§3` were measured 2026-11-03 and will
-  rot.**
+  socket file to unlink", "`process.getuid` does not exist here", and "the address rule returns a named
+  pipe here, so there is no socket file beside the session file to compare against". Anything else is the
+  lie that costs someone a day later. **Re-measure the counts; the numbers in `§3` were measured 2026-11-04
+  and will rot.**
 - **Do not conclude the repository is broken when a build fails on Windows with
   `Cannot find module …typescript/bin/tsc`.** That is the environment (see §6.1), not the tree.
 - **Do not "restore" Git LFS** for the 98 fixtures under
@@ -201,10 +203,12 @@ needs Developer Mode, and there is no deliverable `SIGTERM`. Since 2026-11-03 th
 these with the platform's own mechanism rather than pretending: `apps/local-agent-bridge/src/endpoint.ts`
 returns a named pipe on win32 and the socket path elsewhere;
 `apps/local-agent-bridge/test/platform-privacy.ts` asserts the security descriptor (`icacls`) there and
-the mode bits elsewhere; the link-escape test plants a junction on Windows. **Measured 2026-11-03: 1 unit
+the mode bits elsewhere; the link-escape test plants a junction on Windows. **Measured 2026-11-04: 1 unit
 failure and 0 integration failures on Windows** against 55 and 14 on 2026-11-01. What is *not* carried by
 the filesystem any more: a named pipe has no mode, so the session token's privacy rests on the directory's
-security descriptor and the secrecy of the token itself — a local process running as this user that can
+**inherited** security descriptor and the secrecy of the token itself — production sets and verifies no
+descriptor of its own, so an explicit `--session-dir` outside the restricted root is accepted unchecked.
+A local process running as this user that can
 read the session file can still speak to the bridge, exactly as on POSIX. The count moves whenever a
 platform-conditional test is added — re-measure it, do not quote a number from this file. See §5.1, and
 `docs/evidence/2026-11-03-b2-bridge-on-windows.md`.
