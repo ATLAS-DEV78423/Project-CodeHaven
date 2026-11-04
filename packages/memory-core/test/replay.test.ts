@@ -213,6 +213,27 @@ test("an event id reused with a different payload is rejected", () => {
   assert.equal(projection.snapshot().items[0]?.statement, "the workspace lints with biome");
 });
 
+test("a second proposal of an existing memory id is rejected, not an overwrite", () => {
+  // The `memoryId` is client-supplied, so a new event (new id, correct sequence)
+  // could otherwise quietly replace an already-proposed memory — and reset its
+  // status to `proposed`, clobbering any approval. `memory.proposed` creates; a
+  // change to an existing memory is `memory.edited`. Refusing the reuse is the
+  // rule; the original proposal must stand untouched.
+  const projection = createMemoryProjection({ workspaceId: WORKSPACE });
+  projection.apply(proposedEvent());
+  const result = projection.apply(
+    proposedEvent({
+      eventId: "50000000-0000-4000-8000-00000000000c",
+      sequence: 2,
+      statement: "the workspace lints with eslint",
+    }),
+  );
+  assert.equal(result.status, "rejected");
+  assert.equal(result.status === "rejected" ? result.code : "", "memory_id_reuse");
+  assert.equal(projection.snapshot().items.length, 1);
+  assert.equal(projection.snapshot().items[0]?.statement, "the workspace lints with biome");
+});
+
 test("a sequence gap is rejected without mutating the projection", () => {
   const projection = createMemoryProjection({ workspaceId: WORKSPACE });
   projection.apply(proposedEvent());

@@ -21,7 +21,8 @@ export type ProjectionRejectionCode =
   | "event_id_reuse"
   | "sequence_gap"
   | "out_of_order"
-  | "private_scope";
+  | "private_scope"
+  | "memory_id_reuse";
 
 export type ProjectionResult =
   | { status: "ok"; value: MemorySnapshot; applied: number }
@@ -419,6 +420,14 @@ const applyToState = (state: ProjectionState, event: MemoryEvent): ApplyOutcome 
       status: "rejected",
       code: "private_scope",
       message: `event ${event.eventId} carries the private scope ${event.payload.scope}`,
+    };
+  }
+
+  if (event.type === "memory.proposed" && state.items.has(event.payload.memoryId)) {
+    return {
+      status: "rejected",
+      code: "memory_id_reuse",
+      message: `memory ${event.payload.memoryId} was already proposed by a different event`,
     };
   }
 
