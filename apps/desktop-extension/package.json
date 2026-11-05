@@ -51,6 +51,10 @@
         {
           "id": "codehaven.contextPreview",
           "name": "Context Preview"
+        },
+        {
+          "id": "codehaven.incomingChanges",
+          "name": "Incoming Changes"
         }
       ]
     },
@@ -94,6 +98,11 @@
         "command": "codehaven.startLane",
         "title": "Start Lane (Launch Agent)",
         "icon": "$(git-branch)"
+      },
+      {
+        "command": "codehaven.openIncomingChanges",
+        "title": "Open Incoming Changes",
+        "icon": "$(inbox)"
       }
     ],
     "configuration": {

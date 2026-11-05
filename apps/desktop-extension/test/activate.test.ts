@@ -12,10 +12,17 @@ import type {
   AgentLaunchResult,
   AgentStopResult,
   BridgeAgentEvent,
+  GitDiffPayload,
+  GitDiffResult,
+  GitMergePreviewPayload,
+  GitMergePreviewResult,
   IndexHit,
   LaneEventEnvelope,
+  LaneId,
   LaneWorktreeMetadata,
   ProviderId,
+  SnapshotMetadata,
+  UserId,
   WorktreeCreatePayload,
   WorktreeCreateResult,
   WorktreeListResult,
@@ -38,6 +45,7 @@ import type { LaunchApprovalPresentation } from "../src/session/launch-approval.
 import { activateShell } from "../src/shell/activate.ts";
 import { COMMAND_IDS } from "../src/shell/commands.ts";
 import type {
+  IncomingChangesPresentation,
   MissionControlPresentation,
   ShellHost,
   ShellInputOptions,
@@ -58,8 +66,10 @@ type RecordedCall =
   | { name: "setViewItems"; items: readonly ShellViewItem[] }
   | { name: "setMissionControl"; presentation: MissionControlPresentation }
   | { name: "setContextPreview"; presentation: ContextPreviewPresentation }
+  | { name: "setIncomingChanges"; presentation: IncomingChangesPresentation }
   | { name: "revealMissionControl" }
   | { name: "revealContextPreview" }
+  | { name: "revealIncomingChanges" }
   | { name: "showInformation"; message: string }
   | { name: "showWarning"; message: string }
   | { name: "input"; options: ShellInputOptions }
@@ -124,11 +134,17 @@ const createFakeHost = (
     setContextPreview: (presentation) => {
       calls.push({ name: "setContextPreview", presentation });
     },
+    setIncomingChanges: (presentation) => {
+      calls.push({ name: "setIncomingChanges", presentation });
+    },
     revealMissionControl: () => {
       calls.push({ name: "revealMissionControl" });
     },
     revealContextPreview: () => {
       calls.push({ name: "revealContextPreview" });
+    },
+    revealIncomingChanges: () => {
+      calls.push({ name: "revealIncomingChanges" });
     },
     showInformation: (message) => {
       calls.push({ name: "showInformation", message });
@@ -215,6 +231,12 @@ const createFakeHost = (
       assert.ok(last !== undefined, "the context preview was never painted");
       return last.presentation;
     },
+    /** The incoming-changes surface of the last paint. */
+    lastIncomingChanges: (): IncomingChangesPresentation => {
+      const last = callsOf("setIncomingChanges").at(-1);
+      assert.ok(last !== undefined, "the incoming-changes view was never painted");
+      return last.presentation;
+    },
   };
 };
 
@@ -225,14 +247,17 @@ const WORKTREE_PATH = "/home/ada/.codehaven/worktrees/lane";
  * A client the fake connect opens, and the flag that says it was closed.
  *
  * The transport is also the bridge: a lane start creates and lists a worktree
- * through it, so the fake answers the same two commands the real one does. The
- * ids are echoed from the request, because the shell chooses the lane id.
+ * through it, and the incoming-changes read asks it what a snapshot's two
+ * commits do to this repository, so the fake answers the same commands the real
+ * one does. The ids are echoed from the request, because the shell chooses them.
  */
 const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => {
   let closed = false;
   let created: WorktreeCreateResult | undefined;
   let createCalls = 0;
   let listCalls = 0;
+  let diffCalls = 0;
+  let previewCalls = 0;
   const launched: Array<{ executable: string; args: string[]; cwd: string }> = [];
   const listeners = new Set<(event: BridgeAgentEvent) => void>();
   return {
@@ -277,6 +302,39 @@ const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => 
                 ],
         };
       },
+      // The git surface the incoming-changes read asks: what one snapshot's two
+      // commits do to this repository, and what a merge of them would do. Both
+      // echo the ids they were given, because the shell and the read choose them.
+      gitDiff: async (input: GitDiffPayload): Promise<GitDiffResult> => {
+        diffCalls += 1;
+        return {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          laneId: input.laneId,
+          baseCommit: input.baseCommit,
+          changedPaths: ["src/incoming.ts"],
+          fileCount: 1,
+          insertions: 3,
+          deletions: 1,
+          binaryFiles: 0,
+          resultCode: "ok",
+        };
+      },
+      gitMergePreview: async (input: GitMergePreviewPayload): Promise<GitMergePreviewResult> => {
+        previewCalls += 1;
+        return {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          sourceLaneId: input.sourceLaneId,
+          targetLaneId: input.targetLaneId,
+          baseCommit: input.baseCommit,
+          snapshotCommit: input.snapshotCommit,
+          treeOid: "c".repeat(40),
+          conflictedPaths: [],
+          targetDirty: false,
+          resultCode: "clean",
+        };
+      },
       // The agent surface: a launch is the one frame a refused run must never
       // send, so every frame is kept for a test to count.
       launchAgent: async (input: {
@@ -306,6 +364,8 @@ const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => 
     isClosed: () => closed,
     createCalls: () => createCalls,
     listCalls: () => listCalls,
+    diffCalls: () => diffCalls,
+    previewCalls: () => previewCalls,
     launches: () => launched,
   };
 };
@@ -434,6 +494,20 @@ const createFakeApi = (
     signOut?: ApiResult<{ signedOut: true }>;
     /** The body `get` answers with, by path. A path with no entry is a 404. */
     gets?: Record<string, unknown>;
+    /**
+     * What the per-lane snapshot list route answers, for every lane asked.
+     *
+     * Default: an empty page — a lane that has published nothing. A fake that
+     * refused here would fail an incoming-changes paint that scripted nothing.
+     */
+    snapshots?: ApiResult<readonly SnapshotMetadata[]>;
+    /**
+     * Held before the snapshot list answers, so a test can act mid-read.
+     *
+     * An in-flight read is the only way to reach the shell's staleness guard:
+     * the account moves while the read is still owed an answer.
+     */
+    snapshotsWait?: () => Promise<void>;
     /** The failure `get` answers with, whatever the path. */
     getFailure?: ApiFailure;
     /** What the agent-start route answers. Default: a refusal this suite ignores. */
@@ -533,9 +607,16 @@ const createFakeApi = (
       ok: true,
       value: { events: [], nextCursor: 0, latest: 0, caughtUp: true },
     }),
-    // The surface does not read, review or apply a snapshot in these flows; the
-    // stubs exist so the fake satisfies the client the shell is handed.
-    readSnapshots: async () => ({ ok: true, value: [] }),
+    // The surface reads one lane's snapshots; reviewing and applying are not
+    // wired yet, so those stubs exist only so the fake satisfies the client the
+    // shell is handed.
+    readSnapshots: async (_token, _workspaceId, _sessionId, laneId) => {
+      calls.push(`snapshots:${laneId}`);
+      if (script.snapshotsWait !== undefined) {
+        await script.snapshotsWait();
+      }
+      return script.snapshots ?? { ok: true, value: [] };
+    },
     reviewSnapshot: async () => ({ ok: false, failure: { kind: "invalid", message: "unused" } }),
     recordSnapshotApply: async () => ({
       ok: false,
@@ -2197,4 +2278,381 @@ test("signing out closes the lane stream", async () => {
   // that is no longer signed in.
   await waitFor(() => stream.closes() === 1, "the stream to close");
   fake.controller.dispose();
+});
+
+/**
+ * The incoming-changes command: read the other lanes, ask this machine about
+ * each snapshot, paint.
+ *
+ * The model is `incoming-changes.test.ts` and the read is
+ * `incoming-changes-read.test.ts`; what is asserted here is the wiring's own
+ * behaviour — which refusals come before the read, what reaches the painter,
+ * what a bridge that is not running costs, and what a stale read must not
+ * paint.
+ */
+
+// Branded, as the read's own suite brands them: `incomingSnapshot` takes a
+// `Partial<SnapshotMetadata>`, whose ids are branded, and a branded id is
+// assignable to `string`, so the labels and the recorded call names still read.
+const OTHER_INCOMING_LANE = "77777777-7777-4777-8777-777777777777" as LaneId;
+const OTHER_INCOMING_ACTOR = "88888888-8888-4888-8888-888888888888" as UserId;
+const INCOMING_SNAPSHOT_ID = "55555555-5555-4555-8555-555555555555";
+
+/** The lane's short name as the surface labels it: an opaque id, not a path. */
+const laneLabel = (laneId: string): string => `lane ${laneId.slice(0, 8)}`;
+
+/** The person's lane and one other, so a read has another lane to ask. */
+const controlPlaneBodiesWithTwoLanes = (): Record<string, unknown> => ({
+  ...controlPlaneBodies(),
+  [`${CONTROL_PLANE_BASE}/sessions/${CONTROL_PLANE_SESSION}/lanes`]: {
+    lanes: [
+      {
+        laneId: PREVIEW_LANE,
+        sessionId: CONTROL_PLANE_SESSION,
+        actorId: DEVICE_SESSION.userId,
+        providerId: "codehaven.local",
+        capabilities: ["read"],
+        agentStatus: "idle",
+        coordinationState: "active",
+        joinedAt: "2026-10-24T12:30:00.000Z",
+      },
+      {
+        laneId: OTHER_INCOMING_LANE,
+        sessionId: CONTROL_PLANE_SESSION,
+        actorId: OTHER_INCOMING_ACTOR,
+        providerId: "codehaven.local",
+        capabilities: ["read"],
+        agentStatus: "idle",
+        coordinationState: "active",
+        joinedAt: "2026-10-24T12:31:00.000Z",
+      },
+    ],
+  },
+});
+
+/** A snapshot another lane published, in the server's own row shape. */
+const incomingSnapshot = (over: Partial<SnapshotMetadata> = {}): SnapshotMetadata =>
+  ({
+    snapshotId: INCOMING_SNAPSHOT_ID,
+    workspaceId: WORKSPACE,
+    sessionId: CONTROL_PLANE_SESSION,
+    laneId: OTHER_INCOMING_LANE,
+    baseCommit: "a".repeat(40),
+    commit: "b".repeat(40),
+    tree: "c".repeat(40),
+    ref: "refs/cosession/x/y/z",
+    authorId: OTHER_INCOMING_ACTOR,
+    deviceId: "99999999-9999-4999-8999-999999999999",
+    idempotencyKey: "idem-1",
+    createdAt: "2026-10-24T13:00:00.000Z",
+    state: "published",
+    reviewedBy: null,
+    appliedLaneId: null,
+    appliedResult: null,
+    ...over,
+  }) as SnapshotMetadata;
+
+/** A reviewed snapshot: the one state whose row depends on this machine. */
+const reviewedSnapshot = (): SnapshotMetadata =>
+  incomingSnapshot({ state: "reviewed", reviewedBy: OTHER_INCOMING_ACTOR });
+
+/** A signed-in shell whose session holds the person's lane and one other. */
+const incomingSetup = (
+  script: Parameters<typeof createFakeApi>[0] = {},
+  options: NonNullable<Parameters<typeof setup>[0]> = {},
+) => {
+  const api = createFakeApi({
+    gets: controlPlaneBodiesWithTwoLanes(),
+    snapshots: { ok: true, value: [incomingSnapshot()] },
+    ...script,
+  });
+  return {
+    api,
+    ...setup({
+      stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+      api,
+      ...options,
+    }),
+  };
+};
+
+/** The snapshot reads a run of the command made, by lane. */
+const snapshotReads = (calls: readonly string[]): string[] =>
+  calls.filter((call) => call.startsWith("snapshots:"));
+
+test("activation paints no incoming changes, and reads no snapshot to paint with", async () => {
+  const { callsOf, api, transport, controller } = incomingSetup();
+  await flush();
+
+  // A surface that read in the background would turn a view into a poll: the
+  // read belongs to the command, exactly as Mission Control's load does. And an
+  // unasked read must not spend a git round trip either.
+  assert.equal(callsOf("setIncomingChanges").length, 0);
+  assert.deepEqual(snapshotReads(api.calls), []);
+  assert.equal(transport.diffCalls(), 0);
+
+  controller.dispose();
+});
+
+test("opening incoming changes reads every other lane, and never the person's own", async () => {
+  const { run, callsOf, api, lastIncomingChanges, transport, controller } = incomingSetup();
+  await flush();
+
+  await run(COMMAND_IDS.openIncomingChanges);
+
+  // Revealed first: a read can take seconds, and the view a person asked for
+  // should not wait on the network to appear.
+  assert.equal(callsOf("revealIncomingChanges").length, 1);
+  assert.deepEqual(snapshotReads(api.calls), [`snapshots:${OTHER_INCOMING_LANE}`]);
+  assert.equal(callsOf("setIncomingChanges").length, 1);
+
+  const presentation = lastIncomingChanges();
+  assert.equal(presentation.title, "Incoming changes");
+  assert.equal(presentation.rows.length, 1);
+  // Another member's published work is reviewable, and a row never offers a verb
+  // it would refuse: with no bridge running, no diff was asked for and none was
+  // invented.
+  assert.deepEqual([...(presentation.rows[0]?.verbs ?? [])], ["review"]);
+  assert.equal(transport.diffCalls(), 0);
+  assert.equal(callsOf("showWarning").length, 0);
+
+  controller.dispose();
+});
+
+test("a published row names its lane and its snapshot, and says what to do next", async () => {
+  const { run, lastIncomingChanges, controller } = incomingSetup();
+  await flush();
+
+  await run(COMMAND_IDS.openIncomingChanges);
+
+  const presentation = lastIncomingChanges();
+  const row = presentation.rows[0];
+  assert.equal(
+    row?.label,
+    `${laneLabel(OTHER_INCOMING_LANE)} · ${INCOMING_SNAPSHOT_ID.slice(0, 8)}`,
+  );
+  assert.equal(row?.description, "Published — waiting for review");
+  assert.equal(presentation.subtitle, "1 from 1 lane");
+  // Rows and the empty sentence are mutually exclusive by construction: a row on
+  // screen with "no other lane published" beneath it is a contradiction.
+  assert.equal(presentation.empty, "");
+  assert.equal(presentation.nextAction, "Review a published snapshot to make it applicable.");
+  // The verbs point at the ids the surface contributes, and nowhere else.
+  assert.deepEqual(presentation.commands, {
+    review: "codehaven.reviewSnapshot",
+    apply: "codehaven.applySnapshot",
+  });
+
+  controller.dispose();
+});
+
+test("a reviewed snapshot with no bridge says the bridge is missing, and keeps its row", async () => {
+  const { run, callsOf, lastIncomingChanges, transport, controller } = incomingSetup({
+    snapshots: { ok: true, value: [reviewedSnapshot()] },
+  });
+  await flush();
+
+  await run(COMMAND_IDS.openIncomingChanges);
+
+  const presentation = lastIncomingChanges();
+  const row = presentation.rows[0];
+  assert.equal(transport.diffCalls(), 0);
+  // "Cannot apply here" and "nothing incoming" are different facts. The row
+  // stays, the sentence names the missing machine rather than guessing at the
+  // snapshot's contents, and the view says nothing about an empty list.
+  assert.equal(row?.description, "Reviewed — cannot apply here");
+  assert.match(row?.blocked ?? "", /Apply needs the local bridge, which is not running\./);
+  assert.deepEqual([...(row?.verbs ?? [])], []);
+  assert.equal(presentation.empty, "");
+  assert.equal(presentation.rows.length, 1);
+  assert.equal(callsOf("showWarning").length, 0);
+
+  controller.dispose();
+});
+
+test("a connected bridge reads the diff, and the same snapshot becomes ready to apply", async () => {
+  const { run, callsOf, lastIncomingChanges, transport, controller } = incomingSetup({
+    snapshots: { ok: true, value: [reviewedSnapshot()] },
+  });
+  await flush();
+
+  await run(COMMAND_IDS.connectBridge);
+  await run(COMMAND_IDS.openIncomingChanges);
+
+  // The same server row, and the only thing that changed is this machine's
+  // answer: the bridge is running, so the diff was read and apply became honest.
+  assert.equal(transport.diffCalls(), 1);
+  assert.equal(transport.previewCalls(), 1);
+
+  const presentation = lastIncomingChanges();
+  const row = presentation.rows[0];
+  assert.equal(row?.description, "Ready to apply");
+  assert.deepEqual([...(row?.verbs ?? [])], ["apply"]);
+  assert.equal(row?.blocked, undefined);
+  // Counts and repository-relative names reached the row; no source text did.
+  assert.equal(row?.label, `${laneLabel(OTHER_INCOMING_LANE)} · 1 file`);
+  assert.match(row?.tooltip ?? "", /src\/incoming\.ts/);
+  assert.doesNotMatch(row?.tooltip ?? "", /\/home\/ada/);
+  assert.equal(row?.preview, "No conflicts");
+  assert.equal(
+    presentation.nextAction,
+    "Apply a reviewed snapshot to bring its changes into your lane.",
+  );
+  assert.equal(callsOf("showWarning").length, 0);
+
+  controller.dispose();
+});
+
+test("a refused snapshot read is the client's sentence, and paints no rows", async () => {
+  const { run, callsOf, api, transport, controller } = incomingSetup({
+    snapshots: {
+      ok: false,
+      failure: { kind: "unauthorized", message: "the server refused the list" },
+    },
+  });
+  await flush();
+
+  await run(COMMAND_IDS.openIncomingChanges);
+
+  assert.equal(api.calls.includes(`snapshots:${OTHER_INCOMING_LANE}`), true);
+  assert.match(callsOf("showWarning").at(-1)?.message ?? "", /the server refused the list/);
+  // Nothing was painted. A row set of zero would say "no other lane published",
+  // which is a claim the refusal makes impossible, and the last paint would
+  // outlive the credential that earned it.
+  assert.equal(callsOf("setIncomingChanges").length, 0);
+  assert.equal(transport.diffCalls(), 0);
+
+  controller.dispose();
+});
+
+test("an account transition while the read is in flight drops its paint", async () => {
+  const gate = defer();
+  const { run, callsOf, api, controller } = incomingSetup({
+    snapshotsWait: () => gate.promise,
+  });
+  await flush();
+
+  const opening = run(COMMAND_IDS.openIncomingChanges);
+  await waitFor(() => snapshotReads(api.calls).length > 0, "the snapshot read to be in flight");
+
+  await run(COMMAND_IDS.signOut);
+  gate.resolve();
+  await opening;
+
+  // The read finished, and it belonged to the credential that started it. A
+  // signed-out editor showing rows is a surface reading someone else's session.
+  assert.equal(callsOf("setIncomingChanges").length, 0);
+
+  controller.dispose();
+});
+
+test("signing out repaints a painted incoming list with a signed-out surface", async () => {
+  const { run, callsOf, lastIncomingChanges, controller } = incomingSetup();
+  await flush();
+
+  await run(COMMAND_IDS.openIncomingChanges);
+  assert.equal(callsOf("setIncomingChanges").length, 1);
+  // Rows on screen before the sign-out: lane labels, a snapshot id, a timestamp.
+  assert.equal(lastIncomingChanges().rows.length, 1);
+
+  await run(COMMAND_IDS.signOut);
+
+  // The same standard the stale read is held to: a signed-out editor showing
+  // rows is a surface reading someone else's session. Dropping the in-flight
+  // paint is not enough when a completed one is already on screen — the sign-out
+  // must replace it with a defined presentation that says nothing was read.
+  assert.equal(callsOf("setIncomingChanges").length, 2);
+  const presentation = lastIncomingChanges();
+  assert.deepEqual([...presentation.rows], []);
+  // The shape the surface already understands: `empty` is set exactly when
+  // there are no rows, and here it says the read did not happen rather than
+  // claiming no lane published.
+  assert.notEqual(presentation.empty, "");
+  assert.match(presentation.empty, /signed out/);
+  assert.doesNotMatch(presentation.empty, /no other lane has published/);
+  assert.match(presentation.nextAction, /sign in/i);
+
+  controller.dispose();
+});
+
+test("a sign-out that never painted incoming changes paints nothing over the placeholder", async () => {
+  const { run, callsOf, api, controller } = incomingSetup();
+  await flush();
+
+  await run(COMMAND_IDS.signOut);
+
+  // Before the first read the view's own placeholder is already "nothing was
+  // read", and activation must not paint over it: the read belongs to the
+  // command. So the sign-out has nothing to erase, and says nothing.
+  assert.equal(callsOf("setIncomingChanges").length, 0);
+  assert.deepEqual(snapshotReads(api.calls), []);
+
+  controller.dispose();
+});
+
+test("opening incoming changes in a build with no server says so, and reads nothing", async () => {
+  const { run, callsOf, controller } = setup();
+
+  await run(COMMAND_IDS.openIncomingChanges);
+
+  // The view is revealed — a person asked for it — and the surface says why
+  // nothing can be listed, rather than leaving a blank tree to explain itself.
+  assert.equal(callsOf("revealIncomingChanges").length, 1);
+  assert.match(callsOf("showInformation").at(-1)?.message ?? "", /not connected to a server/);
+  assert.equal(callsOf("setIncomingChanges").length, 0);
+
+  controller.dispose();
+});
+
+test("opening incoming changes with no credential asks for a sign-in, and reads nothing", async () => {
+  const api = createFakeApi({ gets: controlPlaneBodiesWithTwoLanes() });
+  const { run, callsOf, controller } = setup({ api });
+  await flush();
+
+  await run(COMMAND_IDS.openIncomingChanges);
+
+  assert.match(
+    callsOf("showInformation").at(-1)?.message ?? "",
+    /Sign in to see what other lanes published/,
+  );
+  assert.deepEqual(snapshotReads(api.calls), []);
+  assert.equal(callsOf("setIncomingChanges").length, 0);
+
+  controller.dispose();
+});
+
+test("opening incoming changes for an account in no workspace asks for an invite, not a sign-in", async () => {
+  const api = createFakeApi({ gets: controlPlaneBodiesWithTwoLanes() });
+  const { run, callsOf, controller } = setup({ stored: DEVICE_SESSION, api });
+  await flush();
+
+  await run(COMMAND_IDS.openIncomingChanges);
+
+  assert.match(
+    callsOf("showInformation").at(-1)?.message ?? "",
+    /This account is in no workspace yet/,
+  );
+  assert.deepEqual(snapshotReads(api.calls), []);
+
+  controller.dispose();
+});
+
+test("a session with no lane has no seat to read incoming changes for", async () => {
+  const api = createFakeApi({ gets: controlPlaneBodies() });
+  const { run, callsOf, controller } = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+  });
+  await flush();
+
+  await run(COMMAND_IDS.openIncomingChanges);
+
+  assert.match(
+    callsOf("showInformation").at(-1)?.message ?? "",
+    /no lane yet, so there is no lane to receive changes/,
+  );
+  assert.deepEqual(snapshotReads(api.calls), []);
+  assert.equal(callsOf("setIncomingChanges").length, 0);
+
+  controller.dispose();
 });

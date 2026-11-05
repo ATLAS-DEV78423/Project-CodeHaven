@@ -7,6 +7,7 @@ import {
   type IncomingLane,
   type IncomingLaneState,
   type IncomingSnapshot,
+  signedOutIncomingChanges,
 } from "../src/session/incoming-changes.ts";
 
 // Branded, because the contract's ids are: a fixture that carries a plain
@@ -512,4 +513,20 @@ test("a stale base is said in words and apply is withheld, not disabled", () => 
   // Absent from `verbs`, not present with a disabled flag: there is no such flag.
   assert.deepEqual(row?.verbs, []);
   assert.equal(row?.description, "Reviewed — cannot apply here");
+});
+
+test("the signed-out presentation says nothing was read, in the shape the painter knows", () => {
+  const presentation = signedOutIncomingChanges(COMMANDS);
+  assert.equal(presentation.title, "Incoming changes");
+  assert.deepEqual([...presentation.rows], []);
+  // `empty` is set exactly when there are no rows — the invariant every derived
+  // surface holds — and it says the read did not happen rather than claiming
+  // no lane published, the one sentence a signed-out editor cannot make.
+  assert.notEqual(presentation.empty, "");
+  assert.match(presentation.empty, /signed out/);
+  assert.doesNotMatch(presentation.empty, /no other lane has published/);
+  assert.match(presentation.nextAction, /sign in/i);
+  // The commands ride along because the shape carries them; with no rows, no
+  // verb points at them.
+  assert.deepEqual(presentation.commands, COMMANDS);
 });

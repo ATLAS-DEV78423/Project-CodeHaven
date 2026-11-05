@@ -92,13 +92,15 @@ export interface ShellHost {
    * Paints the incoming-changes view: what other lanes have published, what each
    * one changes, and which of them this machine can apply.
    *
-   * Optional while the view is not contributed, and honest about why: a host
-   * with no such view has nothing to paint, and the shell must not fail to
-   * start because a surface is missing. It becomes a required method in the same
-   * change that contributes the view — the UI lane's, per
-   * `docs/handoffs/2026-10-31-ui-lane.md` §3.
+   * A fourth surface for the same reason the other two are separate ones: its
+   * rows are another person's work, and folding them into Mission Control would
+   * put "what is happening in this session" and "what is waiting for me" in one
+   * scroll. Required now that the view is contributed: a host that cannot paint
+   * it cannot run the shell.
    */
-  setIncomingChanges?(presentation: IncomingChangesPresentation): void;
+  setIncomingChanges(presentation: IncomingChangesPresentation): void;
+  /** Brings the incoming-changes view into focus. */
+  revealIncomingChanges(): void;
   /** Shows an information message. */
   showInformation(message: string): void;
   /** Shows a warning message. */

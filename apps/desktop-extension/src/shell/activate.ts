@@ -13,6 +13,8 @@ import {
   deriveContextPreview,
   emptyContextPreview,
 } from "../session/context-preview.ts";
+import { type IncomingLane, signedOutIncomingChanges } from "../session/incoming-changes.ts";
+import { type IncomingBridge, readIncomingChanges } from "../session/incoming-changes-read.ts";
 import { runLane } from "../session/lane-run.ts";
 import type { LaneStartFailurePhase } from "../session/lane-start.ts";
 import { type LaneStreamHandle, startLaneStream } from "../session/lane-stream.ts";
@@ -33,7 +35,7 @@ import {
 import type { WorktreeProvisionBridge } from "../session/worktree-provisioning.ts";
 import { type Account, type AccountState, createAccount } from "./account.ts";
 import { type BridgeState, createBridgeManager } from "./bridge-manager.ts";
-import { COMMAND_IDS } from "./commands.ts";
+import { COMMAND_IDS, INCOMING_CHANGE_COMMANDS } from "./commands.ts";
 import { createExclusions, splitExclusions } from "./exclusions.ts";
 import type { ShellHost } from "./host.ts";
 import { deriveShellState, shellViewItems, statusBarPresentation } from "./model.ts";
@@ -46,8 +48,15 @@ import { deriveShellState, shellViewItems, statusBarPresentation } from "./model
  * creates and verifies a worktree through it, and the run it starts launches the
  * agent's process through the same handle, so the shell cannot offer that
  * command on a transport that cannot do the work.
+ *
+ * The git reads are part of the same handle for the same reason: an incoming
+ * snapshot's row is answered by this repository, and a shell that reached for a
+ * second connection would be asking a different machine what it thinks. The
+ * selection is the read's own `IncomingBridge`, named once there: two spellings
+ * of it here and in the read would drift the moment the read needs another
+ * method.
  */
-export interface ShellClient extends WorktreeProvisionBridge, AgentTransportBridge {
+export interface ShellClient extends WorktreeProvisionBridge, AgentTransportBridge, IncomingBridge {
   close(): void | Promise<void>;
 }
 
@@ -226,6 +235,22 @@ const PREVIEW_UNOBSERVABLE_MESSAGE: Readonly<Record<WorkspaceStateFailureReason,
 };
 
 /**
+ * What the incoming-changes command says when there is no credential to read with.
+ */
+const INCOMING_SIGN_IN_MESSAGE = "Sign in to see what other lanes published.";
+
+/** What the incoming-changes command says when the account belongs to no workspace. */
+const INCOMING_NO_WORKSPACE_MESSAGE =
+  "This account is in no workspace yet. Ask for an invite, then open incoming changes again.";
+
+/** What the incoming-changes command says when the control plane names no open session. */
+const INCOMING_NO_SESSION_MESSAGE = "There is no open session to read incoming changes in.";
+
+/** What the incoming-changes command says when the session has no lane to receive them. */
+const INCOMING_NO_LANE_MESSAGE =
+  "This session has no lane yet, so there is no lane to receive changes.";
+
+/**
  * Activate the shell.
  *
  * The shell paints the status bar and the collaboration view, and it
@@ -334,6 +359,30 @@ export const activateShell = (
   let loaded: MissionControlSnapshot | undefined;
 
   /**
+   * Counts incoming-changes reads.
+   *
+   * A read belongs to the credential that started it. One lane's snapshots cost
+   * one request each and one `git.diff` per actionable row, so a slow read can
+   * land after the person signed out or switched workspace; bumping this in
+   * `applyAccount` drops the paint it still owes, for the same reason a stale
+   * connect must not replace a live one.
+   */
+  let incomingSeq = 0;
+
+  /**
+   * Whether the incoming-changes surface currently shows what a read painted.
+   *
+   * The command is the load, so before the first successful read the view shows
+   * the host's own placeholder — which already says nothing was read, and is
+   * why nothing is painted over it at activation. Once a read has painted, what
+   * is on screen belongs to the credential that earned it, and dropping only
+   * the reads still in flight would leave those rows standing after a sign-out:
+   * a surface reading someone else's session until the next read replaces it.
+   * The flag is what tells `applyAccount` that there is something to erase.
+   */
+  let incomingPainted = false;
+
+  /**
    * The lane stream, and whether the surface still has to read for itself.
    *
    * `streamDegraded` starts true because the stream is not up yet: until the
@@ -406,7 +455,24 @@ export const activateShell = (
     accountState = state;
     // A new account state invalidates anything a previous credential loaded.
     loaded = undefined;
+    // And any incoming-changes read still in flight: its rows are the old
+    // account's session, and a signed-out editor must not paint a list.
+    incomingSeq += 1;
     paintMissionControl();
+    // Mission Control repaints to the signed-out snapshot above; a signed-out
+    // editor whose incoming list was already painted needs the same treatment,
+    // or the panel keeps showing the previous credential's lane labels,
+    // snapshot ids, timestamps and changed paths until the next successful
+    // read. The sentences are the model's — `signedOutIncomingChanges` owns
+    // them — and this only decides when to paint it: the surface says nothing
+    // was read, because under this state nothing can be. A surface that was
+    // never painted has nothing to erase, and painting at sign-in time would
+    // make the activation claim about the server that the command-as-load
+    // exists to avoid.
+    if (state.status !== "signed-in" && incomingPainted) {
+      incomingPainted = false;
+      host.setIncomingChanges(signedOutIncomingChanges(INCOMING_CHANGE_COMMANDS));
+    }
     if (state.notice !== undefined) {
       host.showWarning(state.notice);
     }
@@ -951,6 +1017,128 @@ export const activateShell = (
       return;
     }
     await runPreview(run);
+  });
+
+  /**
+   * The incoming changes: read the other lanes, ask this machine about each
+   * snapshot, and paint.
+   *
+   * WHY THE COMMAND IS THE LOAD
+   *
+   * The same rule Mission Control follows: the read happens when a person asks
+   * for the surface, and again every time they ask. Painting at activation would
+   * have to show either an empty list — a claim about the server that no read has
+   * made — or nothing at all, so the view's first frame is the host's own
+   * placeholder and the open command is the first paint. This also makes the
+   * command the retry for a read that did not answer.
+   *
+   * WHY NO BRIDGE IS AN ARGUMENT AND NOT A REFUSAL
+   *
+   * What other lanes published is the server's answer, and this machine's
+   * inability to read a diff is a sentence on the row rather than a reason to
+   * withhold the row. So a bridge that is not connected is passed as `undefined`
+   * and the model turns it into "Apply needs the local bridge, which is not
+   * running" — which is exactly why the row must not instead read as though there
+   * were no changes. The refusals that do come first are the ones with no honest
+   * surface to paint at all: no server, no credential, no workspace, no session,
+   * no seat.
+   */
+  host.registerCommand(COMMAND_IDS.openIncomingChanges, async () => {
+    if (disposed) {
+      return;
+    }
+    // Revealed first: one request per other lane plus a diff per actionable
+    // snapshot can take seconds, and the view a person asked for should not wait
+    // on the network to appear.
+    host.revealIncomingChanges();
+
+    // Captured rather than read from `options` at the point of use: the check
+    // below is what proves there is a client, and TypeScript should see it.
+    const accountOption = options.account;
+    if (accountOption === undefined || account === undefined) {
+      host.showInformation(SIGN_IN_MESSAGE);
+      return;
+    }
+    if (accountState?.status !== "signed-in") {
+      host.showInformation(INCOMING_SIGN_IN_MESSAGE);
+      return;
+    }
+    const session = await account.currentSession();
+    if (disposed) {
+      return;
+    }
+    if (session === undefined) {
+      // The credential died between the last paint and this command: the
+      // account's own discipline says a dead credential is a sign-out.
+      applyAccount({ status: "signed-out", notice: "Your session has expired. Sign in again." });
+      return;
+    }
+    if (session.workspaceId === null) {
+      host.showInformation(INCOMING_NO_WORKSPACE_MESSAGE);
+      return;
+    }
+
+    // The rows are only as honest as the session they belong to, and a session
+    // can close: this command reads the control plane for itself, the same load
+    // the other surfaces make when a person opens them.
+    await loadMissionControl();
+    if (disposed) {
+      return;
+    }
+    const lanes = loaded?.lanes ?? [];
+    const sessionId = loaded?.session?.sessionId;
+    if (sessionId === undefined) {
+      host.showInformation(INCOMING_NO_SESSION_MESSAGE);
+      return;
+    }
+    // The seat is the session's first lane — the convention the preview and the
+    // lane start already use, so "which lane is mine" has one answer in this
+    // build rather than one per surface. A row's incoming-ness is decided by it:
+    // a snapshot from this lane is the person's own work, not incoming.
+    const laneId = lanes[0]?.laneId;
+    if (laneId === undefined) {
+      host.showInformation(INCOMING_NO_LANE_MESSAGE);
+      return;
+    }
+
+    const seq = ++incomingSeq;
+    const result = await readIncomingChanges({
+      client: accountOption.client,
+      // Only a connected bridge is asked: a handle the person never opened, or
+      // one the manager has already closed, is a machine that is not running, and
+      // a diff read against it would be a guess about commits nobody has here.
+      bridge: manager.state.status === "connected" ? (client ?? undefined) : undefined,
+      accessToken: session.accessToken,
+      workspaceId: session.workspaceId,
+      sessionId,
+      laneId,
+      viewerId: session.userId,
+      lanes: lanes.map(
+        (lane): IncomingLane => ({
+          laneId: lane.laneId,
+          // A name the server or the worktree chose, and never a path: the
+          // surface carries names and counts only.
+          label: lane.worktree?.label ?? `lane ${lane.laneId.slice(0, 8)}`,
+          actorId: lane.ownerId ?? lane.actorId,
+        }),
+      ),
+      commands: INCOMING_CHANGE_COMMANDS,
+    });
+    if (disposed || seq !== incomingSeq) {
+      return;
+    }
+    if (!result.ok) {
+      // The client's own fixed sentence, and no paint: a zero-row surface would
+      // say "no other lane has published a snapshot", which is a claim the
+      // refusal makes impossible.
+      host.showWarning(result.failure.message);
+      return;
+    }
+    host.setIncomingChanges(result.value);
+    // What is on screen now belongs to this credential, so the next sign-out
+    // owes it an erasure. A refused read paints nothing above, and the flag —
+    // like the paint — keeps whatever the last successful read left standing.
+    incomingPainted = true;
   });
 
   /**

@@ -19,8 +19,11 @@ import {
  * The preview is optional so a bridge client that cannot preview still paints
  * the list: a missing sentence must never cost the person the surface. The real
  * `BridgeClient` has both.
+ *
+ * Exported because the shell's transport is the same selection: one spelling
+ * here, so the two cannot drift the moment this read needs another method.
  */
-type IncomingBridge = Pick<BridgeClient, "gitDiff"> &
+export type IncomingBridge = Pick<BridgeClient, "gitDiff"> &
   Partial<Pick<BridgeClient, "gitMergePreview" | "gitLaneState">>;
 
 /**

@@ -189,12 +189,24 @@ export interface IncomingChangesInput {
   readonly commands: IncomingChangeCommands;
 }
 
+const TITLE = "Incoming changes";
+
 const EMPTY = "No other lane has published a snapshot in this session.";
 const NEXT_PUBLISH = "Publish a snapshot from another lane to see it here.";
 const NEXT_REVIEW = "Review a published snapshot to make it applicable.";
 const NEXT_APPLY = "Apply a reviewed snapshot to bring its changes into your lane.";
 const NEXT_RESOLVE = "Resolve the conflicted files in your lane.";
 const NEXT_SETTLED = "Nothing to do: every incoming snapshot has already been applied.";
+/**
+ * What a signed-out surface says: no read happened, so nothing was learned.
+ *
+ * This is not `EMPTY`. "No other lane has published a snapshot" is a claim
+ * about the server, and a signed-out editor has no read with which to make it —
+ * the same refusal `readIncomingChanges` would not paper over with a zero-row
+ * paint. A sign-out erases the previous credential's rows with this instead.
+ */
+const EMPTY_SIGNED_OUT = "Nothing was read: you are signed out.";
+const NEXT_SIGN_IN = "Sign in again to read what other lanes published.";
 
 const BLOCKED_SELF_REVIEW = "Only another member can review your snapshot.";
 const BLOCKED_COMMIT_NOT_LOCAL =
@@ -512,7 +524,7 @@ export const deriveIncomingChanges = (input: IncomingChangesInput): IncomingChan
   const laneCount = new Set(incoming.map((entry) => entry.snapshot.laneId)).size;
 
   return {
-    title: "Incoming changes",
+    title: TITLE,
     subtitle:
       rows.length === 0 ? "Nothing incoming" : `${rows.length} from ${counted(laneCount, "lane")}`,
     rows,
@@ -521,3 +533,29 @@ export const deriveIncomingChanges = (input: IncomingChangesInput): IncomingChan
     commands: input.commands,
   };
 };
+
+/**
+ * The presentation a sign-out paints over a list it had already shown.
+ *
+ * WHY A FACTORY AND NOT A ZERO-SNAPSHOT DERIVE
+ *
+ * `deriveIncomingChanges` with nothing in it would say "no other lane has
+ * published a snapshot in this session" — the one claim a signed-out editor
+ * cannot make, because no read established it. And leaving the previous rows
+ * standing is worse: lane labels, snapshot ids and timestamps from a session
+ * nobody here is signed into. So the surface gets a defined presentation of its
+ * own, in the shape the painter already understands: `empty` beside zero rows,
+ * a next action a signed-out person can actually take, and no row. The sentences
+ * are the model's, exactly as `deriveIncomingChanges` owns every other sentence
+ * on this surface; the caller only decides when to paint it.
+ */
+export const signedOutIncomingChanges = (
+  commands: IncomingChangeCommands,
+): IncomingChangesPresentation => ({
+  title: TITLE,
+  subtitle: "Signed out",
+  rows: [],
+  empty: EMPTY_SIGNED_OUT,
+  nextAction: NEXT_SIGN_IN,
+  commands,
+});

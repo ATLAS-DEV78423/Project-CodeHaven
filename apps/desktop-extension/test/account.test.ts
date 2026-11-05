@@ -155,6 +155,8 @@ const createFakeHost = (
     revealMissionControl: () => {},
     setContextPreview: () => {},
     revealContextPreview: () => {},
+    setIncomingChanges: () => {},
+    revealIncomingChanges: () => {},
     showInformation: () => {},
     showWarning: () => {},
     secrets: store,

@@ -6,6 +6,10 @@ import type {
   ContextPreviewRow,
   ContextPreviewSection,
 } from "../session/context-preview.ts";
+import type {
+  IncomingChangeRow,
+  IncomingChangesPresentation,
+} from "../session/incoming-changes.ts";
 import { APPROVAL_CHOICE_LABEL, isApprovedChoice } from "../session/launch-approval.ts";
 import type {
   MissionControlPresentation,
@@ -26,6 +30,9 @@ const MISSION_CONTROL_VIEW_ID = "codehaven.missionControl";
 
 /** The view the context preview paints. */
 const CONTEXT_PREVIEW_VIEW_ID = "codehaven.contextPreview";
+
+/** The view the incoming changes paint. */
+const INCOMING_CHANGES_VIEW_ID = "codehaven.incomingChanges";
 
 /** Where the workspace keeps the person's exclusions. Per workspace, never per machine. */
 const EXCLUSIONS_KEY = "codehaven.contextExclusions";
@@ -343,9 +350,148 @@ const createContextPreviewTree = (): ContextPreviewTree => {
 };
 
 /**
+ * One node of the incoming-changes tree.
+ *
+ * The same shape the other two surfaces use — a header, a next action, then the
+ * rows — because a person reads all three the same way. Two things are different
+ * here. A row has children: the panel is 200 px wide, and the sentences that
+ * carry the decision (why apply is refused, what a merge would do) are longer
+ * than any label, so they are detail leaves as well as the row's tooltip. And a
+ * row carries no command: the verbs the model names are not registered until the
+ * slice that reviews and applies a snapshot lands, and a row that opened a
+ * palette entry which ran nothing would be a control that lies.
+ */
+type IncomingChangesNode =
+  | { readonly kind: "summary"; readonly presentation: IncomingChangesPresentation }
+  | { readonly kind: "action"; readonly presentation: IncomingChangesPresentation }
+  | { readonly kind: "notice"; readonly text: string }
+  | { readonly kind: "row"; readonly row: IncomingChangeRow }
+  | { readonly kind: "detail"; readonly text: string };
+
+/** What one row's children say: the refusal, and what an apply would do. */
+const incomingRowDetails = (row: IncomingChangeRow): string[] => {
+  const details: string[] = [];
+  if (row.blocked !== undefined) {
+    details.push(row.blocked);
+  }
+  if (row.preview !== undefined) {
+    details.push(row.preview);
+  }
+  return details;
+};
+
+/** The tree item for one incoming-changes node. */
+const incomingChangesItem = (node: IncomingChangesNode): vscode.TreeItem => {
+  switch (node.kind) {
+    case "summary": {
+      const item = new vscode.TreeItem(node.presentation.title);
+      item.description = node.presentation.subtitle;
+      item.tooltip = node.presentation.subtitle;
+      item.iconPath = new vscode.ThemeIcon("inbox");
+      item.collapsibleState = vscode.TreeItemCollapsibleState.None;
+      return item;
+    }
+    case "action": {
+      const item = new vscode.TreeItem(node.presentation.nextAction);
+      item.description = "Next action";
+      item.tooltip = `Next action: ${node.presentation.nextAction}`;
+      item.iconPath = new vscode.ThemeIcon("arrow-right", new vscode.ThemeColor(WARNING_COLOR));
+      item.collapsibleState = vscode.TreeItemCollapsibleState.None;
+      return item;
+    }
+    case "notice": {
+      // An empty list explains itself rather than showing an empty tree: an
+      // empty tree reads as "not loaded" when the truth is "nothing incoming".
+      const item = new vscode.TreeItem(node.text);
+      item.iconPath = new vscode.ThemeIcon("info");
+      item.collapsibleState = vscode.TreeItemCollapsibleState.None;
+      return item;
+    }
+    case "row": {
+      const row = node.row;
+      const details = incomingRowDetails(row);
+      const item = new vscode.TreeItem(row.label);
+      item.description = row.description;
+      item.tooltip = row.tooltip;
+      item.iconPath = new vscode.ThemeIcon(
+        row.iconId,
+        row.warning ? new vscode.ThemeColor(WARNING_COLOR) : undefined,
+      );
+      item.collapsibleState =
+        details.length === 0
+          ? vscode.TreeItemCollapsibleState.None
+          : vscode.TreeItemCollapsibleState.Collapsed;
+      return item;
+    }
+    case "detail": {
+      const item = new vscode.TreeItem(node.text);
+      item.iconPath = new vscode.ThemeIcon("info");
+      item.collapsibleState = vscode.TreeItemCollapsibleState.None;
+      return item;
+    }
+  }
+};
+
+/** The tree behind the incoming-changes view. */
+interface IncomingChangesTree {
+  readonly provider: vscode.TreeDataProvider<IncomingChangesNode>;
+  setPresentation(presentation: IncomingChangesPresentation): void;
+  dispose(): void;
+}
+
+/**
+ * The tree provider behind the incoming-changes view.
+ *
+ * It starts with one sentence instead of nothing: the view is contributed, so it
+ * can be opened from the activity bar before the command that reads has ever run,
+ * and a blank panel would read as a broken surface rather than an unread one.
+ */
+const createIncomingChangesTree = (): IncomingChangesTree => {
+  const changed = new vscode.EventEmitter<IncomingChangesNode | undefined>();
+  let roots: IncomingChangesNode[] = [
+    { kind: "notice", text: "Open incoming changes to read what other lanes published." },
+  ];
+
+  const provider: vscode.TreeDataProvider<IncomingChangesNode> = {
+    onDidChangeTreeData: changed.event,
+    getTreeItem: incomingChangesItem,
+    getChildren: (element) => {
+      if (element === undefined) {
+        return roots;
+      }
+      return element.kind === "row"
+        ? incomingRowDetails(element.row).map(
+            (text): IncomingChangesNode => ({ kind: "detail", text }),
+          )
+        : [];
+    },
+  };
+
+  return {
+    provider,
+    setPresentation: (presentation) => {
+      roots = [
+        { kind: "summary", presentation },
+        { kind: "action", presentation },
+        // `empty` is the sentence for a row set of zero, and is empty exactly
+        // when there are rows: the model guarantees the two cannot both show.
+        ...(presentation.rows.length === 0
+          ? [{ kind: "notice", text: presentation.empty } as const]
+          : []),
+        ...presentation.rows.map((row): IncomingChangesNode => ({ kind: "row", row })),
+      ];
+      changed.fire(undefined);
+    },
+    dispose: () => {
+      changed.dispose();
+    },
+  };
+};
+
+/**
  * Build the shell's host from the editor.
  *
- * The host owns the editor objects it creates — the three tree views, the status
+ * The host owns the editor objects it creates — the four tree views, the status
  * bar entry and the command registrations — and disposes them together, so an
  * extension that goes away leaves nothing behind.
  */
@@ -373,6 +519,14 @@ export const createVsCodeHost = (context: vscode.ExtensionContext): VsCodeHost =
     treeDataProvider: contextPreview.provider,
   });
   disposables.push(contextPreviewView);
+
+  const incomingChanges = createIncomingChangesTree();
+  disposables.push({ dispose: () => incomingChanges.dispose() });
+
+  const incomingChangesView = vscode.window.createTreeView(INCOMING_CHANGES_VIEW_ID, {
+    treeDataProvider: incomingChanges.provider,
+  });
+  disposables.push(incomingChangesView);
 
   const statusBar = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left,
@@ -420,6 +574,12 @@ export const createVsCodeHost = (context: vscode.ExtensionContext): VsCodeHost =
     },
     revealContextPreview: () => {
       void vscode.commands.executeCommand(`${CONTEXT_PREVIEW_VIEW_ID}.focus`);
+    },
+    setIncomingChanges: (presentation) => {
+      incomingChanges.setPresentation(presentation);
+    },
+    revealIncomingChanges: () => {
+      void vscode.commands.executeCommand(`${INCOMING_CHANGES_VIEW_ID}.focus`);
     },
     showInformation: (message) => {
       void vscode.window.showInformationMessage(message);

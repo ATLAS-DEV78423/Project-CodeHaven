@@ -69,7 +69,7 @@ test("the manifest contributes exactly the shell's commands", () => {
   assert.deepEqual(contributedCommands().slice().sort(), Object.values(COMMAND_IDS).slice().sort());
 });
 
-test("the manifest contributes the collaboration, mission control and context preview views", () => {
+test("the manifest contributes the four surface views", () => {
   const containers = manifest.contributes?.viewsContainers?.activitybar ?? [];
   assert.deepEqual(
     containers.map((entry) => entry.id),
@@ -82,7 +82,12 @@ test("the manifest contributes the collaboration, mission control and context pr
   const views = manifest.contributes?.views?.codehaven ?? [];
   assert.deepEqual(
     views.map((entry) => entry.id),
-    ["codehaven.collaboration", "codehaven.missionControl", "codehaven.contextPreview"],
+    [
+      "codehaven.collaboration",
+      "codehaven.missionControl",
+      "codehaven.contextPreview",
+      "codehaven.incomingChanges",
+    ],
   );
 });
 
