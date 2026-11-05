@@ -4,7 +4,9 @@ import { IdeShell } from "../src/layouts/IdeShell.tsx";
 import { CommandPalette } from "../src/ui/CommandPalette.tsx";
 import { Dashboard } from "../src/pages/Dashboard.tsx";
 
-const dashboard = renderToHtml(<Dashboard />);
+// The studio's design surface paints the labelled mock through the `shape`
+// prop; there is no silent default to fall back on, so the caller names it.
+const dashboard = renderToHtml(<Dashboard shape />);
 
 const frame = (activity: "settings" | "source" | "memory") =>
   renderToHtml(

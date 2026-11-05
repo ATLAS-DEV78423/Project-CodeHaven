@@ -66,7 +66,7 @@ const RENDER: Record<RoutePath, () => ReactElement> = {
   "/account/password": () => <AccountPassword />,
   "/account/devices": () => <Devices />,
   "/account/notifications": () => <Notifications />,
-  "/dashboard": () => <Dashboard />,
+  "/dashboard": () => <Dashboard shape />,
   "/session": () => <Session />,
   "/incoming-changes": () => <IncomingChanges />,
   "/memory-queue": () => <MemoryQueue />,

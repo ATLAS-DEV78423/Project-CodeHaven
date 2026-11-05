@@ -38,16 +38,25 @@ export interface ActivityFeedProps {
   /** Oldest first: the list reveals itself in order and rests newest on top. */
   readonly entries: readonly ActivityEntry[];
   readonly className?: string;
+  /**
+   * `true` on the studio's labelled mock. A "live" pill is a claim of a running
+   * read; when nothing is being read the pill is dropped rather than left to
+   * assert a connection that is not there. The surrounding section says it is a
+   * shape; a pill has no room for that sentence, so it goes.
+   */
+  readonly shape?: boolean;
 }
 
-export const ActivityFeed = ({ entries, className }: ActivityFeedProps) => (
+export const ActivityFeed = ({ entries, className, shape = false }: ActivityFeedProps) => (
   <section className={cn("min-w-0 rounded-[16px] border border-line bg-ink-850 p-3", className)}>
     <div className="flex items-center justify-between px-2 py-1.5">
       <h2 className="text-[13px] font-semibold text-fg">Activity</h2>
-      <span className="inline-flex items-center gap-1 text-[11px] text-fg-4">
-        <Clock aria-hidden size={10} />
-        live
-      </span>
+      {!shape && (
+        <span className="inline-flex items-center gap-1 text-[11px] text-fg-4">
+          <Clock aria-hidden size={10} />
+          live
+        </span>
+      )}
     </div>
     <MotionConfig reducedMotion="user">
       <AnimatedList delay={320} className="mt-1 gap-0 px-2">

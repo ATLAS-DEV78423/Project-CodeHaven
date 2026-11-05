@@ -130,6 +130,21 @@ describe("the two review surfaces", () => {
     expect(renderToText(<IncomingChanges />)).toContain("snapshots/:snapshotId/apply");
   });
 
+  it("carries no fabricated task in the status island", () => {
+    // Fix round 2, finding 2: the island used to be fed "Snapshot published ·
+    // ui-surface · 299fbaaf", a one-line status-island row built from mock
+    // SNAPSHOT data — the same unlabelled fabricated value the review queue
+    // deleted from its own island. An island row has no room for a "shape, not
+    // a read" sentence, so the line was deleted, not labelled. The conflict
+    // block still names both sides (asserted above); only the island's invented
+    // task is gone.
+    const html = renderToHtml(<IncomingChanges />);
+    expect(html).not.toContain("Snapshot published");
+    expect(renderToText(<IncomingChanges />)).not.toMatch(/snapshot published/i);
+    // The StatusIsland renders an aria-label listing the tasks; none is rendered.
+    expect(html).not.toMatch(/aria-label="Tasks"/);
+  });
+
   it("withholds a secret rather than redacting it", () => {
     const html = renderToHtml(<MemoryQueue />);
     expect(html).toMatch(/withheld/i);

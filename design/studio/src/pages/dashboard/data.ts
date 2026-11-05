@@ -1,6 +1,11 @@
-/** Everything the dashboard draws, in one place. The page takes a `data` prop
- * that defaults to this object, so wiring the API is a single seam: every card,
- * chart and list below is handed its numbers, none of them invent one. */
+/** The shapes the dashboard draws, in one place. A wired caller hands a real
+ * read in through the page's `data` prop, and every card, chart and list below
+ * is then handed its numbers by that caller — the page invents none of its own.
+ * `DEFAULT_DASHBOARD` is NOT such a read: it is the design surface's mock,
+ * reachable only through the page's named `shape` prop and never as a silent
+ * default, and the page says of every panel it fills that it is a shape, not a
+ * read. Nothing here claims the mock invents no numbers; it does, and it is
+ * labelled as such. */
 
 export type LaneTone = "violet" | "success" | "warning";
 export type ActivityKind = "snapshot" | "lane" | "comment" | "session";
@@ -169,7 +174,6 @@ export const DEFAULT_DASHBOARD: DashboardData = {
   ],
   health: [
     { label: "Repository", value: "linked" },
-    { label: "Memory items", value: "18 · 2 awaiting a decision" },
     { label: "Presence", value: "3 online" },
     { label: "Last snapshot", value: "14 minutes ago" },
   ],

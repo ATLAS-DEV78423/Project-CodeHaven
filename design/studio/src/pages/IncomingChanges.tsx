@@ -74,9 +74,15 @@ export const IncomingChanges = () => {
         const path = ROUTES[tabId];
         if (path !== undefined) navigate(path);
       }}
+      // No `tasks` island: a "Snapshot published · <lane> · <commit>" row is a
+      // status-island row, and an island row has no room for a "this is a shape,
+      // not a read" sentence. Left fed from mock `SNAPSHOT` data it was the same
+      // unlabelled fabricated value the review queue deleted; it is removed, not
+      // labelled. This page is the design surface for the read the local bridge
+      // (not the browser) will one day supply — a half-wire to it would be a new
+      // lie, so the page is left whole and its fabricated island is what goes.
       statusLeft={`Snapshot ${SNAPSHOT.commit} · 1 conflict`}
       statusRight={<><span>{SNAPSHOT.files} files</span><span>+{SNAPSHOT.added} −{SNAPSHOT.removed}</span></>}
-      tasks={[{ id: "snapshot", label: "Snapshot published", detail: `${SNAPSHOT.lane} · ${SNAPSHOT.commit}`, status: "done" }]}
     >
       <div className="mx-auto w-full max-w-[1040px] px-5 pb-16 pt-6 sm:px-7 sm:pb-16 sm:pt-7">
         <header>
