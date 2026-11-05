@@ -174,3 +174,205 @@ export const changeMemberRole = (
   role: Exclude<WorkspaceRole, "owner">,
 ): Promise<{ workspaceId: string; userId: string; role: WorkspaceRole }> =>
   writeJson(`/bff/api/workspaces/${workspaceId}/members/${userId}/role`, "POST", { role });
+
+/* -------------------------------------------------------------------------- */
+/* Memory review                                                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The wire shapes below mirror `memoryDto` and `notificationDto` in
+ * `apps/api/src/server.ts` field for field, the same way `Account` and `Member`
+ * mirror their routes.
+ *
+ * The studio is outside the pnpm workspace and cannot import
+ * `@codehaven/contracts`, so these types are copies — and they are copies of a
+ * shape that is asserted on the wire by `test/lib/api.test.ts` rather than
+ * assumed. What they are NOT is a second rule: no authorization, status
+ * transition or scope decision lives in this file. The server decides all of
+ * that, refuses, and this half reports the refusal.
+ */
+
+export type MemoryScope =
+  | "agent_private"
+  | "user_private"
+  | "session_shared"
+  | "workspace_shared"
+  | "portable_user";
+
+export type MemoryKind =
+  | "fact"
+  | "decision"
+  | "constraint"
+  | "preference"
+  | "handoff"
+  | "lesson"
+  | "episode";
+
+/** The status vocabulary the log carries. `proposed` is the only one awaiting a person. */
+export type MemoryStatus =
+  | "proposed"
+  | "approved"
+  | "possibly_stale"
+  | "stale"
+  | "refreshed"
+  | "superseded"
+  | "rejected"
+  | "archived";
+
+export type MemoryActorKind = "user" | "agent" | "agent_instance" | "system";
+
+export interface MemoryActorRef {
+  readonly actorId: string;
+  readonly kind: MemoryActorKind;
+  readonly ownerUserId?: string;
+}
+
+/** A memory's provenance. `refId` is an id, so it is carried and never printed. */
+export interface MemorySourceRef {
+  readonly kind: string;
+  readonly refId: string;
+  readonly capturedAt: string;
+  readonly contentHash?: string;
+}
+
+/**
+ * Where a memory was read from.
+ *
+ * A discriminated union because the route sends one of five shapes and each has
+ * different fields — a `file` anchor has a path, a `commit` anchor has a commit.
+ * The page renders a label from it and nothing more: an anchor is a pointer, and
+ * its content lives behind the route that authorizes reading the repository.
+ */
+export type MemoryAnchor =
+  | { readonly kind: "file"; readonly path: string; readonly contentHash: string }
+  | { readonly kind: "symbol"; readonly path: string; readonly symbol: string; readonly contentHash: string }
+  | { readonly kind: "commit"; readonly commit: string }
+  | { readonly kind: "test"; readonly testId: string; readonly resultCode: "passed" | "failed" | "skipped" }
+  | { readonly kind: "session"; readonly sessionId: string };
+
+export interface MemoryRecord {
+  /** `memoryId`, not `id`: the route names which of a plan's ids this is. */
+  readonly memoryId: string;
+  readonly scope: MemoryScope;
+  readonly kind: MemoryKind;
+  readonly statement: string;
+  readonly status: MemoryStatus;
+  /** A number between 0 and 1 — the mock that preceded this rendered a string. */
+  readonly confidence: number;
+  readonly author: MemoryActorRef;
+  readonly proposedBy?: MemoryActorRef;
+  readonly sourceRefs: readonly MemorySourceRef[];
+  readonly anchors: readonly MemoryAnchor[];
+  readonly sessionId?: string;
+  readonly supersedesMemoryId?: string;
+  readonly conflictSetId?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/**
+ * The memories this caller may read in one workspace.
+ *
+ * Every status the caller's policy reaches, not only the proposals: the route
+ * filters by `canRead`, and deciding which of those rows are *waiting* is the
+ * queue's business, not this call's. `sessionId` narrows to one session's memory.
+ */
+export const readWorkspaceMemories = (
+  workspaceId: string,
+  sessionId?: string,
+): Promise<{ memories: readonly MemoryRecord[] }> =>
+  readJson(
+    `/bff/api/workspaces/${workspaceId}/memory${
+      sessionId === undefined ? "" : `?sessionId=${encodeURIComponent(sessionId)}`
+    }`,
+  );
+
+/**
+ * The decisions the review queue offers.
+ *
+ * `archive` is a third value the route accepts and this client does not send: it
+ * is a different act on a different button, and a page that never offers one
+ * should never be able to make that request by accident.
+ */
+export type MemoryDecision = "approve" | "reject";
+
+/**
+ * The `reasonCode` each decision records.
+ *
+ * The route requires a non-empty reason, and the event that carries it caps the
+ * field at 128 characters and screens it for credentials — so this is a code
+ * naming where the decision came from, not a text box. A free-text reason would
+ * put whatever a person typed into a log every agent replays.
+ */
+const DECISION_REASON: Readonly<Record<MemoryDecision, string>> = {
+  approve: "review_queue_approve",
+  reject: "review_queue_reject",
+};
+
+/**
+ * Settles a proposal and returns the memory as the server now states it.
+ *
+ * The answer carries the settled `status`, and the caller paints that rather
+ * than what it asked for: the route is owner-gated for a shared memory, so a
+ * non-owner's request comes back as a refusal instead, and the queue must not
+ * show a row that nothing approved.
+ */
+export const decideMemory = (
+  workspaceId: string,
+  memoryId: string,
+  decision: MemoryDecision,
+): Promise<MemoryRecord> =>
+  writeJson(`/bff/api/workspaces/${workspaceId}/memory/${memoryId}/decision`, "POST", {
+    decision,
+    reasonCode: DECISION_REASON[decision],
+  });
+
+/* -------------------------------------------------------------------------- */
+/* Notifications                                                              */
+/* -------------------------------------------------------------------------- */
+
+/** The closed set on the wire. A row of any other kind is a contract error, upstream. */
+export type NotificationKind = "memory.review";
+
+export interface NotificationRecord {
+  readonly notificationId: string;
+  readonly workspaceId: string;
+  readonly recipientId: string;
+  readonly kind: NotificationKind;
+  readonly eventId: string;
+  /** The id of the thing to look at — an address, never content. */
+  readonly subjectId: string;
+  readonly createdAt: string;
+  /** `null` while unread, and the server's time once it is not. */
+  readonly readAt: string | null;
+}
+
+/**
+ * This person's notifications for one workspace.
+ *
+ * Read is addressed to the recipient, not to the workspace: the list is narrowed
+ * per person in the query and in the table's policies, so what comes back is
+ * only ever what was written for the caller.
+ *
+ * It is worth knowing what this call does on the way: the route drains the
+ * delivery queue first, so asking for the list is also what moves a queued
+ * notification along. A failed delivery is recorded on the row, not answered
+ * here, so an empty list is not evidence the queue is healthy.
+ */
+export const readNotifications = (
+  workspaceId: string,
+): Promise<{ notifications: readonly NotificationRecord[] }> =>
+  readJson(`/bff/api/workspaces/${workspaceId}/notifications`);
+
+/** Marks one row read, and returns it as the server marked it. */
+export const markNotificationRead = async (
+  workspaceId: string,
+  notificationId: string,
+): Promise<NotificationRecord> => {
+  const answer = await writeJson<{ notification: NotificationRecord }>(
+    `/bff/api/workspaces/${workspaceId}/notifications/${notificationId}/read`,
+    "POST",
+    {},
+  );
+  return answer.notification;
+};

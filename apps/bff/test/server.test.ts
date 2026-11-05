@@ -27,6 +27,13 @@ interface Harness {
     readonly authorization: string | null;
     /** The header names of the forwarded request, lowercased. */
     readonly headers: readonly string[];
+    /**
+     * The forwarded body, when it was a string — which it always is, because the
+     * proxy reads the request into a string and hands that on. Recorded so a
+     * proxy that dropped, re-encoded or reshaped a write's body is caught here
+     * rather than by the API's parser four hops away.
+     */
+    readonly body: string | null;
   }>;
   /** Every port method that was reached, in order. */
   readonly calls: string[];
@@ -47,6 +54,7 @@ const start = async (
     method: string;
     authorization: string | null;
     headers: string[];
+    body: string | null;
   }> = [];
 
   const base: IdentityPort = {
@@ -93,6 +101,7 @@ const start = async (
       method: init?.method ?? "GET",
       authorization: headers.get("authorization"),
       headers: Array.from(headers.keys()),
+      body: typeof init?.body === "string" ? init.body : null,
     });
     return proxy(input, init);
   };
@@ -517,6 +526,222 @@ describe("the proxy", () => {
     assert.equal(response.status, 502);
     const body = (await response.json()) as { code: string };
     assert.equal(body.code, "api_unreachable");
+  });
+});
+
+/**
+ * The four routes the review queue and the notification surfaces are built on.
+ *
+ * They are pinned individually, rather than left to the generic proxy's own
+ * tests above, because each is the reason a page exists: `GET …/memory` is the
+ * queue, `POST …/memory/:id/decision` is the one write in this product that
+ * changes what every agent is told next, and the two notification routes are
+ * the only way a person learns any of that is waiting for them. A path that
+ * mistypes here is a page that silently shows nothing.
+ *
+ * Two of the four carry a path parameter and one carries a query string, so
+ * these also pin that the proxy rewrites the *prefix* and nothing else.
+ */
+describe("the memory decision and notification routes are proxied", () => {
+  const MEMORY = {
+    memories: [
+      {
+        memoryId: "6f2a4c31-9d5b-4e7a-8c10-2b3d4e5f6a7b",
+        scope: "workspace_shared",
+        kind: "constraint",
+        statement: "This workspace installs with pnpm.",
+        status: "proposed",
+        confidence: 0.91,
+        author: { actorId: "agent-1", kind: "agent", ownerUserId: "user-1" },
+        sourceRefs: [],
+        anchors: [],
+        createdAt: "2026-11-05T09:00:00.000Z",
+        updatedAt: "2026-11-05T09:00:00.000Z",
+      },
+    ],
+  };
+
+  it("relays the memory list, path parameter and query string intact", async () => {
+    const harness = await start(
+      {},
+      async () => new Response(JSON.stringify(MEMORY), { status: 200 }),
+    );
+    const response = await fetch(
+      `${harness.url}/bff/api/workspaces/w-1/memory?sessionId=s-9`,
+      { headers: { cookie: "ch_at=access-1" } },
+    );
+
+    assert.equal(response.status, 200);
+    await assert.deepEqual(await response.json(), MEMORY);
+    // The `?sessionId` half matters: the route reads it, and a proxy that dropped
+    // the query would answer a different question than the page asked.
+    assert.equal(
+      harness.seen[0]?.url,
+      "http://api.invalid/v1/workspaces/w-1/memory?sessionId=s-9",
+    );
+    assert.equal(harness.seen[0]?.authorization, "Bearer access-1");
+  });
+
+  it("refuses an un-tokened decision before the body is read or the API is called", async () => {
+    const harness = await start({});
+    const response = await fetch(
+      `${harness.url}/bff/api/workspaces/w-1/memory/m-1/decision`,
+      {
+        method: "POST",
+        headers: { cookie: "ch_at=access-1", "content-type": "application/json" },
+        body: JSON.stringify({ decision: "approve", reasonCode: "review_queue_approve" }),
+      },
+    );
+
+    assert.equal(response.status, 403);
+    assert.equal(((await response.json()) as { code: string }).code, "csrf_failed");
+    // A memory that changed status on a cross-site post would be the worst
+    // possible half-write, so the refusal must be total: nothing upstream.
+    assert.deepEqual(harness.seen, []);
+  });
+
+  it("forwards a decision with its exact body, and keeps the CSRF token here", async () => {
+    const decided = { ...MEMORY.memories[0], status: "approved" };
+    const harness = await start(
+      {},
+      async () => new Response(JSON.stringify(decided), { status: 200 }),
+    );
+    const body = { decision: "approve", reasonCode: "review_queue_approve" };
+    const response = await fetch(
+      `${harness.url}/bff/api/workspaces/w-1/memory/m-1/decision`,
+      {
+        method: "POST",
+        headers: {
+          cookie: "ch_at=access-1; ch_csrf=token-1",
+          "content-type": "application/json",
+          "x-csrf-token": "token-1",
+        },
+        body: JSON.stringify(body),
+      },
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(
+      harness.seen[0]?.url,
+      "http://api.invalid/v1/workspaces/w-1/memory/m-1/decision",
+    );
+    assert.equal(harness.seen[0]?.method, "POST");
+    assert.equal(harness.seen[0]?.authorization, "Bearer access-1");
+    // The route parses `{ decision, reasonCode }` and refuses anything else, so
+    // the body that arrives must be the body that was sent — byte for byte.
+    assert.equal(harness.seen[0]?.body, JSON.stringify(body));
+    // The answer is relayed unchanged, because the page paints the status the
+    // server returned rather than the one the person clicked.
+    assert.deepEqual(await response.json(), decided);
+    for (const forwarded of harness.seen) {
+      assert.ok(
+        !forwarded.headers.includes("x-csrf-token"),
+        "the CSRF token must not be forwarded to the API",
+      );
+    }
+  });
+
+  it("relays a forbidden decision as a forbidden, not as a success", async () => {
+    // The policy is owner-only for a shared memory. A page must be able to tell
+    // a refusal apart from a save, so the status travels unchanged.
+    const harness = await start(
+      {},
+      async () =>
+        new Response(
+          JSON.stringify({ code: "forbidden", message: "the actor is not allowed to perform this action" }),
+          { status: 403 },
+        ),
+    );
+    const response = await fetch(
+      `${harness.url}/bff/api/workspaces/w-1/memory/m-1/decision`,
+      {
+        method: "POST",
+        headers: {
+          cookie: "ch_at=access-1; ch_csrf=token-1",
+          "content-type": "application/json",
+          "x-csrf-token": "token-1",
+        },
+        body: JSON.stringify({ decision: "approve", reasonCode: "review_queue_approve" }),
+      },
+    );
+
+    assert.equal(response.status, 403);
+    assert.equal(((await response.json()) as { code: string }).code, "forbidden");
+  });
+
+  it("lists and acks notifications on their own paths", async () => {
+    const list = {
+      notifications: [
+        {
+          notificationId: "n-1",
+          workspaceId: "w-1",
+          recipientId: "user-1",
+          kind: "memory.review",
+          eventId: "e-1",
+          subjectId: "6f2a4c31-9d5b-4e7a-8c10-2b3d4e5f6a7b",
+          createdAt: "2026-11-05T09:00:00.000Z",
+          readAt: null,
+        },
+      ],
+    };
+    const harness = await start(
+      {},
+      async () => new Response(JSON.stringify(list), { status: 200 }),
+    );
+
+    const listed = await fetch(`${harness.url}/bff/api/workspaces/w-1/notifications`, {
+      headers: { cookie: "ch_at=access-1" },
+    });
+    assert.equal(listed.status, 200);
+    assert.equal(harness.seen[0]?.url, "http://api.invalid/v1/workspaces/w-1/notifications");
+
+    const csrf = "token-1";
+    await fetch(`${harness.url}/bff/api/workspaces/w-1/notifications/n-1/read`, {
+      method: "POST",
+      headers: {
+        cookie: "ch_at=access-1; ch_csrf=token-1",
+        "content-type": "application/json",
+        "x-csrf-token": csrf,
+      },
+      body: "{}",
+    });
+    assert.equal(
+      harness.seen[1]?.url,
+      "http://api.invalid/v1/workspaces/w-1/notifications/n-1/read",
+    );
+    assert.equal(harness.seen[1]?.method, "POST");
+    assert.equal(harness.seen[1]?.authorization, "Bearer access-1");
+  });
+
+  it("refuses an un-tokened notification ack the same way", async () => {
+    const harness = await start({});
+    const response = await fetch(
+      `${harness.url}/bff/api/workspaces/w-1/notifications/n-1/read`,
+      {
+        method: "POST",
+        headers: { cookie: "ch_at=access-1", "content-type": "application/json" },
+        body: "{}",
+      },
+    );
+
+    assert.equal(response.status, 403);
+    assert.equal(((await response.json()) as { code: string }).code, "csrf_failed");
+    assert.deepEqual(harness.seen, []);
+  });
+
+  it("is a proxy for /bff/api and nothing more", async () => {
+    // The negative control for every test above: a path that is *not* under the
+    // proxy prefix answers 404 and forwards nothing. Without this, "the harness
+    // returned 200" would not distinguish a forwarded route from a server that
+    // answers everything through one generic branch.
+    const harness = await start({});
+    const response = await fetch(`${harness.url}/bff/memory`, {
+      headers: { cookie: "ch_at=access-1" },
+    });
+
+    assert.equal(response.status, 404);
+    assert.equal(((await response.json()) as { code: string }).code, "not_found");
+    assert.deepEqual(harness.seen, []);
   });
 });
 

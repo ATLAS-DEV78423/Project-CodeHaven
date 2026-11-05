@@ -2,9 +2,17 @@
  * source: kokonut-labs/kokonutui/components/kokonutui/notification-stack.tsx
  * Trimmed: swipe-to-dismiss and the measured card heights are dropped. The
  * peek, the scale, expand on hover or focus, the dismiss button, the Delete
- * key and the empty state are kept. */
+ * key and the empty state are kept.
+ *
+ * Further local change, and it is load-bearing: the list is the caller's and
+ * dismiss is reported rather than performed. The vendored version seeded its
+ * own state from the prop and kept a built-in sample list for a missing prop.
+ * A notification card that leaves the stack locally while the server still
+ * counts it unread is a row that silently disappears and returns on the next
+ * read, so the caller has to own the outcome: it acks, and the row leaves if
+ * the ack landed. */
 
-import { CalendarDays, CreditCard, Mail, MessageCircle, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn.ts";
 
@@ -18,7 +26,10 @@ export interface StackNotification {
 }
 
 export interface NotificationStackProps {
-  readonly notifications?: StackNotification[];
+  /** The rows to paint. Required: a stack that invents rows is a fake inbox. */
+  readonly notifications: StackNotification[];
+  /** A card asked to leave — the caller decides whether it does. */
+  readonly onDismiss: (id: string) => void;
   readonly className?: string;
 }
 
@@ -27,54 +38,15 @@ const PEEK = 10;
 const VISIBLE_BEHIND = 2;
 const CARD_HEIGHT = 76;
 
-const Glyph = ({ tone, children }: { readonly tone: string; readonly children: ReactNode }) => (
-  <span className={cn("flex size-8 items-center justify-center rounded-lg", tone)}>{children}</span>
-);
-
-const DEFAULT_NOTIFICATIONS: StackNotification[] = [
-  {
-    id: "n-1",
-    app: "Messages",
-    title: "Maya Chen",
-    body: "Pushed the fix. Can you take a look before standup?",
-    time: "now",
-    icon: <Glyph tone="bg-success text-ink-950"><MessageCircle className="size-4" /></Glyph>,
-  },
-  {
-    id: "n-2",
-    app: "Calendar",
-    title: "Design review in 10 min",
-    body: "Room 4B · CodeHaven roadmap",
-    time: "9:50",
-    icon: <Glyph tone="bg-danger text-ink-950"><CalendarDays className="size-4" /></Glyph>,
-  },
-  {
-    id: "n-3",
-    app: "Mail",
-    title: "Invoice #2041 paid",
-    body: "Acme Inc. paid $1,280.00. The receipt is attached.",
-    time: "9:12",
-    icon: <Glyph tone="bg-violet-500 text-fg"><Mail className="size-4" /></Glyph>,
-  },
-  {
-    id: "n-4",
-    app: "Wallet",
-    title: "Card payment",
-    body: "$4.50 at Blue Bottle Coffee",
-    time: "8:31",
-    icon: <Glyph tone="bg-ink-800 text-fg"><CreditCard className="size-4" /></Glyph>,
-  },
-];
-
-export default function NotificationStack({ notifications = DEFAULT_NOTIFICATIONS, className }: NotificationStackProps) {
-  const [items, setItems] = useState(notifications);
+export default function NotificationStack({ notifications, onDismiss, className }: NotificationStackProps) {
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const open = expanded || hovered || focused;
+  const items = notifications;
   const stackHeight = open ? items.length * (CARD_HEIGHT + 8) : CARD_HEIGHT + VISIBLE_BEHIND * PEEK + 8;
 
-  const dismiss = (id: string) => setItems((list) => list.filter((item) => item.id !== id));
+  const dismiss = (id: string) => onDismiss(id);
 
   return (
     <div
