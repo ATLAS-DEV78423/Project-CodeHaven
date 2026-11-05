@@ -224,7 +224,12 @@ const afterAppend = async (
 };
 
 /**
- * Publish the proposal to the durable log, which is what enqueues it.
+ * Publish a memory event to the durable log, which is what enqueues it.
+ *
+ * Used by `propose` and `settle`; the type it carries is the draft's own, so a
+ * decision is queued exactly as a proposal is. Nothing else calls the activity
+ * log from this service, and nothing else may — the queue and the event are one
+ * write, which is what `ActivityPort.append` is for.
  *
  * WHY SESSION-LESS
  *
@@ -233,7 +238,11 @@ const afterAppend = async (
  * that session. Reading that number here and writing it back is a race the port
  * would have to resolve, and the cursor belongs to the engine that owns the
  * session — not to the memory route. A proposal is a workspace-level fact, so
- * it travels without a session and takes only a `workspace_sequence`.
+ * it travels without a session and takes only a `workspace_sequence`. A
+ * decision does too, and it does so even when the memory itself is
+ * session-scoped: the memory store keeps the session-bound copy, but the queue
+ * row is the workspace's announcement, and `enqueue` cannot supply the session
+ * number the table would demand for a session-bound row.
  *
  * WHY THE MEMORY EVENT'S ID
  *
@@ -253,7 +262,7 @@ const enqueue = async (
     eventId: draft.eventId,
     workspaceId,
     actorId,
-    type: "memory.proposed",
+    type: draft.type,
     schemaVersion: 1,
     // The memory log's own payload, not a reconstruction: the queue and the log
     // describe one event, so a second copy could disagree with the first and
@@ -265,9 +274,9 @@ const enqueue = async (
   // already there and the queue already has its work.
   if (queued.status === "event-id-reused" || queued.status === "session-sequence") {
     // Neither is reachable from a freshly minted id with no session, so one of
-    // them means this code is wrong. Throwing is better than a proposal that
+    // them means this code is wrong. Throwing is better than an event that
     // reports success and notifies nobody.
-    throw new Error(`memory.proposed could not be queued: ${queued.status}`);
+    throw new Error(`${draft.type} could not be queued: ${queued.status}`);
   }
 };
 
@@ -448,6 +457,25 @@ export const createCollaborationMemoryService = (
           };
 
     const result = await memory.append(draft);
+    // MEMORY FIRST, THEN THE QUEUE — the decision argued at the `propose`
+    // call site applies here unchanged, and is not re-litigated: the two
+    // writes cannot share a transaction, and a queue row for a decision the
+    // memory store refused would tell owners about a settlement that does not
+    // exist. A store rejection therefore enqueues nothing.
+    //
+    // THE RESIDUAL GAP, extended rather than repeated: as in `propose`, a
+    // failed enqueue is not repaired by retrying the request, because a fresh
+    // `eventId` is minted per call. For `settle` the gap is wider and stated
+    // plainly: the memory store does not refuse a second decision on the same
+    // memory (unlike a second proposal, which `memory_id_reuse` blocks), so a
+    // retried or repeated decision lands as a new event at the next revision —
+    // and now queues a second pending row with it. `settle`'s
+    // `idempotencyKey` names the revision it targets, not the request, so the
+    // log does not dedupe the retry either. Same follow-up as `propose`'s —
+    // derive `eventId` from the idempotencyKey — not this slice's fix.
+    if (result.status !== "rejected") {
+      await enqueue(activity, input.workspaceId, input.actorUserId, draft);
+    }
     return afterAppend(memory, input.workspaceId, input.memoryId, result);
   };
 

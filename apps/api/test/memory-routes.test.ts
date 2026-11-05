@@ -233,6 +233,55 @@ test("a proposal reaches the queue, so a drain has something to claim", async (t
   assert.equal(event.sessionId, undefined);
 });
 
+test("a decision reaches the queue, so the drain has it too", async (t) => {
+  // The symmetry defect: `propose` enqueues and `settle` did not, so the
+  // decision that closes a proposal left no activity row and no queue row —
+  // nothing downstream could see it. Same harness as the proposal test above.
+  const api = await startApi(t);
+  const editorToken = await api.signInAs(EDITOR, "editor");
+  const ownerToken = await api.signInAs(OWNER, "owner");
+
+  assert.equal((await post(memoryUrl(api), content(MEMORY_A), editorToken)).status, 201);
+
+  const approved = await post(
+    memoryUrl(api, `/${MEMORY_A}/decision`),
+    { decision: "approve", reasonCode: "user_confirmed" },
+    ownerToken,
+  );
+  assert.equal(approved.status, 200);
+
+  const queued = await api.activity.listOutbox(WORKSPACE, { status: "pending" });
+  assert.equal(queued.length, 2, "the proposal and the decision each own one queue row");
+
+  const decisionEvents = [];
+  for (const row of queued) {
+    const event = await api.activity.findEvent(WORKSPACE, row.eventId);
+    assert.ok(event, "every outbox row must name a real activity event");
+    if (event.type === "memory.approved") {
+      decisionEvents.push(event);
+    }
+  }
+  const [decision] = decisionEvents;
+  assert.ok(decision, "exactly one queue row must name the memory.approved event");
+  assert.equal(decisionEvents.length, 1);
+
+  // The type and payload the rest of the pipeline reads. `projectEvent`
+  // answers "nobody" for `memory.approved` today, and the queue row must
+  // still describe the real event — the drain delivers the row, the
+  // recipient rule is a separate decision (see AGENTS.md §9).
+  assert.equal(decision.type, "memory.approved");
+  assert.equal(
+    memoryContentPayloadSchema.safeParse(decision.payload).success,
+    true,
+    "the queued payload must be the one memoryContentPayloadSchema accepts",
+  );
+  // Session-less on purpose, exactly as the proposal is: `enqueue` carries no
+  // session binding even for a session-scoped memory, because the per-session
+  // cursor belongs to the engine. A decision on a workspace_shared memory is
+  // a workspace-level fact either way.
+  assert.equal(decision.sessionId, undefined);
+});
+
 test("only an owner may approve, and the approval is what the workspace reads", async (t) => {
   const api = await startApi(t);
   const ownerToken = await api.signInAs(OWNER, "owner");
