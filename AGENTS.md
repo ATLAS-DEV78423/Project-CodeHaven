@@ -54,11 +54,11 @@ Pick one task. Write its test first, watch it fail, implement, watch it pass. On
 
 | | |
 |---|---|
-| Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.7, CP6.1–CP6.9 landed** · CP6.9's incoming-changes UI, CP5.8, CP7's review queue and notifications, CP8 not started. **CP6.9's incoming-changes data half and CP7's notifications data half have landed (S2 and S6) — the surfaces have not**: no editor view paints an incoming change, and nothing in a product surface reads a notification. CP5.6's adapters are written and unit-proven and have a production call site; **no Codex or Claude model call has been observed** — `docs/compatibility/{codex-cli,claude-code}.md` say which rows are documented and the live probes are the path to "observed" |
+| Checkpoints | CP0–CP1 in progress · **CP2, CP3, CP4, CP5.1–CP5.7, CP6.1–CP6.9 landed** · CP5.8 and CP8 not started. **CP6.9's incoming-changes editor view, CP7's review queue and CP7's notifications landed 2026-11-05** (`231bed48`, `f028639a`): the view is contributed and reads the API, the queue lists real proposals and posts real decisions, and a decision now reaches the outbox (`4cbf22ee`). **What has not happened:** an editor loading that view on this machine (the e2e needs a cached VS Code build; CI under Xvfb is the authority) and a browser driving the queue against a live API — the studio tests stub `fetch` and assert the request, and the bff boundary tests prove the proxy and the CSRF gate over real HTTP. CP5.6's adapters are written and unit-proven and have a production call site; **no Codex or Claude model call has been observed** — `docs/compatibility/{codex-cli,claude-code}.md` say which rows are documented and the live probes are the path to "observed" |
 | **E8.2 — the loop** | **merged into `main` at `f51694cf`: 18 of 19 tasks** — the launch (B.2), the producer (C.1–C.3), the seed (D.3), durable lane events (D.2), the surface (E.1–E.2b) and the identity group all landed. **E.3 (a person watching a run) is open and manual**, and nothing on the code side blocks it: sign-in, the workspace, the session, one lane and a replay page were proven over HTTP on 2026-10-29. The wave in flight is on `cp5.7-lane-manifest`, where **`ui/surface` is merged in at `fb85e2c2` — the two lanes are one branch now**; `nextsteps.md` §3.1 is the list |
 | MVP | **~55% by scope, 0% demonstrated end to end** |
 | The loop | **has never run.** No agent has been started by the product to completion; no human has seen the UI. The web front door exists, but nobody has validated what it renders |
-| Tests | **Windows 11, 2026-11-04 (node `v24.19.0`), on `cp5.7-lane-manifest` at `31e924ac`** — 2187 unit: **2064 pass, 1 fail, 0 cancelled, 122 skip** with no `DATABASE_URL`, and **2175 pass, 6 fail, 6 skip** against the embedded database; integration **62/62 pass** either way; `tsc --build`, `tsc -p tsconfig.test.json` and `biome check --formatter-enabled=false .` (410 files) all exit 0. **CI is green at `a2e5ed73`** (`41202769890`, `41202774020`) — but **CI has not been re-run since**. The 1 is `agent-process.test.ts`'s SIGTERM→SIGKILL escalation, which is timing-dependent and moves the count by one between runs; the other 5 are `psql ENOENT` tests this machine has no `psql` for. **The 55-failure Windows bridge/socket/POSIX class is retired** — the bridge binds a named pipe where `node:net` refused the Unix path (`docs/evidence/2026-11-03-b2-bridge-on-windows.md`). Detail: `nextsteps.md` §1, `progress.md` §6.53 and §7.1 |
+| Tests | **Windows 11, 2026-11-05 (node `v24.19.0`), on `cp5.7-lane-manifest` at `f0563ebc`** — 2221 unit: **2098 pass, 1 fail, 0 cancelled, 122 skip** with no `DATABASE_URL`, and **2209 pass, 6 fail, 6 skip** against the embedded database; integration **62/62 pass** either way; `tsc --build --force`, `tsc -p tsconfig.test.json` and `biome check --formatter-enabled=false .` (410 files) all exit 0. **`design/studio` is outside every one of those gates** (root Biome excludes it, `tsconfig.test.json` does not include it, and it runs vitest, not `node --test`): its own `npm run typecheck` exits 0 and `npm test` is **178/178**. **CI is green at `a2e5ed73`** (`41202769890`, `41202774020`) — but **CI has not been re-run since**. The 1 is `agent-process.test.ts`'s SIGTERM→SIGKILL escalation, which is timing-dependent and moves the count by one between runs; the other 5 are `psql ENOENT` tests this machine has no `psql` for. **The 55-failure Windows bridge/socket/POSIX class is retired** — the bridge binds a named pipe where `node:net` refused the Unix path (`docs/evidence/2026-11-03-b2-bridge-on-windows.md`). Detail: `nextsteps.md` §1, `docs/evidence/2026-11-05-i2-surfaces-on-the-wire.md` §6, `progress.md` §6.54 and §7.1 |
 | CI | **green** (`40262947619`, `40263288036`) on an earlier commit; **not re-run on the merged head**, and **not enforced** — a plan setting, not a commit |
 
 Full detail: `nextsteps.md` (state) and `progress.md` §1, §6.52 and §7.1 (record). Do not copy these
@@ -98,10 +98,14 @@ sixteen tasks have landed.
    — ADR-0010.) **The provider is chosen and wired, but no deployment has been configured with a
    key, and no real message has been observed being sent.** That is the residue, and it is still a
    person's decision.
-4. **CP6.9's incoming-changes surface** — the server stores a published snapshot and its transitions,
-   but nothing paints one: no editor view shows that a peer's snapshot exists, what the target lane
-   still needs to apply, or the local journal record a restart left behind. It needs a display, so
-   E.3 comes first. (`nextsteps.md` §4 item 4.)
+4. **The evidence the new surfaces still need** — CP6.9's incoming-changes **editor view** and CP7's
+   review-queue/notifications reads landed on 2026-11-05 (`231bed48`, `f028639a`, `4cbf22ee`), so
+   "nothing paints one" is no longer the state. What is missing is a display being *seen*: the editor
+   e2e that would load the contributed view has never run on this machine (CI under Xvfb is the
+   authority), no browser has driven the queue against a live API, and
+   `design/studio/src/pages/IncomingChanges.tsx` plus `Dashboard`'s mock render still paint invented
+   values, deliberately, with a comment or a per-region label saying so.
+   (`nextsteps.md` §4 item 4, §3.3.)
 
 **Done, so do not re-plan it:** CP5.5, CP5.6's adapters and matrices (its live probe is *not* done), CP5.7's approval gate, CP6.1–6.2, E8.2 checkpoint 0, the
 approval gate at the process port, the API composition root and the schema path, the CP5.5 honesty
@@ -258,6 +262,20 @@ Expected on Windows: **1** unit failure (`agent-process.test.ts`'s SIGTERM→SIG
 timing-dependent and may pass), **5** `psql`-dependent tests when `DATABASE_URL` is set (this machine has
 no `psql`), 0 integration failures, and `format:check` (CRLF). Everything else green. **On CI, all of it
 green** — and CI is the arbiter, and CI has not been re-run since this line was written.
+
+**That list does not reach `design/studio`.** The front door's pages live outside `pnpm-workspace.yaml`,
+run **vitest**, and are excluded from root Biome and root `tsconfig.test.json`, so a green root run says
+nothing about them. Their gate is its own command, and it is not optional when a studio file changes:
+
+```bash
+cd design/studio && npm run typecheck && npm test
+```
+
+**One gate no command on this machine can close:** `tests/e2e/extension-shell/` drives
+`@vscode/test-electron` and needs a cached editor build; without one a run downloads a full VS Code and
+opens a GUI window, so it is **not run locally** and CI under Xvfb is the recorded authority. Anything that
+changes a contributed view or command is therefore unverified on this machine, and a report should say so
+rather than lean on the unit suite.
 
 ---
 

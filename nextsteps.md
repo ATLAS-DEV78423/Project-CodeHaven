@@ -45,6 +45,10 @@ launch that consumes a ready lane-start handoff.
 | API routes | **67** route cases over **55** distinct paths — both counts are in `apps/api/src/server.ts`, and they are two different things |
 | Migrations | **18** (RLS on every tenant table) |
 | Test files | **181** (169 in packages+apps, 12 in `tests/`) — `git ls-tree -r --name-only HEAD -- packages apps tests`, re-measured 2026-11-04 |
+| Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, measured 2026-11-05 at `f0563ebc`** | **2221 — 2098 pass, 1 fail, 0 cancelled, 122 skip** — the same single `agent-process` SIGKILL timing case as the 2026-11-04 row; **+34 tests / +34 pass** is I2 Task 1 (+14), Task 2 (+1), `apps/bff` (+7) and the audit batch's tests |
+| Unit suite — **Windows, Node `v24.19.0`, `DATABASE_URL` set, measured 2026-11-05 at `f0563ebc`** | **2221 — 2209 pass, 6 fail, 0 cancelled, 6 skip** — the same six: 1 timing case and 5 `spawn psql ENOENT` |
+| Integration — **Windows, measured 2026-11-05 at `f0563ebc`** | **62 — 62 pass, 0 fail, 0 skip** |
+| **`design/studio` — the gate no root command reaches** | `npm run typecheck` exit **0**; `npm test` **178 — 178 pass, 0 fail** (21 files). Measured 2026-11-05 at `f0563ebc`. Root Biome excludes it (`biome.json:12`), `tsconfig.test.json:11` does not include it, and it runs vitest, not `node --test` — so a green root run says nothing about the front door's pages |
 | Unit suite — **Windows, Node `v24.19.0`, no `DATABASE_URL`, measured 2026-11-04 at `31e924ac`** | **2187 — 2064 pass, 1 fail, 0 cancelled, 122 skip** — the documented 55 is down to the one `agent-process` SIGKILL timing case |
 | Unit suite — **Windows, Node `v24.19.0`, `DATABASE_URL` set (the embedded `live-db.mjs`), measured 2026-11-04 at `31e924ac`** | **2187 — 2175 pass, 6 fail, 0 cancelled, 6 skip** — the 6 are 1 timing case and **5** `psql` `ENOENT` tests (`AGENTS.md` §8 counted 4; `packages/db/test/lane-events.test.ts:17` is the fifth) |
 | Integration — **Windows, measured 2026-11-04 at `31e924ac`** | **62 — 62 pass, 0 fail, 0 skip**, both with and without `DATABASE_URL` (was 48/14; the 14 were the Unix socket) |
@@ -66,7 +70,7 @@ launch that consumes a ready lane-start handoff.
 | Integration — **Linux CI** | 60 — 60 pass |
 | Editor-hosted smoke tests | **4 — pass under Xvfb in CI** |
 | CI | **not re-run on this merge** — the last green run is `40262947619`, `40263288036`, on an earlier commit; **not a required check**. The branch merged into `main` at `f51694cf`; the wave after that is on `cp5.7-lane-manifest` and has not been pushed |
-| ADRs / evidence bundles | 10 / **22** |
+| ADRs / evidence bundles | 10 / **24** — `docs/evidence/2026-11-05-i2-surfaces-on-the-wire.md` is the newest; the previous row said 22 when the directory already held 23, which is what happens to a counted list nobody re-counts |
 | MVP by scope | **~55%** — and **0% demonstrated end to end** |
 
 **The unit-suite rows are the same command on different platforms, and that is the point.** Earlier
@@ -197,6 +201,19 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
 - [P] **Index → context preview.** The editor observes the checkout, searches the local index with the
       person's prompt, merges the server's package with local hits, paints them, and a person can take
       a row out. Excerpts reach the preview and never the manifest (ADR-0006).
+- [P] **Review queue → API, and notifications → API.** `design/studio`'s queue reads
+  `GET …/memory` and posts `POST …/memory/:id/decision`, and both notification surfaces read and ack —
+  through `apps/bff`'s existing generic `/bff/api/*` → `/v1/*` proxy, which gained **no** route. Proven at
+  the unit level both ends: the studio tests record the request each page makes against a stubbed
+  `globalThis.fetch`, and seven bff boundary tests run against a real `node:http` server, including that a
+  forwarded write carries the CSRF token a browser cannot forge. **What "proven" means here is narrow:** no
+  browser has done this against a live API, so it is wiring, not an integrated path — see §2.4.
+- [P] **A decision → the outbox → the drain.** `settle` now enqueues the activity row the notification
+  consumer claims, so approving a proposal is not only a log line (`apps/api/src/collaboration-memory.ts`).
+- [P] **Contributed view → API read.** `codehaven.incomingChanges` and `codehaven.openIncomingChanges`
+  exist in the manifest, `session/incoming-changes-read.ts` reads the CP6.9 snapshot and journal state
+  through the shell's client, and sign-out clears the painted rows. **No editor has loaded it on this
+  machine** — the e2e needs a cached VS Code build (`AGENTS.md` §8), so CI under Xvfb remains the authority.
 - [P] **Coordination engine → extension model.** `apps/desktop-extension/src/coordination/model.ts`
       presents the engine's state. No lane UI consumes it yet.
 - [P] **Adapter contract → fake provider.** Every denied capability is refused, never simulated.
@@ -355,10 +372,13 @@ observed**, and neither is selected by the product yet)
       serialization only). What that entry listed as unproven about the socket — the bridge binding on
       Windows — **is proven as of 2026-11-04** (`docs/evidence/2026-11-03-b2-bridge-on-windows.md`);
       Linux remains the arbiter for everything else. The
-      CP6.9 incoming-changes UI is still open
+      CP6.9 incoming-changes **editor view** landed 2026-11-05 (`231bed48`) — contributed, reading, and
+      cleared on sign-out; no editor has loaded it yet, and the studio page is still a labelled mock. See
+      §3.3.
 
 **CP7 — collaboration surface**
-- [ ] the memory review-queue UI
+- [W] the memory review-queue UI — wired to the real routes 2026-11-05 (`f028639a`); what is and is not
+      proven is in §3.3 "Memory proposals ↔ review queue"
 - [P] CP7.5 the outbox consumer — **installed, and the queue has a producer.** `for update skip locked`
       is in `postgres-activity.ts` (the `claimPending` lease, migration 0018's `claimed_until`), and
       `POST …/memory` is what fills the queue: without it the consumer drained nothing (decision 15 is
@@ -499,13 +519,31 @@ see `progress.md` §6.40)
       migration `0015_lane_events`, the service, the `lane-events` routes, the memory adapter, and now
       the Postgres adapter against a live database. A run posts its envelopes to it, in order, once
       (C.1–C.3), and the surface now fetches each lane's replay and paints the latest event (E.2b).
-- [ ] **Coordination engine ↔ lane UI.** The model exists; no surface reads it.
-- [ ] **Memory proposals ↔ review queue.** The fabric can hold a proposal; nothing reviews it.
+- [ ] **Coordination engine ↔ lane UI.** The model exists; no surface reads it. **Deferred with a
+      ruling, 2026-11-05:** closing it is not a wire. `src/coordination/model.ts` has no production
+      importer, and giving it one needs new persisted claim/handoff/checkpoint state, a migration, RLS on
+      it, and a new authorized route — a slice that touches tenant data, not an integration of code that
+      already exists. `docs/superpowers/plans/2026-11-05-i2-surfaces-on-the-wire.md` says the same and
+      did not attempt it.
+- [W] **Memory proposals ↔ review queue.** **Wired and unit-tested 2026-11-05** (I2 Task 3,
+      `f028639a`). `design/studio/src/pages/MemoryQueue.tsx` no longer holds a hardcoded `PROPOSALS`
+      array: it reads `GET …/memory` through `lib/api.ts`, and Approve/Reject/Archive posts
+      `POST …/memory/:id/decision` and paints the status the **server** returns (`decideRow`,
+      `settleInto`), not the one clicked. `account/Notifications.tsx` and
+      `ui/NotificationsPopover.tsx` read `GET …/notifications` and ack through
+      `POST …/notifications/:id/read` (`lib/notifications.ts`). The four routes ride `apps/bff`'s
+      existing generic `/bff/api/*` → `/v1/*` proxy — **`apps/bff/src` gained no line** — and
+      `apps/bff/test/server.test.ts` adds seven boundary tests, including that a forwarded write carries
+      the CSRF token the browser cannot forge. Task 2 (`4cbf22ee`) closed the other half of the loop:
+      a decision now enqueues on the durable outbox, so the drain has the notification, not only the
+      log. **What this does not prove:** no browser has done this against a live API. The studio tests
+      stub `globalThis.fetch` and assert the request each page makes; the bff tests prove the proxy and
+      the gate over real HTTP. `MemoryQueue.tsx` is ~464 lines with a separable `ProposalRow` (parked
+      Minor).
 - [P] **Worktree ↔ lane.** CP6.2 metadata persistence, a no-fallback provisioning seam, and the
       `codehaven.startLane` command that joins, provisions, attaches, then launches through the lane's
       own bridge behind the approval gate. Tested with a fake adapter; no real provider has completed
       a run through it (E.3).
-- [ ] **Index ↔ memory drift.** The freshness resolver has an input it does not yet receive.
 - [P] **The realtime stream ↔ the lane surface.** The plan's own claim that this was "a client" was
       false: the stream emitted activity events only, and a lane append does not write one
       (ADR-0009 §1), so no client could ever have moved a lane row. The **server** half now exists —
@@ -518,8 +556,27 @@ see `progress.md` §6.40)
       without a second read. **The gate as Task 6 specified it now exists** —
       `apps/desktop-extension/test/lane-stream-gate.test.ts`, 7/7 on Windows over a real
       `node:http` server and the real `createApiClient`, including the credential-never-in-URL proof
-      (`docs/evidence/2026-10-30-cp7-realtime-stream.md` §9). **The Postgres `changedAfter` query has
-      still never executed** — that needs `DATABASE_URL`
+      (`docs/evidence/2026-10-30-cp7-realtime-stream.md` §9). **The Postgres `changedAfter` read now has
+      live tests** — `apps/api/test/adapters/postgres-lane-events-live.test.ts` runs the real query for
+      the announcement payload, the exclusive microsecond boundary, the ordering, and cross-workspace
+      refusal (`9cc74206`); they need `DATABASE_URL` and passed in the 2026-11-05 run below §1
+- [ ] **Incoming changes ↔ the editor view.** **Wired 2026-11-05** (I2 Task 1, `231bed48`). The
+      extension contributes the view `codehaven.incomingChanges` and the command
+      `codehaven.openIncomingChanges`; `session/incoming-changes-read.ts` reads the CP6.9 snapshot and
+      journal state through the shell's API client, `activate.ts` paints it, and signing out clears the
+      view to a named signed-out state instead of leaving a peer's rows on screen. 14 new extension
+      tests plus a manifest test pin the contribution. **What this does not prove:** no editor has
+      actually loaded the view — `tests/e2e/extension-shell/smoke.test.ts` needs
+      `@vscode/test-electron`, no editor build is cached on this machine, so it did not run here; CI
+      under Xvfb remains the authority for those 4 tests. The **studio** page
+      `design/studio/src/pages/IncomingChanges.tsx` remains a labelled mock (its fabricated status
+      island is deleted; the page is not wired).
+- [ ] **Index ↔ memory drift.** The freshness resolver has an input it does not yet receive. **Deferred
+      with a ruling, 2026-11-05:** the missing input is `symbolHashes`, and the index writes every symbol
+      row with its *file's* hash — there is no per-symbol digest to pass. Passing the file hash would
+      make symbol anchors read `stale` instead of `unresolvable`, which is the worse of the two lies, and
+      nothing in production writes a `kind: "symbol"` anchor today. This needs the index to compute and
+      store a per-symbol hash, not a wire.
 
 ---
 
@@ -535,11 +592,11 @@ into the four seams that actually block it.
 |---|---|---|---|
 | **1** | **CP5.5** ∥ CP5.7 ∥ CP6.1–6.2 | a real provider, a surface, a worktree — they share no files | **landed, with four seams unplugged (§6.38)** |
 | **2** | **E8.2** — checkpoint A (approval) ∥ D (a server) → B (launch) → C (producer) → E (surface) | **this is the loop**, and it is blocked by composition, not by features | **18/19 tasks landed**; **E.3 open and manual**, and nothing else blocks it: the replay, `accountPorts` and the seed's lane are landed and proven over HTTP (§6.40) |
-| **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | **CP6.3–6.9 landed; the reviewer scenario passes 14/14 and the live adapter 12/12**; CP5.6's gate is still a live probe, not a test; CP6.9's UI is open |
-| **4** | CP7 | the collaboration loop, on real lanes and real Git | **the lane stream is client-complete and its gate is 7/7**; **the outbox consumer is installed and the queue has a producer, and notifications have their data half** (`2026-10-31-s6-outbox-drain.md`); the review-queue **UI** is open, so nothing paints a notification |
+| **3** | CP5.6 ∥ CP6.3–6.9 | more providers, and the Git loop | **CP6.3–6.9 landed; the reviewer scenario passes 14/14 and the live adapter 12/12**; CP5.6's gate is still a live probe, not a test; CP6.9's editor view **landed 2026-11-05** (`231bed48`) and no editor has loaded it here |
+| **4** | CP7 | the collaboration loop, on real lanes and real Git | **the lane stream is client-complete and its gate is 7/7**; **the outbox consumer is installed and the queue has a producer, and notifications have their data half** (`2026-10-31-s6-outbox-drain.md`); the review-queue **UI** now reads and answers those routes (`f028639a`), and a decision enqueues on the outbox (`4cbf22ee`) — no browser has done it against a live API |
 | **5** | CP8 | hardening, two clients, release | a stranger can install it |
 
-**The first four things to do next — as of 2026-10-30, in this order**
+**The first four things to do next — as of 2026-11-05, in this order**
 
 1. **E.3 — the first watched run.** A person, a display, an agent started by the product, an event
    arriving on a lane row. **Manual; no agent can close it, and it must never be ticked on an agent's
@@ -554,11 +611,16 @@ into the four seams that actually block it.
 3. **A real email provider.** The identity group's delivery port is a recorder, so a deployment with
    `NODE_ENV=production` and a key is refused at startup rather than promising a code it cannot send.
    Choosing the provider is a product decision, not a wiring task.
-4. **CP6.9's incoming-changes surface (newly next).** The server now stores a published snapshot and
-   its transitions, but nothing paints one: no editor view shows that a peer's snapshot exists, what
-   the target lane still needs to apply, or the local journal record a restart left behind. The CP6.7
-   evidence bundle names this as the remaining gap in the slice; it needs a display, so E.3 comes
-   first.
+4. **What is left of the surfaces this slice wired (2026-11-05).** CP6.9's incoming-changes **editor
+   view** and CP7's **review-queue/notifications** now read real routes, so "nothing paints one" is no
+   longer true of the extension or the queue. What remains is evidence, not code: an editor must actually
+   load the contributed view (`tests/e2e/extension-shell/` has never run on this machine — CI under Xvfb
+   is the authority), a person must watch a run (E.3, item 1), and two front-door pages still render
+   invented values by choice — `design/studio/src/pages/IncomingChanges.tsx` is a page-wide mock (its
+   fabricated status island is **deleted**, the rest is labelled only in an in-file comment, because
+   page-wide labelling was ruled out of scope for this slice), and `Dashboard`'s mock render carries the
+   "this section is a shape, not a read" sentence per region. Wiring either to a read is the next slice,
+   not the next wire.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
 every number with its platform), the approval gate at the process port (A.1, A.2, B.1), the API

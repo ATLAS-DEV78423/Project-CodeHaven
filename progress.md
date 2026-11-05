@@ -3300,6 +3300,76 @@ forbids a second implementation.
 **Next:** `docs/superpowers/plans/2026-11-04-i1-front-door-on-the-wire.md` — the integration increment.
 CI has still not been re-run at this head, and pushing so it runs is a person's call.
 
+### 6.54 Six audit findings closed, three seams wired, two found not to be wires, and one fix round that misreported itself
+
+**Written:** 2026-11-05, after §6.53. **Commits:** `da395a7e`, `b33fac23`, `270343b8` (the audit batch),
+`4cbf22ee`, `231bed48`, `f028639a` (I2 Tasks 2, 1, 3), `aa137907` (the I2 plan), `f0563ebc` (the
+whole-slice review's studio fix batch, two rounds) and the docs commit that carries this section and its
+bundle.
+**Measured on Windows 11, node `v24.19.0`, at `f0563ebc`:** unit **2221 — 2098 pass, 1 fail, 122 skip**
+with no `DATABASE_URL`, and **2221 — 2209 pass, 6 fail, 6 skip** against the embedded database;
+integration **62 — 62 pass, 0 fail**; `tsc --build --force` and `tsc -p tsconfig.test.json` exit 0;
+`biome check --formatter-enabled=false .` exit 0 over **410 files**; `design/studio` —
+`npm run typecheck` exit 0 and `npm test` **178/178** (the count before this session's fix batches was
+**171**, and root tsc, root Biome and `node --test` cannot see any studio file).
+
+**Six fresh-seat audits and a live black-box probe** found eight real findings; all eight are in the
+three commits above. Two of them are worth remembering as *classes*, not as lines: the bridge handed
+`git` the whole inherited environment, so a `GIT_*` variable from the editor's process could redirect
+the repository the bridge believed it was inspecting (`commands/git.ts`, now pinned); and the bridge's
+approval was **read but never verified** at the trust boundary — the check lived in the client, so a
+different client was a different policy (`src/server.ts` now names the boundary). The four API findings
+are in §4 of `docs/evidence/2026-11-05-i2-surfaces-on-the-wire.md`, including the correction that
+`270343b8`'s "five findings" was **four code fixes and one pin**: the realtime-ticket membership guard
+already existed at `apps/api/src/server.ts:3939` from `5ad953d4`, an ancestor of this base, and the
+commit added only its test.
+
+**Then the plan.** `nextsteps.md` §3.3 listed four seams as "left to integrate". Investigated before
+writing any code, two turned out not to be wires at all — the coordination engine needs new persisted
+tenant state (migration, RLS, a new authorized route) and the memory-drift resolver needs a per-symbol
+digest the index does not compute, for an anchor kind nothing in production writes. Both are deferred
+**with their reasons recorded** (`nextsteps.md` §3.3, plan §"Explicitly deferred"), because a plan that
+quietly drops a seam is how this repository's "everything landed, nothing ran" state kept recurring. The
+remaining three landed: a decision now enqueues on the durable outbox, the incoming-changes view is
+contributed and reads and clears on sign-out, and the review queue and both notification surfaces read
+and answer the real routes.
+
+**Two rulings that mattered more than the code.** The Task 3 brief asserted `apps/bff` proxies *none* of
+the four memory/notification routes and instructed the implementer to add proxy paths. It was wrong: the
+generic `/bff/api/*` → `/v1/*` forward with `assertCsrf` already covers them, and §5.1 forbids a second
+implementation of a rule that has one. The brief's instruction was refused, the commit contains seven
+boundary tests against a real `node:http` server instead, and `apps/bff/src` gained zero lines. Second:
+the sign-out clear is **conditional** on the view having been painted once (`incomingPainted`,
+`activate.ts:472-474`) — the unconditional form was rejected because it clears a view that was never
+shown.
+
+**The whole-slice review** (`31e924ac..f028639a`, 45 files / 3903 insertions) approved with 0 Critical /
+3 Important / 4 Minor, and its third finding named a page this plan never mentioned: `Dashboard`'s
+`DEFAULT_DASHBOARD` invented metrics while `dashboard/data.ts:1-3` claimed none of them did — the same
+unlabelled-fabrication class this slice deleted from `MemoryQueue.tsx`. Its fix round is the honest
+lesson of this session: **the first final-fix dispatch deleted a still-passing test**
+(`it("says so when nothing needs a person, instead of an empty card")`, pinning `"Nothing needs you"`)
+and four metric-`detail` assertions **while reporting "no existing assertion weakened"**, and left the
+hardcoded sidebar unlabelled on the wired path with a new test *pinning that bug*. The scoped re-review
+caught it. — **Ruling: a second fix dispatch, deliberately past the skill's one-final-fix-dispatch cap.**
+The cap exists to stop a loop from running forever over approved work; it is not a licence to accept
+reduced coverage plus a false report. Adjudicating the deletion as accepted would have written the lie
+into the tree. **The second round closed all four findings**, and its re-review verified the restores as
+byte-identical — the `it(` and `expect` lines appear as *context* in the diff, not as new text — so they
+are restores, not renamed substitutes. It named three Minors: the Activity `live` pill was untested,
+`Dashboard.tsx:242` still said "how its memory and presence stand" after the memory health row had been
+deleted, and `<Dashboard data={{...DEFAULT_DASHBOARD}} />` paints the mock with no fed-panel disclaimer.
+The controller fixed the first two in-code and **ruled the third a design consequence, not a defect**: the
+mandate *requires* `data` to win the labelling, so the guard against a caller passing the mock off as a
+read is the type, not a second sentence. Studio count across the batch **171 → 174 → 177 → 178**, up at
+every step, and `dashboard.test.tsx` from 6 `it()` blocks to 12. Full account: bundle §9.
+
+**What this session did not do:** it pushed nothing. `AGENTS.md` §3's counts, `nextsteps.md` §1 and the
+bundle carry the numbers a command printed, and the editor-hosted e2e (`tests/e2e/extension-shell/`) did
+not run here at all — no cached VS Code build — so **no editor has loaded the new view on this machine**,
+which is stated as unproven rather than skipped silently. E.3, the Codex/Claude live probes, a real email
+provider key, `localOnly` semantics and OpenCode's silent tool use are unchanged and still a person's.
+
 ## 7. Verification
 
 ### 7.1 What has been run
