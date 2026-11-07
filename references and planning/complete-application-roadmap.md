@@ -136,6 +136,10 @@ The **final MVP** additionally requires CP5 local agents, CP6 Git-backed source 
   review route, Apply calls the bridge merge then records the result through the real apply route, and
   a conflict is a warning. Desktop extension **489 pass / 1 skip**. See
   `docs/evidence/2026-11-07-i11-review-apply.md`.
+- **CP5.6 live probes:** Codex `0.167.0` **3/3 observed**; Claude Code `2.1.238` **1/2** (version and
+  stop pass; normal turn timed out, not observed). The probes fixed Codex's Windows npm resolution and
+  removed Claude's unsupported `--permission-prompts`. See
+  `docs/evidence/2026-11-07-cp56-live-probes.md`.
 - **Verified:** typecheck and Biome (440 files) clean; unit **2353 — 2218 pass / 1 fail / 134 skip** without
   DB and **2340 / 6 / 7** with the embedded database (five missing-`psql` tests, one Windows SIGTERM timing
   case); Postgres lane-event live **10/10**; integration **61/62** (one Windows cleanup `EPERM`, focused
@@ -155,6 +159,9 @@ The **final MVP** additionally requires CP5 local agents, CP6 Git-backed source 
    acceptance and parts of onboarding remain partial.
 5. **CP8:** packaging/signing/update, two desktop clients converging, and the security pass.
 6. **A real email provider** and the open `localOnly` / approval-policy decisions remain human calls.
+7. **CP8 is not release-ready:** no `@vscode/vsce`, `.vscodeignore`, Marketplace credential or release
+   decision; no VSIX. The CP8.8 audit's one Important item is the documented Windows session-directory
+   ACL limitation, not a new route/auth defect.
 
 **What the 2026-10-24 list above must not be read as today:** Postgres adapters have run live, CP3
 sessions/replay/realtime are implemented, CP4 indexing/retrieval is implemented, CP5 adapters exist

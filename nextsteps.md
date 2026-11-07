@@ -26,7 +26,11 @@ missing commit once from `codehaven.gitRemote` and retries the diff. I11 (`1e9dc
 **Review** and **Apply** verbs to the real review route and the bridge merge + apply route. Desktop
 extension is **489 pass / 1 skip**; the real bare-remote transport suite is **7/7**. Still unproven: a
 browser/editor rendering these surfaces against a live API, a human running review/apply, a selected
-Git host (S3b), and editor-hosted e2e. §6.55 still holds for the browser-activity layer: Session reads the real
+Git host (S3b), and editor-hosted e2e. **CP5.6 is partly observed:** Codex `0.167.0` live probe **3/3**
+(version, turn, resume, stop); Claude Code `2.1.238` **1/2** — version and stop pass, the normal turn
+timed out, so Claude is **not observed**. The probes found and fixed two real defects: Codex's npm
+platform binary was unresolved and Claude rejected `--permission-prompts`. §6.55 still holds for the
+browser-activity layer: Session reads the real
 workspace/session/lane/plan/event routes and paints **Browsing the web**; `browser_activity` is durable
 through OpenCode, Codex, Claude and the fake provider, migration `0020`, the API DTO and Mission
 Control. No real browser-use/Firecrawl run, no human viewing the badge, and no editor-hosted e2e have
@@ -629,18 +633,21 @@ into the four seams that actually block it.
    That is the evidence step that turns the feature from “tested” into “seen”. It needs a provider whose
    tool names reach the adapter; an unlisted harness will not light the badge until its pattern is added
    to `packages/agent-core/src/browser-activity.ts`.
-3. **CP5.6 — the two live probes.** The adapters and their matrices are landed (§3.1), and every row
-   says "documented", because no model call was made from this tree. `node --test
-   packages/agent-core/test/codex-live.ts` and `…/claude-live.ts` are what turn those rows into
-   "observed"; each spends tokens and needs a signed-in CLI.
+3. **CP5.6 — finish the Claude probe.** Codex is now **observed 3/3**; Claude is **1/2** because the
+   normal stream run timed out after 180 s. The unsupported `--permission-prompts` flag is gone, so the
+   remaining prerequisite is credentials/model availability in the declared environment, not a flag.
+   Do not mark Claude's rows observed until a completed turn is seen.
 4. **S3b — one selected Git host adapter.** The bare-remote transport now has a product caller: I10's
    publish command creates → pushes → publishes, and Incoming Changes fetches a missing commit before
    its diff. What is still missing is a **host choice** (GitHub/GitLab) with host auth, branch
-   protection and host-specific lease behaviour. That is a product decision, then a `docs/compatibility/`
-   matrix and live probes.
-5. **A real email provider, then CP8.** Configure and observe a real delivery, then packaging/signing/
-   update, two desktop clients converging, and the security pass. `localOnly` and OpenCode's silent
-   tool use remain human decisions. Devices remains labelled: no device-list/revoke route exists.
+   protection and host-specific lease behaviour. The 2026-11-07 audit found this blocked on a human
+   choice and credential flow, not on a missing transport; do not implement host endpoints by guessing.
+5. **Email and CP8 are not closable on this machine as-is.** No email-provider key is present, so no
+   real delivery is observed. Packaging lacks `@vscode/vsce`, a `.vscodeignore`, a Marketplace
+   credential and a release decision (`private: true`, `UNLICENSED`); no VSIX exists. The CP8.8 audit
+   found no new route/auth defect, but the documented Windows session-directory ACL limitation (an
+   explicit `--session-dir` outside the restricted root is accepted unchecked) remains. Two desktop
+   clients and a person seeing the UI remain manual.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
 every number with its platform), the incoming-changes **Review/Apply** handlers (I11, `1e9dc3c8`), the approval gate at the process port (A.1, A.2, B.1), the API

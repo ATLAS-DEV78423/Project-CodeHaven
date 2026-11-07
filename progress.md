@@ -1,8 +1,8 @@
 # Project progress — CodeHaven / Co-Session IDE
 
-**Last updated:** 2026-11-07, with the I11 review/apply handlers (§6.58)
+**Last updated:** 2026-11-07, with the CP5.6 live probes (§6.59)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Baseline commit:** `1e9dc3c8` — I11's code commit; I10 was `0b998770`, I9 `ce570f5b`, §6.55 `71f3b824`, pushed on top of `a748587`
+**Baseline commit:** `deae062e` — CP5.6 compatibility; I11 was `1e9dc3c8`, I10 `0b998770`, I9 `ce570f5b`, §6.55 `71f3b824`, pushed on top of `a748587`
 · **Merged:** the branch `e8.2-first-watched-run` was merged into `main` at `f51694cf`, and pushed ·
 **Working branch:** `cp5.7-lane-manifest`, for the wave in flight.
 
@@ -3524,13 +3524,39 @@ but the full tree → handler → merge → API → repaint conjunction is not o
 uses the same first-lane convention as the incoming read; choosing a person's seat explicitly is not
 a surface.
 
+### 6.59 CP5.6 live probes — Codex observed, Claude not
+
+**Written:** 2026-11-07, after §6.58. **Code commit:** `deae062e`; this recording commit follows.
+**Measured on Windows 11, node `v24.19.0`:** Codex `0.167.0` live probe **3/3 pass**; Claude Code
+`2.1.238` live probe **1/2**, with the normal turn timing out after 180 s; adapter unit tests **37/37**;
+typecheck and Biome clean.
+
+**Two real defects the probes found.** Codex's npm install exposes a `codex.cmd` shim, not the
+`codex.exe` the resolver searched for; the real binary is in the package's platform vendor directory.
+The resolver now falls back to that platform package after the normal `PATH` lookup, so the probe
+passes without `CODEHAVEN_CODEX_EXECUTABLE` and the product can find it without a shell. Claude Code
+2.1.238 rejects `--permission-prompts` as an unknown option; the adapter no longer sends it, and
+`--permission-mode acceptEdits` remains. The Claude version and stop paths then passed, but the
+normal stream run still timed out — **Claude is not observed**, and no capability row may claim it.
+
+**What the CP8/S3b audits found.** CP8.8's audit found no new route/authorization defect; the one
+Important item is the already-documented Windows session-directory ACL limitation (`AGENTS.md`
+§6.2): an explicit `--session-dir` outside the restricted root is accepted unchecked because a named
+pipe carries no POSIX mode. Packaging is blocked on the absent `@vscode/vsce` CLI, no `.vscodeignore`, no
+Marketplace credential, and `private: true`; the extension source bundles but no VSIX exists. S3b is
+still blocked on choosing a Git host and its auth model; S3a's transport and I10's product caller do
+not supply host branch-protection/CAS semantics. No browser-use/Firecrawl/Playwright harness is
+installed, so the browser-activity observation remains unproven. No email-provider key is present,
+so a real delivery is not observed. E.3 remains manual.
+
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**Current as of 2026-11-07: §6.58** at `1e9dc3c8` (code; recording commit follows): desktop extension
-**489 pass / 1 skip**, typecheck and Biome clean. **§6.57 at `0b998770`:** extension **481/482**,
-real bare-remote transport **7/7**. **§6.56 at `ce570f5b`:** Studio **221/221**, live stack check **2/2**, smoke **55/0/15**.
+**Current as of 2026-11-07: §6.59** at `deae062e` (code; recording commit follows): Codex live
+**3/3 observed**, Claude live **1/2 (normal turn timed out)**, adapter unit **37/37**, typecheck and
+Biome clean. **§6.58 at `1e9dc3c8`:** desktop extension **489 pass / 1 skip**. **§6.57 at `0b998770`:**
+extension **481/482**, real bare-remote transport **7/7**. **§6.56 at `ce570f5b`:** Studio **221/221**, live stack check **2/2**, smoke **55/0/15**.
 **§6.55 at `71f3b824` (pushed):** unit
 **2353 — 2218 pass / 1 fail / 134 skip** without `DATABASE_URL`, **2340 pass / 6 fail / 7 skip** with
 the embedded database; Studio **213/213**; Postgres lane-event live **10/10**; the full integration
