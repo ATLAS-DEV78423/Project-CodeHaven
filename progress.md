@@ -1,8 +1,8 @@
 # Project progress — CodeHaven / Co-Session IDE
 
-**Last updated:** 2026-11-07, with the I10 snapshot-transport caller (§6.57)
+**Last updated:** 2026-11-07, with the I11 review/apply handlers (§6.58)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Baseline commit:** `0b998770` — I10's code commit; I9 was `ce570f5b`, §6.55 `71f3b824`, pushed on top of `a748587`
+**Baseline commit:** `1e9dc3c8` — I11's code commit; I10 was `0b998770`, I9 `ce570f5b`, §6.55 `71f3b824`, pushed on top of `a748587`
 · **Merged:** the branch `e8.2-first-watched-run` was merged into `main` at `f51694cf`, and pushed ·
 **Working branch:** `cp5.7-lane-manifest`, for the wave in flight.
 
@@ -3497,13 +3497,40 @@ has watched a publish/fetch. The extension tests use fakes; the real-remote tran
 run the command or the extension host. No editor-hosted e2e ran here. A lane snapshot still needs
 its local worktree to exist; a missing worktree is refused, not repaired.
 
+### 6.58 I11 — the incoming-changes verbs review and apply
+
+**Written:** 2026-11-07, after §6.57. **Code commit:** `1e9dc3c8`; this recording commit follows.
+**Measured on Windows 11, node `v24.19.0`:** desktop extension **490 tests — 489 pass, 0 fail,
+1 skip**; root `tsc --build --force`, `tsc -p tsconfig.test.json` and Biome over **440 files** exit 0.
+
+**The defect.** The incoming-changes model named `codehaven.reviewSnapshot` and
+`codehaven.applySnapshot`, and rows carried those verbs, but neither command was contributed or
+registered and the tree attached no command to a row. A person could see Review and Apply and run
+neither.
+
+**What landed.** A row now carries `laneId`, `baseCommit` and `commit`; both commands are in
+`COMMAND_IDS`, the manifest and the exact-command test; a row that offers a verb gets that command
+with the row as its argument. **Review** calls the real review route and refreshes the view. **Apply**
+requires the connected bridge and the person's own lane, calls the bridge's three-way merge, then
+records the result through the real apply route, refreshes, and reports a conflict as a warning with
+its count. A bridge refusal does not call the API; an API refusal after a successful merge says the
+local merge happened but the server refused the record. The shared read now lives in one
+`refreshIncomingChanges` helper used by the open command and both verbs.
+
+**What this does not prove.** No editor has loaded the view on this machine; the editor-hosted e2e
+needs a cached VS Code build (CI/Xvfb is the authority). No human has run a review or an apply: the
+handlers are exercised through fake host, bridge and API seams. The bridge merge has its own suites,
+but the full tree → handler → merge → API → repaint conjunction is not one editor run. Apply still
+uses the same first-lane convention as the incoming read; choosing a person's seat explicitly is not
+a surface.
+
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**Current as of 2026-11-07: §6.57** at `0b998770` (code; recording commit follows): desktop extension
-**481/482 pass** (1 platform skip), real bare-remote transport **7/7**, typecheck and Biome clean.
-**§6.56 at `ce570f5b`:** Studio **221/221**, live stack check **2/2**, smoke **55/0/15**.
+**Current as of 2026-11-07: §6.58** at `1e9dc3c8` (code; recording commit follows): desktop extension
+**489 pass / 1 skip**, typecheck and Biome clean. **§6.57 at `0b998770`:** extension **481/482**,
+real bare-remote transport **7/7**. **§6.56 at `ce570f5b`:** Studio **221/221**, live stack check **2/2**, smoke **55/0/15**.
 **§6.55 at `71f3b824` (pushed):** unit
 **2353 — 2218 pass / 1 fail / 134 skip** without `DATABASE_URL`, **2340 pass / 6 fail / 7 skip** with
 the embedded database; Studio **213/213**; Postgres lane-event live **10/10**; the full integration

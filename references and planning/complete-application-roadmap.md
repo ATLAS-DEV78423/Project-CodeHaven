@@ -132,11 +132,15 @@ The **final MVP** additionally requires CP5 local agents, CP6 Git-backed source 
   caller's own lane; Incoming Changes fetches a missing commit from `codehaven.gitRemote` and retries
   the diff. Desktop extension **481 pass / 1 skip**; real bare-remote transport **7/7**. This is a
   configured remote, not a selected host. See `docs/evidence/2026-11-07-i10-snapshot-transport.md`.
+- **I11 review/apply verbs:** incoming-change rows attach the command they offer; Review calls the real
+  review route, Apply calls the bridge merge then records the result through the real apply route, and
+  a conflict is a warning. Desktop extension **489 pass / 1 skip**. See
+  `docs/evidence/2026-11-07-i11-review-apply.md`.
 - **Verified:** typecheck and Biome (440 files) clean; unit **2353 — 2218 pass / 1 fail / 134 skip** without
   DB and **2340 / 6 / 7** with the embedded database (five missing-`psql` tests, one Windows SIGTERM timing
   case); Postgres lane-event live **10/10**; integration **61/62** (one Windows cleanup `EPERM`, focused
   handshake **12/12**); a real BFF → API → Postgres append/replay of `browser_activity` passed; live stack
-  check **2/2** and smoke-api **55 / 0 / 15**; desktop extension **481 pass / 1 skip** and the real
+  check **2/2** and smoke-api **55 / 0 / 15**; desktop extension **489 pass / 1 skip** and the real
   bare-remote transport **7/7**.
 
 **Still open, in order.**

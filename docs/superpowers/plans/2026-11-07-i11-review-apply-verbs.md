@@ -1,6 +1,7 @@
 # I11 — the incoming-changes verbs actually review and apply
 
-**Status:** in flight, 2026-11-07.
+**Status:** landed, 2026-11-07; code commit `1e9dc3c8`, gate recorded in
+`docs/evidence/2026-11-07-i11-review-apply.md`.
 **Branch:** `cp5.7-lane-manifest`, starting at `9dafa718`.
 **Companions:** `AGENTS.md`, `nextsteps.md` §4, `progress.md` §6.57.
 

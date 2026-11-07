@@ -20,12 +20,13 @@ lanes' snapshots and offers only server-side Review; **Collaborative Workspace**
 presence/activity/members; **Dashboard** reads workspace/session/lane/activity/presence/member/snapshot
 data; **Workspace creation** creates then selects the server-minted id. Studio is **221/221**, root
 typecheck and Biome (440 files) are clean, the live stack check is **2/2**, and smoke-api is
-**55 / 0 / 15**. I10 now gives the snapshot transport a product caller (`0b998770`, committed):
-**Publish Snapshot to Git Remote** creates, pushes, then publishes the caller's lane snapshot;
-Incoming Changes fetches a missing commit once from `codehaven.gitRemote` and retries the diff. Desktop
-extension is **481 pass / 1 skip**; the real bare-remote transport suite is **7/7**. Still unproven: a
-browser rendering these pages against a live API, a human viewing them, a selected Git host (S3b),
-and editor-hosted e2e. §6.55 still holds for the browser-activity layer: Session reads the real
+**55 / 0 / 15**. I10 gives the snapshot transport a product caller (`0b998770`): **Publish Snapshot to
+Git Remote** creates, pushes, then publishes the caller's lane snapshot; Incoming Changes fetches a
+missing commit once from `codehaven.gitRemote` and retries the diff. I11 (`1e9dc3c8`) wires the view's
+**Review** and **Apply** verbs to the real review route and the bridge merge + apply route. Desktop
+extension is **489 pass / 1 skip**; the real bare-remote transport suite is **7/7**. Still unproven: a
+browser/editor rendering these surfaces against a live API, a human running review/apply, a selected
+Git host (S3b), and editor-hosted e2e. §6.55 still holds for the browser-activity layer: Session reads the real
 workspace/session/lane/plan/event routes and paints **Browsing the web**; `browser_activity` is durable
 through OpenCode, Codex, Claude and the fake provider, migration `0020`, the API DTO and Mission
 Control. No real browser-use/Firecrawl run, no human viewing the badge, and no editor-hosted e2e have
@@ -642,7 +643,7 @@ into the four seams that actually block it.
    tool use remain human decisions. Devices remains labelled: no device-list/revoke route exists.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
-every number with its platform), the approval gate at the process port (A.1, A.2, B.1), the API
+every number with its platform), the incoming-changes **Review/Apply** handlers (I11, `1e9dc3c8`), the approval gate at the process port (A.1, A.2, B.1), the API
 composition root and the schema path (D.0, D.1), CP5.5's honesty lane (X.1, X.2), the whole-branch
 review and the checkpoint A bundle, E8.2's launch, producer, seed, durable port, surface and identity
 tasks (B.2, C.1–C.3, D.2–D.3, E.1–E.2, E.2b, P.1), **CP6.3–6.9 (the Git loop, the snapshot
