@@ -1,0 +1,19 @@
+# The VSIX ships one bundled file. Everything else in this package is source,
+# tests, or build scaffolding: `main` in package.json is `./dist/extension.cjs`,
+# and esbuild has already inlined every runtime import into it.
+#
+# Kept on purpose: `dist/extension.cjs` (the entry point), `package.json` (vsce
+# always includes it), and nothing else. The sourcemap is 2.4 MB of source text
+# and is not needed to run the extension — publishing it would ship the source
+# tree this file exists to keep out.
+src/**
+test/**
+node_modules/**
+esbuild.config.mjs
+tsconfig.json
+**/*.tsbuildinfo
+dist/*.map
+# `dist` also holds stale `tsc` output from before the bundle (dist/tsc,
+# dist/bridge-client). Only the entry point ships.
+dist/**
+!dist/extension.cjs
