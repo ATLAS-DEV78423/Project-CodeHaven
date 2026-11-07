@@ -186,6 +186,10 @@ const main = async (): Promise<void> => {
   assertSessionDirectory(sessionDirectory);
   mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
   chmodSync(sessionDirectory, 0o700);
+  // Re-check after create: a symlink planted between the first check and the
+  // mkdir would otherwise pass, because mkdirSync follows it. The second check
+  // sees the created entry with lstat and refuses a link.
+  assertSessionDirectory(sessionDirectory);
   // An explicit `--socket` still wins, so a runbook that names an address keeps working; omitted,
   // the address is the platform's and there is one rule for it rather than one per caller.
   // The default is named only after the directory exists, because it is derived from the

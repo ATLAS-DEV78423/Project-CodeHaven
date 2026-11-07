@@ -19,6 +19,9 @@ const PROBE_TIMEOUT_MS = 2_000;
  * socket still holds: a second bridge on the same directory finds the address in use and refuses to
  * start instead of taking a live bridge's place. It is a hash and not the path itself because the
  * pipe name is world-visible and a session directory is a user's private path.
+ *
+ * The pipe name changes if the directory moves. Move means restart, so a client
+ * never chases a moved bridge.
  */
 export const bridgeEndpoint = (sessionDirectory: string): string => {
   if (process.platform !== "win32") {
@@ -67,12 +70,18 @@ export const probeBridgeAddress = (
   new Promise<AddressProbe>((resolve) => {
     const socket = open(endpoint);
     let timer: NodeJS.Timeout | undefined;
+    let settled = false;
     const settle = (outcome: AddressProbe): void => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       socket.destroy();
       resolve(outcome);
     };
     timer = setTimeout(() => settle("silent"), timeoutMs);
+    timer.unref();
+    socket.setTimeout(timeoutMs);
+    socket.once("timeout", () => settle("silent"));
     socket.once("connect", () => settle("answered"));
     socket.once("error", () => settle("refused"));
   });

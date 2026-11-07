@@ -120,10 +120,13 @@ export const reindex = async (options: ReindexOptions): Promise<ReindexResult> =
     prunedChunks: 0,
   };
 
-  for (const file of [...plan.added, ...plan.modified]) {
+  /** How many file reads run at once. Same bound as the scan batch. */
+  const BATCH = 16;
+
+  const processFile = async (file: (typeof plan.added)[number]): Promise<void> => {
     const absolute = absolutePathOf(root, file.path);
     if (absolute === undefined) {
-      continue;
+      return;
     }
 
     let bytes: Buffer;
@@ -132,7 +135,7 @@ export const reindex = async (options: ReindexOptions): Promise<ReindexResult> =
     } catch {
       // It was readable during the scan and is not now. The row still lands, and
       // the next run sees a difference and tries again.
-      continue;
+      return;
     }
 
     // The scan hashed these bytes once; this is a second read, and a file can
@@ -143,7 +146,7 @@ export const reindex = async (options: ReindexOptions): Promise<ReindexResult> =
     if (sha256(bytes) !== file.contentHash) {
       store.deleteChunks([file.path]);
       searchable.racedFiles += 1;
-      continue;
+      return;
     }
 
     const chunked = chunkFile({ path: file.path, bytes });
@@ -152,13 +155,18 @@ export const reindex = async (options: ReindexOptions): Promise<ReindexResult> =
       // replace is what clears the chunks it had.
       store.replaceChunks(file.path, file.contentHash, [], []);
       searchable.nonTextFiles += 1;
-      continue;
+      return;
     }
 
     store.replaceChunks(file.path, file.contentHash, chunked.chunks, chunked.symbols);
     searchable.chunks += chunked.chunks.length;
     searchable.symbols += chunked.symbols.length;
     searchable.withheldChunks += chunked.withheld.length;
+  };
+
+  const changed = [...plan.added, ...plan.modified];
+  for (let start = 0; start < changed.length; start += BATCH) {
+    await Promise.all(changed.slice(start, start + BATCH).map((file) => processFile(file)));
   }
 
   // Rows before removals' text: a path the index no longer lists is already

@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
 /**
  * One message on its way out.
  *
@@ -137,20 +141,15 @@ export type FileEmailPort = RecordingEmailPort & {
 
 export const createFileEmailPort = (options: { readonly dir: string }): FileEmailPort => {
   const sent: OutgoingEmail[] = [];
-  let counter = 0;
   return {
     sent,
     dir: options.dir,
     send: async (message) => {
       sent.push(message);
-      counter += 1;
-      const { mkdir, writeFile } = await import("node:fs/promises");
-      const { join } = await import("node:path");
       await mkdir(options.dir, { recursive: true });
-      // The index keeps two messages to one address from overwriting each other,
-      // and the address is not in the filename: a directory listing of a
-      // deployment's mail directory should not also be a list of its users.
-      const name = `${String(counter).padStart(4, "0")}.txt`;
+      // A random name: the counter restarted at 0001 each boot and overwrote
+      // the code file from before the restart. The address stays out of the name.
+      const name = `${randomUUID()}.txt`;
       await writeFile(
         join(options.dir, name),
         `To: ${message.to}\nSubject: ${message.subject}\n\n${message.body}\n`,

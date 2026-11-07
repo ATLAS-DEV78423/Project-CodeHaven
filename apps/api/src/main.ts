@@ -142,7 +142,10 @@ const emailPortOf = (env: Readonly<Record<string, string | undefined>>): EmailDe
     return createResendEmailPort({ apiKey, from });
   }
   const dir = env.CODEHAVEN_MAIL_DIR;
-  if (dir !== undefined && dir.trim() !== "") {
+  // File port carries a `sent` array, which `identityPortsOf` refuses in
+  // production. Picking it here in prod would fail later with a confusing
+  // message, so fall through to the recorder and let that refusal fire.
+  if (dir !== undefined && dir.trim() !== "" && env.NODE_ENV !== "production") {
     return createFileEmailPort({ dir });
   }
   return createRecordingEmailPort();
@@ -399,6 +402,19 @@ export const startApi = async (
     // acknowledgement lands in. `service` is the instance built above, so the
     // drain and the producer share one activity port.
     notificationPorts: { service: notificationService, audit: ports.audit },
+    // The message surface's store and the reads that scope it. The service is
+    // built inside `createApiServer` — it signs lane capabilities with the
+    // realtime key, so the composition root passes ports, not a service. Same
+    // instances as the rest of the surface: the lane a capability names is the
+    // lane the coordination routes see, and the announcement of a send rides
+    // the one activity log the notification drain reads.
+    messagePorts: {
+      messages: ports.messages,
+      sessions: ports.collaboration.sessions,
+      lanes: ports.collaboration.lanes,
+      memberships: ports.memberships,
+      activity: ports.activity,
+    },
     // Absent means the auth routes answer `unsupported`, which is the server's
     // own rule: an account with no credential store, or a code with no key,
     // must not half-register.

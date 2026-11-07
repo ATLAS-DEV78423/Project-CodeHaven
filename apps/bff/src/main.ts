@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { createApiIdentity } from "./identity.ts";
@@ -30,6 +31,8 @@ const origin = process.env.BFF_ORIGIN ?? "http://127.0.0.1:4300";
  */
 const apiOrigin = required("API_ORIGIN");
 
+const staticDir = process.env.WEB_DIST ?? fileURLToPath(new URL("../../web/dist", import.meta.url));
+
 const config: BffConfig = {
   apiOrigin,
   origin,
@@ -37,8 +40,14 @@ const config: BffConfig = {
   secureCookies: origin.startsWith("https://"),
   // `apps/web/dist`. `import.meta.url`, not a relative path: this file is run
   // from the repo root, so a relative path would resolve against the wrong place.
-  staticDir: process.env.WEB_DIST ?? fileURLToPath(new URL("../../web/dist", import.meta.url)),
+  staticDir,
 };
+
+// An explicit `WEB_DIST` that does not exist is a config typo, not an empty app.
+// Fail at start. The default path may be absent before `apps/web` is built.
+if (process.env.WEB_DIST !== undefined && process.env.WEB_DIST.trim() !== "" && !existsSync(staticDir)) {
+  throw new Error("the WEB_DIST directory does not exist");
+}
 
 /**
  * The provider hand-off, when both halves are configured.
@@ -73,7 +82,17 @@ const identity = createApiIdentity({
   ...(federationKey === undefined ? {} : { federationKey }),
 });
 
-const port = Number(process.env.BFF_PORT ?? 4300);
+const portOf = (): number => {
+  const raw = process.env.BFF_PORT;
+  if (raw === undefined || raw.trim() === "") return 4300;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error("the BFF_PORT environment variable is not a port number");
+  }
+  return port;
+};
+
+const port = portOf();
 
 createServer(
   createBffHandler({ config, identity, ...(provider === undefined ? {} : { provider }) }),

@@ -60,15 +60,31 @@ describe("the file channel", () => {
     const names = (await readdir(dir)).sort();
     // Two messages to one address must not overwrite each other, and a listing
     // of the directory must not also be a list of the deployment's users.
-    assert.deepEqual(names, ["0001.txt", "0002.txt"]);
+    assert.equal(names.length, 2);
+    assert.equal(new Set(names).size, 2);
+    assert.equal(names.every((name) => name.endsWith(".txt")), true);
     assert.equal(
       names.some((name) => name.includes("codehaven.dev")),
       false,
     );
 
-    const first = await readFile(join(dir, "0001.txt"), "utf8");
-    assert.equal(first.includes("To: dev@codehaven.dev"), true);
-    assert.equal(first.includes("123456"), true);
+    const bodies = await Promise.all(names.map((name) => readFile(join(dir, name), "utf8")));
+    const first = bodies.find((body) => body.includes("To: dev@codehaven.dev"));
+    assert.equal(first !== undefined, true);
+    assert.equal(first?.includes("123456"), true);
+  });
+
+  it("does not overwrite earlier files after a restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codehaven-mail-"));
+    const before = createFileEmailPort({ dir });
+    await before.send(MESSAGE);
+    // A new port on the same dir is a restart. Names must not collide.
+    const after = createFileEmailPort({ dir });
+    await after.send({ ...MESSAGE, to: "second@codehaven.dev" });
+
+    const names = (await readdir(dir)).sort();
+    assert.equal(names.length, 2);
+    assert.equal(new Set(names).size, 2);
   });
 
   it("is refused in production, because a file is not an inbox", () => {

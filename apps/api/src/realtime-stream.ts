@@ -289,6 +289,9 @@ export const createRealtimeStream = (options: RealtimeStreamOptions): RealtimeSt
     // leaked poll per disconnect is a slow leak in a process that never restarts.
     request.on("close", () => stop());
     request.on("error", () => stop());
+    // `close` on the request does not always fire on every platform. The
+    // response closing is the same hang-up from the other side.
+    response.on("close", () => stop());
 
     // The backlog goes out immediately rather than after one poll interval: a
     // client that reconnects with a cursor should not wait to be caught up.
