@@ -1,1 +1,1 @@
-pnpm 12 workspaces with ESM modules (`"type": "module"`), TypeScript 6 project references for cross-package builds, Biome 2 for lint/format, and Node.js built-in test runner; requires Node ≥ 26.7.0.
+pnpm 12.14.0 workspace with Node >=26.7.0; TypeScript 6.0.3 configured for ESM/NodeNext with composite projects and declaration emission; Biome 2.5.15 for formatting and linting; embedded-postgres and @vscode/test-electron as dev dependencies for integration/live tests.

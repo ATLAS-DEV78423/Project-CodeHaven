@@ -12,6 +12,7 @@ import {
   LANE_EVENT_PAGE_LIMIT,
   type LaneEventRecord,
   type LaneId,
+  laneCapabilityResultSchema,
   laneIdSchema,
   laneWorktreeMetadataSchema,
   type MemoryAnchor,
@@ -24,6 +25,9 @@ import {
   memoryIdSchema,
   memoryKindSchema,
   memoryScopeSchema,
+  messageListResultSchema,
+  messageReceiptResultSchema,
+  messageSendResultSchema,
   NOTIFICATION_PAGE_LIMIT,
   type NotificationId,
   notificationIdSchema,
@@ -80,21 +84,30 @@ import { createArgon2Hasher } from "./credentials/password.ts";
 import { type ApiError, apiError, unauthorized } from "./errors.ts";
 import { type CreatedInvitation, createInvitationService } from "./invitations.ts";
 import { createLaneEventService, type LaneEventRejection } from "./lane-events.ts";
+import {
+  createMessageService,
+  type MessageCaller,
+  type MessageRejection,
+} from "./messages.ts";
 import { authenticate } from "./middleware/authenticate.ts";
 import { DRAIN_LIMIT, type NotificationService } from "./notifications.ts";
 import type {
   AccountPorts,
+  ActivityPort,
   AuditPort,
   CommentPorts,
   InvitationId,
   InvitationPort,
   LaneEventPorts,
+  LanePort,
   MembershipPort,
   MembershipWritePort,
   MemoryPorts,
   MemoryStoreRejection,
+  MessagePort,
   PresencePorts,
   RepositoryLinkPort,
+  SessionPort,
   SessionPorts,
   SnapshotPorts,
   StoredActivityEvent,
@@ -152,6 +165,26 @@ export type InvitationPorts = {
 export type NotificationPorts = {
   readonly service: NotificationService;
   readonly audit: AuditPort;
+};
+
+/**
+ * The ports the message surface (I7) needs.
+ *
+ * The group carries the stores rather than a built service, unlike the
+ * notification group, because the message service signs lane capabilities:
+ * the secret and the clock are the server's, so the service is built once
+ * inside `createApiServer` and no caller can hand in a service signed with a
+ * different key. `sessions` travels with the group because a message lives in
+ * a session — the composition root wires the same instance the coordination
+ * surface uses, and a future session-addressed check must not need a second
+ * store to be introduced at the call site.
+ */
+export type MessagePorts = {
+  readonly messages: MessagePort;
+  readonly sessions: SessionPort;
+  readonly lanes: LanePort;
+  readonly memberships: MembershipPort;
+  readonly activity: ActivityPort;
 };
 
 /**
@@ -282,6 +315,18 @@ const ACTIVITY_SEQUENCE_MESSAGE = "the event sequence is not the next one in thi
  * acknowledgement it cannot store.
  */
 const NOTIFICATION_UNSUPPORTED_MESSAGE = "notifications are not available on this server";
+
+/**
+ * The message messages (I7).
+ *
+ * `MESSAGE_STATE_MESSAGE` covers every status that cannot move — backwards,
+ * repeated, and expired — with one honest answer: the row is not where the
+ * caller asked to move it from. Which of the three it is cannot be said
+ * without describing a message the caller may not own.
+ */
+const MESSAGES_UNSUPPORTED_MESSAGE = "messages are not available on this server";
+const MESSAGE_INVALID_MESSAGE = "the message request is not valid";
+const MESSAGE_STATE_MESSAGE = "the message state does not allow this change";
 
 /**
  * The one message a server with no realtime secret produces.
@@ -449,6 +494,16 @@ export type ApiServerOptions = {
    * the drain and the memory route's producer share one activity port.
    */
   readonly notificationPorts?: NotificationPorts;
+  /**
+   * The message surface (I7).
+   *
+   * Optional like the others: a deployment without migration 0019 answers
+   * `unsupported` rather than accepting a message it cannot store. A server
+   * with the ports but no `realtimeSecret` also answers `unsupported`: the
+   * capability is a signed credential, and a signer with no key would mint
+   * tokens it cannot check.
+   */
+  readonly messagePorts?: MessagePorts;
   /**
    * The bounded progressive delay a refused credential sign-in sleeps.
    *
@@ -1492,6 +1547,20 @@ const WORKSPACE_NOTIFICATION_TAIL = new RegExp(
 );
 
 /**
+ * The message routes (I7).
+ *
+ * One tail for the collection and the receipt: `receipt` is a literal segment,
+ * not an id, so the optional group cannot be read as a message whose id is the
+ * word "receipt". The capability tail is separate because it addresses a lane,
+ * not the collection: a person mints it under the lane's id, and the minted
+ * token then addresses the message routes by header.
+ */
+const WORKSPACE_MESSAGES_TAIL = new RegExp(`^(${UUID_SEGMENT})/messages(?:/(receipt))?$`);
+const WORKSPACE_LANE_CAPABILITY_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/capability$`,
+);
+
+/**
  * The memory routes.
  *
  * A workspace-level resource, like presence and activity: a memory may be
@@ -1701,6 +1770,7 @@ const laneEventDto = (event: LaneEventRecord): JsonObject => ({
   occurredAt: event.occurredAt,
   recordedAt: event.recordedAt,
   ...(event.detail === undefined ? {} : { detail: event.detail }),
+  ...(event.browserActivity === undefined ? {} : { browserActivity: event.browserActivity }),
   ...(event.changedPaths === undefined ? {} : { changedPaths: event.changedPaths }),
 });
 
@@ -2239,7 +2309,29 @@ const activityError = (reason: ActivityRejection, expected?: number): ApiError =
   }
 };
 
-/** The dependency body: `{ stepId, dependsOnStepId }`, for both add and remove. */ const parseDependencyBody =
+/**
+ * A message refusal, as a wire error.
+ *
+ * One fixed sentence per reason and nothing else: the reason codes are
+ * `forbidden`, `not_found`, `invalid` and `conflict`, and the detail of which
+ * message, which lane or which body tripped the rule is exactly what a caller
+ * must not be able to read out of an error.
+ */
+const messageError = (reason: MessageRejection): ApiError => {
+  switch (reason) {
+    case "forbidden":
+      return apiError("forbidden", FORBIDDEN_MESSAGE);
+    case "not_found":
+      return apiError("not_found", NOT_FOUND_MESSAGE);
+    case "invalid":
+      return apiError("invalid_request", MESSAGE_INVALID_MESSAGE);
+    case "conflict":
+      return apiError("conflict", MESSAGE_STATE_MESSAGE);
+  }
+};
+
+/**
+ * The dependency body: `{ stepId, dependsOnStepId }`, for both add and remove. */ const parseDependencyBody =
   (value: unknown): { stepId: PlanStepId; dependsOnStepId: PlanStepId } | undefined => {
     const record = asRecord(value, ["stepId", "dependsOnStepId"]);
     if (record === undefined) {
@@ -2368,6 +2460,25 @@ const matchRoute = (method: string, path: string): MatchedRoute => {
             id: notifications[1],
             params: { notificationId: notifications[2] },
           };
+    }
+
+    const messages = WORKSPACE_MESSAGES_TAIL.exec(tail);
+    if (messages?.[1] !== undefined) {
+      // The receipt is the only member with the second segment, and it names
+      // a different route: a collection key here would answer a list to a
+      // `POST .../messages/receipt`.
+      return messages[2] === undefined
+        ? { key: `${method} /v1/workspaces/:id/messages`, id: messages[1] }
+        : { key: `${method} /v1/workspaces/:id/messages/receipt`, id: messages[1] };
+    }
+
+    const laneCapability = WORKSPACE_LANE_CAPABILITY_TAIL.exec(tail);
+    if (laneCapability?.[1] !== undefined && laneCapability[2] !== undefined) {
+      return {
+        key: `${method} /v1/workspaces/:id/lanes/:laneId/capability`,
+        id: laneCapability[1],
+        params: { laneId: laneCapability[2] },
+      };
     }
 
     const memoryAgentStart = WORKSPACE_MEMORY_AGENT_START_TAIL.exec(tail);
@@ -2673,6 +2784,25 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           service: notificationPorts.service,
           audit: createAuditRecorder({ port: notificationPorts.audit, now, nextId }),
         };
+
+  // The message service is built here rather than arriving built like the
+  // notification consumer, because it signs lane capabilities: the secret is
+  // the deployment's realtime key and the clock is the server's, and a service
+  // minted beside a different key would verify against nothing. Without a
+  // secret the group is inert — an unsigned capability is a forgeable one.
+  const messagePorts = options.messagePorts;
+  const messageServices =
+    messagePorts === undefined || realtimeSecret === undefined
+      ? undefined
+      : createMessageService({
+          messages: messagePorts.messages,
+          activity: messagePorts.activity,
+          memberships: messagePorts.memberships,
+          lanes: messagePorts.lanes,
+          secret: realtimeSecret,
+          now,
+          nextId,
+        });
 
   // The stream needs the log to read and the membership store to re-check. It
   // also needs the signing key, because the only credential it accepts is a
@@ -3018,6 +3148,75 @@ export const createApiServer = (options: ApiServerOptions): Server => {
       service: notificationServices.service,
       audit: notificationServices.audit,
       actorUserId: auth.actor.userId,
+      workspaceId,
+    };
+  };
+
+  /**
+   * The preamble the three message routes share.
+   *
+   * It resolves WHO is asking but does not authorize WHAT they may do: the
+   * service authorizes a person against the live membership and a lane against
+   * the lane's continued existence, and a second copy of either rule here is
+   * how the two drift apart.
+   *
+   * The two credential kinds never mix. `X-Codehaven-lane-capability` speaks
+   * for a lane and only a lane; a person's token is in `Authorization` alone.
+   * When the capability header is present it is the credential this route
+   * answers to — falling through to the bearer token on a failed capability
+   * would let one lane's refusal be answered with another caller's authority.
+   * A rejected capability leaves through the same fixed `forbidden` whichever
+   * check failed (a bad signature, a lapsed expiry, a foreign workspace, a
+   * deleted lane), and the path's workspace, not the token's claim, is what
+   * the credential is checked against: a capability does not get to move the
+   * URL it is presented at.
+   */
+  const messageCaller = async (
+    request: IncomingMessage,
+    matched: MatchedRoute,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly service: NonNullable<typeof messageServices>;
+        readonly caller: MessageCaller;
+        readonly workspaceId: WorkspaceId;
+      }
+    | { readonly ok: false; readonly response: ApiError }
+  > => {
+    if (messageServices === undefined) {
+      return {
+        ok: false,
+        response: apiError("unsupported", MESSAGES_UNSUPPORTED_MESSAGE),
+      };
+    }
+    const workspaceId = workspaceIdOf(matched.id);
+    if (workspaceId === undefined) {
+      return {
+        ok: false,
+        response: apiError("invalid_request", "the workspace id is not valid"),
+      };
+    }
+    const header = request.headers["x-codehaven-lane-capability"];
+    if (typeof header === "string" && header.length > 0) {
+      const verified = await messageServices.verifyCapability({ token: header, workspaceId });
+      if (!verified.ok) {
+        return { ok: false, response: apiError("forbidden", FORBIDDEN_MESSAGE) };
+      }
+      return {
+        ok: true,
+        service: messageServices,
+        caller: { kind: "lane", laneId: verified.laneId },
+        workspaceId,
+      };
+    }
+    const auth = await authenticateRequest(request);
+    if (!auth.ok) {
+      return { ok: false, response: auth.response };
+    }
+    return {
+      ok: true,
+      service: messageServices,
+      caller: { kind: "person", userId: auth.actor.userId },
       workspaceId,
     };
   };
@@ -5090,6 +5289,123 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           200,
           notificationReadResultSchema.parse({ notification: notificationDto(result.value) }),
         );
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/messages": {
+        const caller = await messageCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", MESSAGE_INVALID_MESSAGE));
+          return;
+        }
+        // The payload travels unparsed. The service is where the contract is
+        // validated, so the route holds no rule of its own — and a rejected
+        // value leaves through the one fixed sentence, never echoed.
+        const result = await caller.service.send({
+          caller: caller.caller,
+          workspaceId: caller.workspaceId,
+          payload: body.value,
+        });
+        if (!result.ok) {
+          sendError(response, messageError(result.reason));
+          return;
+        }
+        // `201` on the dedupe path too: what the caller asked for exists, and
+        // a retry that saw `409` would be pushed into a second code path for
+        // the outcome the key exists to make identical.
+        sendJson(response, 201, messageSendResultSchema.parse(result.value));
+        return;
+      }
+
+      case "GET /v1/workspaces/:id/messages": {
+        const caller = await messageCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const query = queryOf(request);
+        const sessionId = query.get("sessionId");
+        const laneId = query.get("laneId");
+        const limit = query.get("limit");
+        // The names the query may carry, and only these; the service's
+        // strict schema is what refuses an unknown one, and an unparseable
+        // `limit` reaches it as `NaN` and is refused the same way.
+        const result = await caller.service.list({
+          caller: caller.caller,
+          workspaceId: caller.workspaceId,
+          query: {
+            ...(sessionId === null || sessionId === "" ? {} : { sessionId }),
+            ...(laneId === null || laneId === "" ? {} : { laneId }),
+            ...(limit === null || limit === "" ? {} : { limit: Number(limit) }),
+          },
+        });
+        if (!result.ok) {
+          sendError(response, messageError(result.reason));
+          return;
+        }
+        sendJson(response, 200, messageListResultSchema.parse(result.value));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/messages/receipt": {
+        const caller = await messageCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", MESSAGE_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.receipt({
+          caller: caller.caller,
+          workspaceId: caller.workspaceId,
+          payload: body.value,
+        });
+        if (!result.ok) {
+          sendError(response, messageError(result.reason));
+          return;
+        }
+        sendJson(response, 200, messageReceiptResultSchema.parse(result.value));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/lanes/:laneId/capability": {
+        if (messageServices === undefined) {
+          sendError(response, apiError("unsupported", MESSAGES_UNSUPPORTED_MESSAGE));
+          return;
+        }
+        // A person only. The header the message routes read is deliberately
+        // not consulted here: a lane that could mint a capability could mint
+        // one for ANOTHER lane, which is the escalation the capability exists
+        // to prevent.
+        const auth = await authenticateRequest(request);
+        if (!auth.ok) {
+          sendError(response, auth.response);
+          return;
+        }
+        const workspaceId = workspaceIdOf(matched.id);
+        const laneId = laneIdOf(matched);
+        if (workspaceId === undefined || laneId === undefined) {
+          sendError(response, apiError("invalid_request", "the lane id is not valid"));
+          return;
+        }
+        const result = await messageServices.mintCapability({
+          actorUserId: auth.actor.userId,
+          workspaceId,
+          laneId,
+        });
+        if (!result.ok) {
+          sendError(response, messageError(result.reason));
+          return;
+        }
+        sendJson(response, 201, laneCapabilityResultSchema.parse(result.value));
         return;
       }
 

@@ -32,8 +32,9 @@ import type { SnapshotMetadata } from "@codehaven/contracts";
  * absent, and offering `apply` for a commit this disk does not have would be
  * offering a merge that cannot run. So a row offers `apply` only when a diff was
  * actually computed, and otherwise carries one sentence saying why — the
- * commit is not local, the bridge is not running, the repository would not
- * answer, or nobody asked.
+ * commit is not local, the bridge is not running, this machine has no folder
+ * open, the bridge holds no approved root for the one it has, the repository
+ * would not answer, or nobody asked.
  */
 
 /** The two things a person may do with an incoming snapshot. */
@@ -69,7 +70,12 @@ export type IncomingChangeDiff =
     }
   | {
       readonly kind: "absent";
-      readonly why: "commit_not_local" | "bridge_unavailable" | "git_failed";
+      readonly why:
+        | "commit_not_local"
+        | "bridge_unavailable"
+        | "git_failed"
+        | "no_folder_open"
+        | "no_matching_workspace";
     }
   | IncomingChangePreview;
 
@@ -95,6 +101,14 @@ export type IncomingChangePreview = {
  * merge would do — and a union in one field could hold only one of them.
  */
 export type IncomingChangeDiffReading = Exclude<IncomingChangeDiff, IncomingChangePreview>;
+
+/**
+ * A diff this machine could not read, and the reason it may give.
+ *
+ * Named once, because `blockedFor` picks a sentence out of it and the read
+ * builds it: a vocabulary spelled out in two places is a vocabulary that drifts.
+ */
+type AbsentDiff = Extract<IncomingChangeDiff, { readonly kind: "absent" }>;
 
 /**
  * One row of the view.
@@ -212,6 +226,19 @@ const BLOCKED_SELF_REVIEW = "Only another member can review your snapshot.";
 const BLOCKED_COMMIT_NOT_LOCAL =
   "Apply is unavailable: this snapshot's commit is not on this machine.";
 const BLOCKED_BRIDGE = "Apply needs the local bridge, which is not running.";
+/**
+ * The two configuration facts that are not "the bridge is down".
+ *
+ * A bridge that is running but holds no approved root for this folder, and a
+ * machine with no folder open at all, send the person to two different places;
+ * `BLOCKED_BRIDGE` would send both of them to start something already started.
+ * Both sentences name the configuration fact and the action, and neither a root
+ * path nor a workspace id — a path can be a secret, and a refused path must not
+ * appear on the surface either (§5.3).
+ */
+const BLOCKED_NO_FOLDER_OPEN = "Apply is unavailable: no workspace folder is open in the editor.";
+const BLOCKED_NO_MATCHING_WORKSPACE =
+  "Apply is unavailable: the local bridge has no approved workspace for this folder. Start the bridge against this folder, then try again.";
 const BLOCKED_GIT = "Apply is unavailable: the local repository could not be read.";
 const BLOCKED_UNREAD = "Apply is unavailable: this machine could not read the snapshot's changes.";
 const BLOCKED_STALE_BASE = "This snapshot's base is not in your lane; applying it would be refused";
@@ -254,12 +281,16 @@ interface Decision {
 }
 
 /** The sentence an absent diff implies, in the bridge's own vocabulary. */
-const blockedFor = (why: "commit_not_local" | "bridge_unavailable" | "git_failed"): string => {
+const blockedFor = (why: AbsentDiff["why"]): string => {
   switch (why) {
     case "commit_not_local":
       return BLOCKED_COMMIT_NOT_LOCAL;
     case "bridge_unavailable":
       return BLOCKED_BRIDGE;
+    case "no_folder_open":
+      return BLOCKED_NO_FOLDER_OPEN;
+    case "no_matching_workspace":
+      return BLOCKED_NO_MATCHING_WORKSPACE;
     case "git_failed":
       return BLOCKED_GIT;
   }
@@ -325,10 +356,10 @@ const decide = (
             conflictInMyLane: false,
           };
     case "reviewed": {
-      // Four absences, four sentences, and one presence: only a diff this
-      // machine actually read may be applied. A stale base is its own absence:
-      // apply would refuse it, so the row must not offer apply and must not
-      // claim the merge is clean either.
+      // Every absence has its own sentence, and only one presence: only a diff
+      // this machine actually read may be applied. A stale base is its own
+      // absence: apply would refuse it, so the row must not offer apply and must
+      // not claim the merge is clean either.
       const blocked =
         preview?.resultCode === "stale_base"
           ? BLOCKED_STALE_BASE

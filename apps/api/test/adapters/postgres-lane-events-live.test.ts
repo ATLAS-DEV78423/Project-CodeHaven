@@ -425,6 +425,49 @@ test("an appended lane event survives a reconnect, cursor and content intact", {
   assert.equal(await laneEventRows(scope), 1, "the row exists in the table, not only in the port");
 });
 
+test("browser activity round-trips durably and requires a phase", {
+  skip: SKIP_REASON,
+}, async () => {
+  const scope = await seedLane();
+  const envelope = laneEventEnvelopeSchema.parse({
+    ...envelopeFor({ runId: randomUUID() as RunId, runSequence: 1 }),
+    type: "browser_activity",
+    browserActivity: "started",
+  });
+  const appended = await ports().laneEvents.append({ ...scope, envelope });
+  assert.equal(appended?.status, "appended");
+  const replay = await ports().laneEvents.replay({
+    workspaceId: scope.workspaceId,
+    laneId: scope.laneId,
+    after: 0,
+    limit: 10,
+  });
+  assert.equal(replay.events.length, 1);
+  assert.equal(replay.events[0]?.type, "browser_activity");
+  assert.equal(replay.events[0]?.browserActivity, "started");
+  assert.deepEqual(
+    await ports().laneEvents.append({
+      ...scope,
+      envelope: { ...envelope, browserActivity: "finished" },
+    }),
+    { status: "conflict", reason: "event_id_reused" },
+    "retry comparison includes the persisted browser phase",
+  );
+
+  await assert.rejects(
+    inWorkspace(scope.workspaceId, async (client) => {
+      await client.query(
+        `insert into lane_events
+           (id, workspace_id, session_id, lane_id, event_id, run_id, run_sequence, lane_sequence,
+            type, agent_state, occurred_at)
+         values ($1, $2, $3, $4, $5, $6, 2, 2, 'browser_activity', 'running', $7)`,
+        [randomUUID(), scope.workspaceId, scope.sessionId, scope.laneId, randomUUID(), randomUUID(), OCCURRED_AT],
+      );
+    }),
+    /check constraint/i,
+  );
+});
+
 test("the same event id twice stores one row and returns the original sequence", {
   skip: SKIP_REASON,
 }, async () => {

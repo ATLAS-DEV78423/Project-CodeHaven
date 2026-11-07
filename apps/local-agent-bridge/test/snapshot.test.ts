@@ -41,7 +41,6 @@ const lane = (root: string, baseCommit: string) =>
     workspaceId: WORKSPACE,
     sessionId: SESSION,
     laneId: LANE,
-    label: "lane-one",
     baseCommit,
   });
 

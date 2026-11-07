@@ -125,6 +125,7 @@ const createFakeClient = (
 ) => {
   const sent: { readonly memoriesPath?: string; readonly agentStartBody?: unknown } = {};
   const client: ApiClient = {
+    baseUrl: "https://api.codehaven.test",
     signIn: async () => ({ ok: false, failure: { kind: "invalid", message: "unused" } }),
     me: async () => ({ ok: false, failure: { kind: "invalid", message: "unused" } }),
     selectWorkspace: async () => ({ ok: false, failure: { kind: "invalid", message: "unused" } }),
@@ -150,6 +151,12 @@ const createFakeClient = (
       const removed = (body as { readonly removedMemoryIds?: readonly string[] }).removedMemoryIds;
       return { ok: true, value: serverPackage(removed) };
     },
+    // The lane run's linked-repository read is not part of the preview flow; the
+    // stub exists so the fake satisfies the client the shell is handed.
+    readWorkspaceRepository: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
     attachLaneWorktree: async () => ({
       ok: false,
       failure: { kind: "invalid", message: "unused" },
@@ -183,6 +190,12 @@ const createFakeClient = (
       failure: { kind: "invalid", message: "unused" },
     }),
     mintRealtimeTicket: async () => ({
+      ok: false,
+      failure: { kind: "unsupported", message: "unused" },
+    }),
+    // The preview flow never mints a lane capability; the stub exists so the
+    // fake satisfies the client the shell is handed.
+    mintLaneCapability: async () => ({
       ok: false,
       failure: { kind: "unsupported", message: "unused" },
     }),

@@ -878,7 +878,7 @@ test("Git/worktree commands have strict bridge request payloads", () => {
     bridgeRequestSchema.safeParse({
       id: "r1",
       command: "git.worktree.create",
-      payload: { ...common, label: "lane-one" },
+      payload: common,
     }).success,
     true,
   );
@@ -899,9 +899,14 @@ test("Git/worktree commands have strict bridge request payloads", () => {
     true,
   );
   assert.equal(gitDiffPayloadSchema.safeParse({ ...common, prompt: "secret" }).success, false);
+  // A caller label is refused on the wire, not read and then overridden: the
+  // bridge derives the label and `listWorktrees` reconstructs it from the path.
   assert.equal(
-    worktreeCreatePayloadSchema.safeParse({ ...common, label: "lane-one", stderr: "secret" })
-      .success,
+    worktreeCreatePayloadSchema.safeParse({ ...common, label: "lane-one" }).success,
+    false,
+  );
+  assert.equal(
+    worktreeCreatePayloadSchema.safeParse({ ...common, stderr: "secret" }).success,
     false,
   );
   assert.equal(

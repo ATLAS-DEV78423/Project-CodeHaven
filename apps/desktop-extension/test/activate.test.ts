@@ -12,8 +12,10 @@ import type {
   AgentLaunchResult,
   AgentStopResult,
   BridgeAgentEvent,
+  BridgeWorkspace,
   GitDiffPayload,
   GitDiffResult,
+  GitIdentityResult,
   GitMergePreviewPayload,
   GitMergePreviewResult,
   IndexHit,
@@ -23,6 +25,7 @@ import type {
   ProviderId,
   SnapshotMetadata,
   UserId,
+  WorkspaceId,
   WorktreeCreatePayload,
   WorktreeCreateResult,
   WorktreeListResult,
@@ -37,10 +40,12 @@ import type {
   ApiRealtimeTicket,
   ApiResult,
   ApiSession,
+  ApiWorkspaceRepository,
   JoinLaneRequest,
 } from "../src/session/api-client.ts";
 import type { ContextPreviewPresentation } from "../src/session/context-preview.ts";
 import { CREDENTIAL_KEY, type SecretStore } from "../src/session/credential.ts";
+import { REPOSITORY_REFUSED } from "../src/session/lane-run.ts";
 import type { LaunchApprovalPresentation } from "../src/session/launch-approval.ts";
 import { activateShell } from "../src/shell/activate.ts";
 import { COMMAND_IDS } from "../src/shell/commands.ts";
@@ -105,9 +110,13 @@ const createFakeHost = (
   const excludedIds: string[] = [];
   const exclusionsWritten: string[][] = [];
   const storagePaths: string[] = [];
+  // The open folders, held by the fake rather than read from the options, so a
+  // test can close the workspace between two commands: a lane start asks the
+  // host again, and a folder that is gone is a refusal, not a stale value.
+  const folders = [...(options.folders ?? ["/home/ada/project"])];
 
   const host: ShellHost = {
-    workspaceFolders: () => options.folders ?? ["/home/ada/project"],
+    workspaceFolders: () => folders,
     isWorkspaceTrusted: () => trusted,
     onWorkspaceTrustGranted: (listener) => {
       trustListeners.push(listener);
@@ -202,6 +211,22 @@ const createFakeHost = (
     exclusionsWritten,
     storagePaths,
     trustListenerCount: () => trustListeners.length,
+    /** The person closed every workspace folder the editor had open. */
+    closeWorkspaceFolders: () => {
+      folders.length = 0;
+    },
+    /**
+     * The person opened another folder, and the editor put it first.
+     *
+     * The previewed folder stays open — this is a reorder, not a close — so the
+     * only thing that changed is which folder a lane start would run in. That is
+     * the hole the shell's own guard exists for, and nothing else refuses it:
+     * a test using this approves the new folder on the bridge as well, so a run
+     * that got past the guard would go on to join and create.
+     */
+    openFolderFirst: (folder: string) => {
+      folders.unshift(folder);
+    },
     grantTrust: () => {
       trusted = true;
       for (const listener of [...trustListeners]) {
@@ -244,29 +269,120 @@ const createFakeHost = (
 const WORKTREE_PATH = "/home/ada/.codehaven/worktrees/lane";
 
 /**
+ * The workspace id the fake bridge publishes for the open folder.
+ *
+ * Deliberately a different string from the tenant's `WORKSPACE`: the bridge
+ * mints its own UUID for each approved root, and a start that handed the
+ * tenant's id to the bridge would be caught by every id recorded below.
+ */
+const BRIDGE_WORKSPACE = "55555555-5555-5555-8555-555555555555" as WorkspaceId;
+
+/** The root the fake bridge publishes — the folder the fake host reports open. */
+const BRIDGE_ROOT = "/home/ada/project";
+
+/**
+ * A second approved root, holding a second checkout of the same repository.
+ *
+ * The bridge publishes an approval for it under its own id, so a lane start that
+ * reached the resolver would find one for this folder too, and the repository
+ * check would pass: the same repository is checked out in both. The only thing
+ * that can stop such a run is that this folder is not the one the preview
+ * indexed — which is the shell's guard and nothing else's.
+ */
+const OTHER_ROOT = "/home/ada/other-checkout";
+const OTHER_BRIDGE_WORKSPACE = "88888888-8888-4888-8888-888888888888" as WorkspaceId;
+
+/**
+ * The repository the workspace is linked to, as the two sides of the check see it.
+ *
+ * `github.com/acme/api` is the canonical form the contract's schema accepts —
+ * host/path, no scheme, no `.git` — and both the stored link and a `ready`
+ * identity carry it by schema, so the run's comparison is plain equality and
+ * this file writes no third normalizer (AGENTS.md §5.1). The defaults below let
+ * every other lane-start flow through that check without scripting it: what a
+ * test scripts is the refusal, not the pass.
+ */
+const LINKED: ApiWorkspaceRepository = { remoteUrl: "github.com/acme/api", defaultBranch: "main" };
+const OTHER_REMOTE = "github.com/acme/other";
+
+const readyIdentity = (remoteUrl: string): GitIdentityResult => ({
+  workspaceId: BRIDGE_WORKSPACE,
+  identity: {
+    state: "ready",
+    remoteUrl,
+    defaultBranch: "main",
+    headCommit: "0123456789abcdef0123456789abcdef01234567",
+    remotes: [{ name: "origin", url: remoteUrl }],
+  },
+});
+
+/**
  * A client the fake connect opens, and the flag that says it was closed.
  *
  * The transport is also the bridge: a lane start creates and lists a worktree
  * through it, and the incoming-changes read asks it what a snapshot's two
  * commits do to this repository, so the fake answers the same commands the real
  * one does. The ids are echoed from the request, because the shell chooses them.
+ *
+ * The three calls a lane start makes — create, list, launch — record the
+ * workspace id they were addressed by, so a test can prove the bridge was
+ * addressed by a bridge id. The incoming-changes read's git calls are not
+ * recorded here: Task 1b's own suite (`incoming-changes-read.test.ts`) proves
+ * that read addresses the bridge by the bridge id, and the ids this fake
+ * publishes are what its resolved call reads back.
  */
-const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => {
+const createFakeClient = (
+  script: {
+    readonly createFailure?: boolean;
+    /** What `listWorkspaces` publishes. Default: the open folder's own root. */
+    readonly bridgeWorkspaces?: readonly BridgeWorkspace[];
+    /**
+     * Hold `listWorkspaces` until the test releases it.
+     *
+     * A lane start awaits that one request, so a gate here is how the branch
+     * where the extension goes away mid-flight is reached: an answer that
+     * resolves at once leaves the await unreachable for a test.
+     */
+    readonly gateWorkspaceList?: boolean;
+    /**
+     * What `git.identity` answers for the folder the run is starting in.
+     *
+     * Default: a `ready` checkout of `LINKED`, the repository the workspace is
+     * linked to — so a test that is not about the repository check passes it
+     * without scripting it. A `remoteUrl` of `OTHER_REMOTE` is the checkout that
+     * belongs to a different repository, and the run refuses on it.
+     */
+    readonly identity?: GitIdentityResult;
+  } = {},
+) => {
   let closed = false;
   let created: WorktreeCreateResult | undefined;
   let createCalls = 0;
   let listCalls = 0;
   let diffCalls = 0;
   let previewCalls = 0;
+  let workspaceListCalls = 0;
+  const workspaceListGate = script.gateWorkspaceList === true ? defer() : undefined;
   const launched: Array<{ executable: string; args: string[]; cwd: string }> = [];
+  const bridgeWorkspaceIds: string[] = [];
   const listeners = new Set<(event: BridgeAgentEvent) => void>();
   return {
     client: {
       close: () => {
         closed = true;
       },
+      // The handshake's workspace list: which roots this bridge was started
+      // with, and the id it minted for each.
+      listWorkspaces: async (): Promise<BridgeWorkspace[]> => {
+        workspaceListCalls += 1;
+        await workspaceListGate?.promise;
+        return [
+          ...(script.bridgeWorkspaces ?? [{ workspaceId: BRIDGE_WORKSPACE, root: BRIDGE_ROOT }]),
+        ];
+      },
       createWorktree: async (input: WorktreeCreatePayload): Promise<WorktreeCreateResult> => {
         createCalls += 1;
+        bridgeWorkspaceIds.push(input.workspaceId);
         if (script.createFailure === true) {
           throw new Error("the bridge refused the worktree");
         }
@@ -275,7 +391,11 @@ const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => 
           sessionId: input.sessionId,
           laneId: input.laneId,
           metadata: {
-            label: input.label,
+            // Derived, not echoed: the real bridge answers with the label it
+            // builds from the lane id, and the caller supplies none. The listing
+            // below returns this same object, so the two ends agree exactly as a
+            // real bridge's do.
+            label: "lane-derived-by-the-bridge",
             branch: "codehaven/session/lane",
             baseCommit: input.baseCommit,
             state: "ready",
@@ -287,6 +407,7 @@ const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => 
       },
       listWorktrees: async (workspaceId: string): Promise<WorktreeListResult> => {
         listCalls += 1;
+        bridgeWorkspaceIds.push(workspaceId);
         return {
           workspaceId: workspaceId as WorktreeListResult["workspaceId"],
           worktrees:
@@ -305,6 +426,16 @@ const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => 
       // The git surface the incoming-changes read asks: what one snapshot's two
       // commits do to this repository, and what a merge of them would do. Both
       // echo the ids they were given, because the shell and the read choose them.
+      //
+      // `gitIdentity` is the lane run's own question — which repository this
+      // folder is a checkout of, before anything is joined — and it is recorded
+      // with the bridge calls above, because it is addressed by the bridge's id
+      // and a run that asked it with the tenant's id must be caught here.
+      gitIdentity: async (workspaceId: WorkspaceId): Promise<GitIdentityResult> => {
+        bridgeWorkspaceIds.push(workspaceId);
+        const answer = script.identity ?? readyIdentity(LINKED.remoteUrl);
+        return { ...answer, workspaceId };
+      },
       gitDiff: async (input: GitDiffPayload): Promise<GitDiffResult> => {
         diffCalls += 1;
         return {
@@ -344,6 +475,7 @@ const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => 
         cwd: string;
         env: Record<string, string>;
       }): Promise<AgentLaunchResult> => {
+        bridgeWorkspaceIds.push(input.workspaceId);
         launched.push({ executable: input.executable, args: input.args, cwd: input.cwd });
         return { agentId: "agent-1", pid: 1001, startedAt: NOW.toISOString() };
       },
@@ -366,6 +498,13 @@ const createFakeClient = (script: { readonly createFailure?: boolean } = {}) => 
     listCalls: () => listCalls,
     diffCalls: () => diffCalls,
     previewCalls: () => previewCalls,
+    workspaceListCalls: () => workspaceListCalls,
+    /** Let a gated `listWorkspaces` answer. */
+    releaseWorkspaceList: () => {
+      workspaceListGate?.resolve();
+    },
+    /** The workspace id the bridge was addressed by, in call order. */
+    bridgeIds: () => bridgeWorkspaceIds,
     launches: () => launched,
   };
 };
@@ -535,8 +674,11 @@ const createFakeApi = (
     joinBodies: [] as JoinLaneRequest[],
     attached: [] as LaneWorktreeMetadata[],
     laneEvents: [] as LaneEventEnvelope[],
+    /** The workspace id each lane route was addressed by, in call order. */
+    workspaceIds: [] as string[],
   };
   const client: ApiClient = {
+    baseUrl: "https://api.codehaven.test",
     signIn: async () => {
       calls.push("signIn");
       return script.signIn ?? { ok: false, failure: { kind: "unauthorized", message: "refused" } };
@@ -578,18 +720,29 @@ const createFakeApi = (
       calls.push("agentStart");
       return script.agentStart ?? { ok: false, failure: { kind: "invalid", message: "unused" } };
     },
-    attachLaneWorktree: async (_token, _workspaceId, _sessionId, _laneId, metadata) => {
+    readWorkspaceRepository: async (_token, workspaceId) => {
+      calls.push(`repository:${workspaceId}`);
+      sent.workspaceIds.push(workspaceId);
+      // Every workspace in this suite is linked to `LINKED`, the repository the
+      // fake bridge's identity answer is a checkout of, so the lane run's
+      // repository check passes without each test scripting it.
+      return { ok: true, value: { repository: LINKED } };
+    },
+    attachLaneWorktree: async (_token, workspaceId, _sessionId, _laneId, metadata) => {
       calls.push("attach");
+      sent.workspaceIds.push(workspaceId);
       sent.attached.push(metadata);
       return script.attach ?? { ok: false, failure: { kind: "invalid", message: "unused" } };
     },
-    joinLane: async (_token, _workspaceId, _sessionId, body) => {
+    joinLane: async (_token, workspaceId, _sessionId, body) => {
       calls.push(`join:${body.laneId}`);
+      sent.workspaceIds.push(workspaceId);
       sent.joinBodies.push(body);
       return script.joinLane ?? { ok: false, failure: { kind: "invalid", message: "unused" } };
     },
-    appendLaneEvent: async (_token, _workspaceId, _sessionId, _laneId, envelope) => {
+    appendLaneEvent: async (_token, workspaceId, _sessionId, _laneId, envelope) => {
       calls.push(`event:${envelope.runSequence}`);
+      sent.workspaceIds.push(workspaceId);
       sent.laneEvents.push(envelope);
       return (
         script.appendLaneEvent ?? {
@@ -628,6 +781,12 @@ const createFakeApi = (
       calls.push("ticket");
       return script.ticket ?? { ok: false, failure: { kind: "unsupported", message: "unused" } };
     },
+    // The shell's lane runs do not script a capability in this suite; the stub
+    // refuses without recording a call, so exact `calls` assertions stand.
+    mintLaneCapability: async () => ({
+      ok: false,
+      failure: { kind: "unsupported", message: "unused" },
+    }),
     openEventStream: async (input) => {
       calls.push("stream");
       return script.stream === undefined
@@ -665,13 +824,45 @@ const setup = (
      * adapter the configuration actually builds.
      */
     providerId?: ProviderId;
+    /**
+     * What the fake bridge publishes as its approved workspaces.
+     *
+     * Default: the open folder's own root, under the bridge's minted id. A test
+     * that wants a lane start refused for the workspace publishes a root that
+     * does not contain the folder.
+     */
+    bridgeWorkspaces?: readonly BridgeWorkspace[];
+    /**
+     * Whether the fake bridge holds its workspace list for the test to release.
+     *
+     * A lane start awaits that one request, so a test that wants to dispose the
+     * extension while the answer is in flight gates it here.
+     */
+    gateWorkspaceList?: boolean;
+    /**
+     * What the fake bridge answers for the folder the lane would run in.
+     *
+     * Default: a `ready` checkout of the linked repository. This is how a test
+     * reaches the run's repository refusal — a different `remoteUrl`, or a state
+     * like `no_repository` — without the shell knowing which one it is: the
+     * sentence, and the fact that nothing was joined, are the run's own answer.
+     */
+    identity?: GitIdentityResult;
   } = {},
 ) => {
   const fake = createFakeHost(options);
   if (options.stored !== undefined) {
     fake.secrets.set(CREDENTIAL_KEY, JSON.stringify(options.stored));
   }
-  const transport = createFakeClient();
+  const transport = createFakeClient({
+    ...(options.bridgeWorkspaces === undefined
+      ? {}
+      : { bridgeWorkspaces: options.bridgeWorkspaces }),
+    ...(options.gateWorkspaceList === undefined
+      ? {}
+      : { gateWorkspaceList: options.gateWorkspaceList }),
+    ...(options.identity === undefined ? {} : { identity: options.identity }),
+  });
   const connectCalls: string[] = [];
   // The machine-facing collaborators, injected: the orchestration is tested
   // without a repository or a scan, and the real ones are tested against real
@@ -1906,8 +2097,323 @@ test("starting a previewed lane joins, provisions, attaches, launches, and says 
     api.sent.laneEvents.map((event) => event.runSequence),
     [1],
   );
+
+  // Each side received only its own workspace id. The bridge was addressed by
+  // the UUID it minted for this root on the identity read, create, list and
+  // launch; the control plane by the tenant's id on the link read, join,
+  // attachment and the event post. The two fixture values are deliberately
+  // different strings, so a start that handed one of them to both sides — or
+  // swapped them — fails here rather than in the field. Four entries apiece,
+  // because the identity read and the link read are the repository check: a run
+  // that never made it would show three of each. What these arrays cannot see is
+  // order — four equal ids deep-equal the same way in any sequence — so the
+  // ordering is the assertion below, on the log that records which route answered
+  // when.
+  assert.deepEqual(fake.transport.bridgeIds(), [
+    BRIDGE_WORKSPACE,
+    BRIDGE_WORKSPACE,
+    BRIDGE_WORKSPACE,
+    BRIDGE_WORKSPACE,
+  ]);
+  assert.deepEqual(api.sent.workspaceIds, [WORKSPACE, WORKSPACE, WORKSPACE, WORKSPACE]);
+
+  // The repository check runs before the lane is joined, and that is a claim
+  // about order: `api.calls` is one chronological log across every route this
+  // fake serves, so the link read of the workspace sits before the join of the
+  // lane. A run that joined first and asked afterwards fails here, as does one
+  // that skipped the check — the read would not be on the log at all. (The order
+  // inside `runLane`, where this check lives, is pinned by `lane-run.test.ts`'s
+  // own call-order record.)
+  const linkReadAt = api.calls.findIndex((call) => call.startsWith("repository:"));
+  const joinedAt = api.calls.findIndex((call) => call.startsWith("join:"));
+  assert.ok(linkReadAt >= 0, "the run never read the workspace's linked repository");
+  assert.ok(joinedAt >= 0, "the lane was never joined");
+  assert.ok(linkReadAt < joinedAt, `the link read (call ${linkReadAt}) must precede the join`);
+
   assert.equal(fake.callsOf("showWarning").length, 0);
   fake.controller.dispose();
+});
+
+test("a lane start with no bridge workspace covering the folder refuses before the join", async () => {
+  const fake = previewSetup(
+    { joinLane: { ok: true, value: JOINED_LANE } },
+    {
+      // The bridge was started against a different checkout: nothing it
+      // publishes contains the folder the editor has open.
+      bridgeWorkspaces: [{ workspaceId: BRIDGE_WORKSPACE, root: "/home/ada/other-project" }],
+    },
+  );
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  await fake.run(COMMAND_IDS.startLane);
+
+  // The refusal is the shell's own sentence, and it arrives before the join: a
+  // lane this machine cannot run is not written to the control plane first.
+  assert.match(
+    fake.callsOf("showInformation").at(-1)?.message ?? "",
+    /no approved workspace for this folder/i,
+  );
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("join:")),
+    false,
+  );
+  assert.equal(fake.transport.createCalls(), 0);
+  assert.equal(fake.transport.launches().length, 0);
+
+  // Neither the folder the person has open nor the root the bridge published
+  // appears in anything said: a path is a secret, and the reason is a category.
+  const messages = [...fake.callsOf("showInformation"), ...fake.callsOf("showWarning")];
+  assert.equal(
+    messages.some((call) => call.message.includes("/home/ada")),
+    false,
+  );
+  fake.controller.dispose();
+});
+
+test("a lane start refuses when an approved folder is not the one the preview used", async () => {
+  const fake = previewSetup(
+    { joinLane: { ok: true, value: JOINED_LANE } },
+    {
+      // A multi-root workspace: folder 0 is the one the preview indexed and so
+      // the folder this run's context came from, folder 1 is the root the bridge
+      // was started against. Starting a lane in folder 1's worktree on a prompt
+      // read from folder 0 is one thing's id used for another, so this refuses.
+      folders: ["/home/ada/elsewhere", "/home/ada/project"],
+      bridgeWorkspaces: [{ workspaceId: BRIDGE_WORKSPACE, root: BRIDGE_ROOT }],
+    },
+  );
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  await fake.run(COMMAND_IDS.startLane);
+
+  // The preview is built from folder 0, which is the folder this start is
+  // addressed by — the run's package and the resolved folder are one folder.
+  assert.deepEqual(
+    fake.indexOpens.map((open) => open.root),
+    ["/home/ada/elsewhere"],
+  );
+  // Exactly that folder is asked of the bridge. A later folder's approval is
+  // not this lane's answer, so a resolver that walked the open set would ask
+  // twice and this test goes red.
+  assert.equal(fake.transport.workspaceListCalls(), 1);
+  assert.match(
+    fake.callsOf("showInformation").at(-1)?.message ?? "",
+    /no approved workspace for this folder/i,
+  );
+  // The control plane is never joined: a lane this machine cannot run is not
+  // written down first, and nothing is created or launched.
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("join:")),
+    false,
+  );
+  assert.equal(fake.transport.createCalls(), 0);
+  assert.equal(fake.transport.launches().length, 0);
+  fake.controller.dispose();
+});
+
+test("a lane start refuses when another folder took the previewed one's place", async () => {
+  const fake = previewSetup(
+    { joinLane: { ok: true, value: JOINED_LANE } },
+    {
+      // Both open roots are approved by the bridge and both are checkouts of
+      // the same repository, so the resolver finds an approval for whichever is
+      // first and the run's identity check passes either way. Nothing but the
+      // shell's own folder guard can refuse this run.
+      bridgeWorkspaces: [
+        { workspaceId: BRIDGE_WORKSPACE, root: BRIDGE_ROOT },
+        { workspaceId: OTHER_BRIDGE_WORKSPACE, root: OTHER_ROOT },
+      ],
+    },
+  );
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  // The person opens another folder and the editor puts it first. The previewed
+  // folder stays open, so the bridge still approves it and the resolver would
+  // still find it — it is simply no longer the folder this run works in.
+  fake.openFolderFirst(OTHER_ROOT);
+
+  await fake.run(COMMAND_IDS.startLane);
+
+  // The refusal is the shell's own sentence: one information message, and no
+  // warning — the person is not told twice about a run that never started.
+  const information = fake.callsOf("showInformation");
+  assert.equal(information.length, 1);
+  assert.equal(fake.callsOf("showWarning").length, 0);
+  assert.match(
+    information[0]?.message ?? "",
+    /first open folder is no longer the one this preview was built from/i,
+  );
+  // The bridge is never asked: not for its workspace list, and not for the
+  // folder's identity — no bridge call of any kind happened.
+  assert.equal(fake.transport.workspaceListCalls(), 0);
+  assert.deepEqual(fake.transport.bridgeIds(), []);
+  // And nothing was read from the control plane's repository route or joined:
+  // the run that would have asked those two was never entered.
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("repository:")),
+    false,
+  );
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("join:")),
+    false,
+  );
+  assert.equal(fake.api.sent.joinBodies.length, 0);
+  assert.equal(fake.transport.createCalls(), 0);
+  assert.equal(fake.transport.launches().length, 0);
+
+  // Neither folder's path appears in anything said: the guard names the change,
+  // not the two directories, and a path in a message is a path in a log.
+  const messages = [...fake.callsOf("showInformation"), ...fake.callsOf("showWarning")];
+  assert.equal(
+    messages.some((call) => call.message.includes("/home/ada")),
+    false,
+  );
+  fake.controller.dispose();
+});
+
+test("a lane start does not refuse a folder the host merely spells differently", {
+  // What this case is about is the platform folding a path's case, and POSIX
+  // does not: there `/a/B` and `/a/b` are two directories, so a folded match
+  // would be a refusal-free pass over two genuinely different folders and the
+  // sentence this test asserts has no meaning on that platform.
+  skip:
+    process.platform === "win32"
+      ? false
+      : "POSIX paths are case-sensitive, so there is no second spelling of one folder to compare",
+}, async () => {
+  const previewed = "C:\\Repo\\Proj";
+  const spelled = "c:\\repo\\proj";
+  const fake = previewSetup(
+    { joinLane: { ok: true, value: JOINED_LANE } },
+    {
+      folders: [previewed],
+      bridgeWorkspaces: [{ workspaceId: BRIDGE_WORKSPACE, root: previewed }],
+    },
+  );
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  // The same folder, reported by the host in another case. The bridge's own
+  // containment test accepts this pair, so a guard that refused it would be
+  // two rules disagreeing about one fact — and the person would be told to
+  // re-preview a folder that did not change.
+  fake.openFolderFirst(spelled);
+
+  await fake.run(COMMAND_IDS.startLane);
+
+  const messages = [...fake.callsOf("showInformation"), ...fake.callsOf("showWarning")].map(
+    (call) => call.message,
+  );
+  assert.equal(
+    messages.some((message) => /first open folder is no longer/i.test(message)),
+    false,
+    "a folder the host spells in another case is the folder the preview indexed",
+  );
+  // And the run went on to the control plane it was refused above.
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("join:")),
+    true,
+  );
+  fake.controller.dispose();
+});
+
+test("a lane start asks one folder and refuses once when it resolves nothing", async () => {
+  const fake = previewSetup(
+    { joinLane: { ok: true, value: JOINED_LANE } },
+    {
+      folders: ["/home/ada/elsewhere", "/home/ada/also-elsewhere"],
+      bridgeWorkspaces: [{ workspaceId: BRIDGE_WORKSPACE, root: BRIDGE_ROOT }],
+    },
+  );
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  await fake.run(COMMAND_IDS.startLane);
+
+  // One folder is resolved — the one the preview used — and the person hears one
+  // refusal. The second open folder is neither asked nor blamed: a walk of the
+  // set would ask twice, and that walk is what this start must not do.
+  assert.equal(fake.transport.workspaceListCalls(), 1);
+  const refusals = fake
+    .callsOf("showInformation")
+    .filter((call) => /no approved workspace for this folder/i.test(call.message));
+  assert.equal(refusals.length, 1);
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("join:")),
+    false,
+  );
+  assert.equal(fake.transport.createCalls(), 0);
+  fake.controller.dispose();
+});
+
+test("a lane start with no folder open refuses before the bridge is asked", async () => {
+  const fake = previewSetup({ joinLane: { ok: true, value: JOINED_LANE } });
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  // The person closes the folder after the preview. The start asks the host
+  // again, rather than matching a root the preview saw.
+  fake.closeWorkspaceFolders();
+
+  await fake.run(COMMAND_IDS.startLane);
+
+  assert.match(
+    fake.callsOf("showInformation").at(-1)?.message ?? "",
+    /Open a workspace folder in the editor before starting a lane/,
+  );
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("join:")),
+    false,
+  );
+  assert.equal(fake.transport.createCalls(), 0);
+  // Without a folder there is nothing to match, so the bridge is not even asked
+  // what it has: the refusal is the editor's state, not the bridge's answer.
+  assert.equal(fake.transport.workspaceListCalls(), 0);
+  fake.controller.dispose();
+});
+
+test("a lane start disposed while the bridge is asked joins nothing and says nothing", async () => {
+  const fake = previewSetup(
+    { joinLane: { ok: true, value: JOINED_LANE } },
+    { gateWorkspaceList: true },
+  );
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  const messagesBefore = fake.callsOf("showInformation").length;
+
+  // The start is in flight: the bridge holds the request and has not answered.
+  const starting = fake.run(COMMAND_IDS.startLane);
+  await waitFor(
+    () => fake.transport.workspaceListCalls() === 1,
+    "the lane start asking the bridge for its workspaces",
+  );
+  // The person closes the window, and only then does the answer arrive.
+  fake.controller.dispose();
+  fake.transport.releaseWorkspaceList();
+  await starting;
+
+  // The awaited read is the last thing a shell that has gone away may act on:
+  // the control plane was never joined, no worktree was created and nothing
+  // launched, and the refusal that answer would have produced is a message to a
+  // surface nobody is looking at.
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("join:")),
+    false,
+  );
+  assert.equal(fake.transport.createCalls(), 0);
+  assert.equal(fake.transport.launches().length, 0);
+  assert.equal(fake.callsOf("showInformation").length, messagesBefore);
 });
 
 test("the configured provider is the one asked, and a machine without it is refused before the join", async () => {
@@ -2078,6 +2584,51 @@ test("a refused join is surfaced as the join phase and creates no worktree", asy
   assert.equal(fake.api.calls.includes("attach"), false);
   assert.equal(fake.transport.launches().length, 0);
   assert.equal(agent.starts.length, 0);
+  fake.controller.dispose();
+});
+
+test("a repository refusal reaches the person as the run's own sentence, once", async () => {
+  const fake = previewSetup(
+    { joinLane: { ok: true, value: JOINED_LANE } },
+    { identity: readyIdentity(OTHER_REMOTE) },
+  );
+  await flush();
+
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.openContextPreview);
+  await fake.run(COMMAND_IDS.startLane);
+
+  // The run's own sentence, verbatim. `LANE_START_FAILED` is keyed on the lane
+  // phases and has no `repository` row, so a shell that did not pass this phase
+  // through would hand the person `undefined` — a refusal told with nothing at
+  // all — which is why the run's message travels unchanged.
+  const warnings = fake.callsOf("showWarning");
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0]?.message, REPOSITORY_REFUSED.remote_mismatch);
+
+  // What the refusal costs: the link was read under the tenant's id and the
+  // folder's identity was asked under the bridge's — and that is the whole of
+  // the traffic. Nothing was joined, created or launched.
+  assert.equal(
+    fake.api.calls.some((call) => call.startsWith("repository:")),
+    true,
+  );
+  assert.deepEqual(fake.transport.bridgeIds(), [BRIDGE_WORKSPACE]);
+  assert.equal(fake.api.sent.joinBodies.length, 0);
+  assert.equal(fake.transport.createCalls(), 0);
+  assert.equal(fake.transport.launches().length, 0);
+
+  // And neither remote travels. The sentence is the fixed one, so neither the
+  // checkout's url nor the linked one appears in anything said (AGENTS.md §5.3).
+  const messages = [...fake.callsOf("showInformation"), ...warnings];
+  assert.equal(
+    messages.some((call) => call.message.includes(OTHER_REMOTE)),
+    false,
+  );
+  assert.equal(
+    messages.some((call) => call.message.includes(LINKED.remoteUrl)),
+    false,
+  );
   fake.controller.dispose();
 });
 

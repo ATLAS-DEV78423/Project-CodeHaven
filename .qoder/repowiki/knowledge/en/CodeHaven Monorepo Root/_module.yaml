@@ -1,19 +1,18 @@
 schema_version: 1
 module_path: root
-title: CodeHaven Monorepo Root
+title: Codehaven Monorepo Root
 scope:
     - README.md
+    - CONTRIBUTING.md
     - AGENTS.md
     - CLAUDE.md
-    - CONTRIBUTING.md
     - LOOPS.md
-    - biome.json
     - nextsteps.md
-    - opencode.json
-    - package.json
-    - pnpm-lock.yaml
-    - pnpm-workspace.yaml
     - progress.md
+    - package.json
+    - pnpm-workspace.yaml
+    - pnpm-lock.yaml
+    - biome.json
     - tsconfig.base.json
     - tsconfig.json
     - tsconfig.test.json
@@ -26,37 +25,37 @@ kk_module_id: e04dcfd2-1cca-4b57-a935-e824a213929d
 kk_cards:
     architecture_design:
         id: ab2957d9-68f4-4a61-943f-3df219295576
-        title: CodeHaven Monorepo Root
+        title: Codehaven Monorepo Root
     coding_conventions:
         id: 500aa605-eb2a-42b2-9c41-37e840f818be
-        title: CodeHaven Monorepo Root
+        title: Codehaven Monorepo Root
     overview:
         id: 7f52568c-a549-43e5-bf3f-f14324456888
-        title: CodeHaven Monorepo Root
+        title: Codehaven Monorepo Root
     tech_stack:
         id: 6e464183-d2e2-4af2-9682-11733dd60e08
-        title: CodeHaven Monorepo Root
+        title: Codehaven Monorepo Root
     unique_setup_and_commands:
-        id: 8b084e86-b177-47cf-a0c9-786ab9f38050
-        title: CodeHaven Monorepo Root
+        id: d33706ce-df5d-4385-81ad-95fb183f3e5b
+        title: Codehaven Monorepo Root
     build_system:
         id: edc97656-5ea9-4506-b29f-2c9466fdc69c
-        title: pnpm Monorepo Build System (TypeScript + esbuild + Node --test)
+        title: pnpm Monorepo Build & CI Pipeline
     configuration_system:
         id: fd28f14c-ed3b-465d-b936-73bf178b7d4d
-        title: Configuration System — Env Vars, CLI Flags, VS Code Settings, and JSON Manifests
+        title: Environment-driven composition root with explicit required/optional env vars and .env.example manifests
     dependency_management:
         id: 1b915ca9-ddb5-4c9d-9e5d-d8af5238725a
-        title: pnpm Monorepo Dependency Management
+        title: pnpm Workspaces with Locked Node/TypeScript Dependency Graph
     error_handling:
         id: 186793c3-7acf-4fc2-900b-dcfafb110c81
-        title: Error Handling in CodeHaven Monorepo
+        title: Typed Error Envelopes and Zod-Validated Contracts Across the Monorepo
     frontend_style:
         id: d6ca09a2-164c-470d-85c2-443d606edee2
-        title: VS Code Workbench CSS + Design-Token Linting System
+        title: Tailwind CSS v4 design system with dark-only tokens and shadcn primitives
     logging_system:
         id: 65e319b2-8f96-48be-b200-1d4b04090248
-        title: CodeHaven Structured Logger with Allow-List Redaction
+        title: Structured JSON Logger with Allow-List Redaction
 kk_repo_cards:
     - build_system
     - configuration_system

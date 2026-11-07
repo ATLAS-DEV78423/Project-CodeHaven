@@ -1,10 +1,10 @@
 # Project progress — CodeHaven / Co-Session IDE
 
-**Last updated:** 2026-10-30, re-measured on Windows after the branch merged (§6.41)
+**Last updated:** 2026-11-07, with the browser-activity and Session-wiring increment (§6.55)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Baseline commit:** `2d646580` — the tree every number below describes · **Merged:** the branch
-`e8.2-first-watched-run` was merged into `main` at `f51694cf`, and pushed · **Working branch:**
-`cp5.7-lane-manifest`, for the wave in flight.
+**Baseline commit:** `a748587` — the committed HEAD; §6.55's increment is **uncommitted** on top of it
+· **Merged:** the branch `e8.2-first-watched-run` was merged into `main` at `f51694cf`, and pushed ·
+**Working branch:** `cp5.7-lane-manifest`, for the wave in flight.
 
 **What this file is.** The consolidated implementation record: what exists, how it is built, what has
 been verified, what is known to be broken, and where the work goes next. It replaces the scattered
@@ -3370,11 +3370,72 @@ not run here at all — no cached VS Code build — so **no editor has loaded th
 which is stated as unproven rather than skipped silently. E.3, the Codex/Claude live probes, a real email
 provider key, `localOnly` semantics and OpenCode's silent tool use are unchanged and still a person's.
 
+### 6.55 Browser-activity detection, and the Session screen leaves the mock
+
+**Written:** 2026-11-07, after §6.54. **State:** the work is **uncommitted** on `cp5.7-lane-manifest`
+at `a748587`; the working tree also carries the in-flight I3/I7/I8 work (two workspace ids, agent
+messaging, the front-door wiring). Nothing in this section is attributed to `a748587`, and nothing was
+pushed.
+
+**Measured on Windows 11, node `v24.19.0`, on the working tree:** unit **2353 — 2218 pass, 1 fail,
+134 skip** with no `DATABASE_URL`, and **2353 — 2340 pass, 6 fail, 7 skip** against the embedded
+Postgres; `tsc --build --force`, `tsc -p tsconfig.test.json` and
+`biome check --formatter-enabled=false .` (440 files) exit 0; `design/studio` — `npm run typecheck`
+exit 0 and `npm test` **213/213**; web `npm run typecheck` and `npm run build` exit 0 (852.54 kB JS,
+gzip 262.69 kB); Postgres lane-event live suite **10/10**; the full integration glob was **61/62**, with
+the one failure a Windows temp-directory `EPERM` in the test's cleanup hook — the same handshake file
+passes **12/12** focused. The six unit failures against the database are the documented machine
+residue: five `spawn psql ENOENT` tests and the one `agent-process.test.ts` SIGTERM timing case. The
+no-database run's only failure is that same timing case.
+
+**The browser detection layer.** A provider that starts using the web is now a first-class durable
+fact, not a generic progress line. `agentEventSchema` gained `browser_activity` with
+`browserActivity: "started" | "finished"`; it has no field for a URL, command, tool output, prompt or
+transcript. One pure classifier (`packages/agent-core/src/browser-activity.ts`) recognises
+`browser-use`, Firecrawl, Playwright, Puppeteer, Selenium, WebDriver, Chrome DevTools, WebSearch /
+WebFetch and web search/scrape/crawl names, `curl`/`wget`/`httpie`, MCP names such as
+`mcp__firecrawl__*`, and shell wrappers such as `bash -lc 'curl …'`. OpenCode, Codex, Claude and the
+fake provider all report through it. A per-run transition tracker emits `started` only when the first
+browser call becomes active and `finished` only when the last one ends, so finishing one of two
+overlapping calls does not clear the surface.
+
+**It is durable and visible.** Migration `0020_browser_activity.sql` re-declares the closed event type
+with the new value, adds a nullable phase column and enforces type/phase consistency; the Postgres
+adapter persists and restores it; the API DTO returns it on append and replay; the retry identity
+compares it. Mission Control folds the last browser event across later progress events and stream
+frames. The Studio Session page, previously a hardcoded demo, now resolves the workspace, chooses the
+newest open session, reads its lanes/plan/events and paints them; it shows a **Browsing the web** badge
+while a lane is browsing and an explicit loading/empty/refusal state otherwise. The launch card is
+labelled as the editor's command—the browser cannot start a local lane—and the incoming-change card
+links to the real page instead of inventing a snapshot. Replay reads use a one-row probe plus the last
+500 events, so a long run's current browser state is not missed. The page also corrected
+`SessionRecord.state` to the server's actual `"open" | "closed"` vocabulary.
+
+**What the cross-check corrected.** The roadmap still said CP6.9's incoming-changes surface and CP7's
+review queue were open; they were wired on 2026-11-05. The Studio test count in older status text was
+178; it is 213 here. The two roadmap documents also predate the uncommitted I7 message plane
+(`apps/agent-mcp`, message routes, migration 0019) and this Session increment.
+
+**What this does not prove.** The browser layer has been driven by fixtures, adapter tests and a real
+BFF → API → Postgres → replay probe, but **no real browser-use/Firecrawl provider run was observed**.
+No person has seen the badge in a browser or editor. The editor-hosted e2e suite did not run here (it
+needs a cached VS Code build; CI/Xvfb remains the authority). A provider that hides its tool names, or
+uses a harness not in the classifier, will not light the badge until its pattern is added. The live
+Codex/Claude probes, E.3, the email provider, `localOnly` semantics and CP8 are unchanged and still a
+person's.
+
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**Current as of 2026-11-04: §6.53 and `docs/evidence/2026-11-03-b2-bridge-on-windows.md` §12.** These are
+**Current as of 2026-11-07: §6.55.** The working-tree increment is **uncommitted** at `a748587`: unit
+**2353 — 2218 pass / 1 fail / 134 skip** without `DATABASE_URL`, **2340 pass / 6 fail / 7 skip** with
+the embedded database; Studio **213/213**; Postgres lane-event live **10/10**; the full integration
+glob **61/62** with the remaining failure a Windows `EPERM` in a test cleanup hook (focused **12/12**).
+The six database-attached failures are five `psql ENOENT` tests plus the documented SIGTERM timing
+case. A real BFF → API → Postgres append/replay of `browser_activity` passed.
+
+**Prior measurement — current as of 2026-11-04: §6.53 and `docs/evidence/2026-11-03-b2-bridge-on-windows.md` §12.** These are
 **combined totals from two single runs** (Windows 11, node `v24.19.0`, `31e924ac`) — which is allowed
 here precisely because each came from one glob run rather than being added up from separate ones:
 **2187 unit tests — 2064 pass, 1 fail, 0 cancelled, 122 skip** with no `DATABASE_URL`, and **2187 — 2175
@@ -3628,7 +3689,24 @@ activity", which D6 closed, and "no memory tables", which wave E1–E3 closed.
 
 ## 9. Next course of action
 
-**The plan is `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`**, written after the
+**Current order — 2026-11-07.** The historical E8.2 position below is retained as the record; the
+live checklist is `nextsteps.md` §4. The next five things are:
+
+1. **Finish the I8 front-door wiring.** Session is wired; `IncomingChanges`, `CollaborativeWorkspace`,
+   `Dashboard` and `Devices` remain mock or partial, and workspace creation/linking and invite
+   acceptance are incomplete. One page per task, its own test, then the Studio gate.
+2. **E.3 — the first watched run.** A person, a display, an agent started by the product, a lane row
+   ending exactly once. **Manual; no agent can close it.**
+3. **Observe a real browser harness.** The `browser_activity` path is proven by fixtures, adapter
+   tests and a live BFF → API → Postgres replay, but no real browser-use/Firecrawl run has been seen.
+   This is the evidence that turns the feature from tested into observed.
+4. **CP5.6's live probes.** Codex and Claude matrices are documented; no model call has been made.
+   Each probe spends tokens and needs a signed-in CLI.
+5. **A real email provider and CP8.** Configure and observe a real delivery, then packaging/signing/
+   update, two desktop clients converging, and the security pass. `localOnly` and OpenCode's silent
+   tool use remain human decisions.
+
+**The historical plan was `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`**, written after the
 2026-10-27 audit (§6.38). It is checkpoint-based: five checkpoints, each closed only by a bundle in
 `docs/evidence/` holding the command, its result, and what it does not prove. `nextsteps.md` stays the
 checklist; this section is the order and the reason for it, and nothing else.

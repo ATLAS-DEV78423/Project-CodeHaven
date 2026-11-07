@@ -84,7 +84,6 @@ const snapshotOf = async (
     workspaceId: WORKSPACE,
     sessionId: SESSION,
     laneId,
-    label: `lane-${laneId}`,
     baseCommit: base,
   });
   writeFileSync(path.join(worktree.path, "README.md"), `base\n${snapshotId}\n`);

@@ -178,11 +178,22 @@ export const gitDiffResultSchema = z.strictObject({
   resultCode: z.literal("ok"),
 });
 
+/**
+ * What a caller must supply to create one lane's managed worktree.
+ *
+ * There is deliberately no `label` here. The label is the bridge's own derived
+ * name for the worktree — `lane-<first twelve characters of the lane id>` — and
+ * `listWorktrees` reconstructs that value from the worktree's directory after a
+ * restart, from nothing stored on the wire. A caller-supplied label would
+ * therefore be a phantom input: validated, echoed once, and contradicted by
+ * every later listing. So the bridge derives the label it returns
+ * (`apps/local-agent-bridge/src/commands/worktree.ts`, `managedLabel`), and the
+ * only place a label travels is the metadata it answers with.
+ */
 export const worktreeCreatePayloadSchema = z.strictObject({
   workspaceId: workspaceIdSchema,
   sessionId: sessionIdSchema,
   laneId: laneIdSchema,
-  label: worktreeLabelSchema,
   baseCommit: gitCommitSchema,
 });
 

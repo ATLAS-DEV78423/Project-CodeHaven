@@ -11,12 +11,15 @@ import {
 import type {
   AgentAdapter,
   AgentDetection,
+  AgentMcpServer,
   AgentMessage,
   AgentOutcome,
   AgentRun,
   AgentStartInput,
   AgentStopResult,
 } from "./adapter.ts";
+import { mcpServerNamesAreValid } from "./adapter.ts";
+import { createBrowserActivityTracker, isBrowserActivitySignal } from "./browser-activity.ts";
 import { jsonLines } from "./ndjson.ts";
 import type { AgentProcess, AgentProcessPort } from "./process.ts";
 
@@ -201,6 +204,7 @@ type RunState = {
   /** The lane's worktree: the base a file-change path is made relative to. */
   readonly workspaceRoot: string;
   readonly queue: EventQueue;
+  readonly browserActivity: ReturnType<typeof createBrowserActivityTracker>;
   terminal: boolean;
   /** The provider's own thread id, from `thread.started`. Internal: never leaves this file. */
   threadId: string | undefined;
@@ -221,6 +225,7 @@ const event = (
   extra: {
     readonly detail?: string;
     readonly changedPaths?: readonly string[];
+    readonly browserActivity?: "started" | "finished";
   } = {},
 ): AgentEvent => ({
   type,
@@ -228,6 +233,7 @@ const event = (
   occurredAt: timestamp(now),
   ...(extra.detail === undefined ? {} : { detail: extra.detail }),
   ...(extra.changedPaths === undefined ? {} : { changedPaths: [...extra.changedPaths] }),
+  ...(extra.browserActivity === undefined ? {} : { browserActivity: extra.browserActivity }),
 });
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -312,6 +318,28 @@ const mapEvent = (state: RunState, value: unknown, now: () => Date): void => {
       const item = value.item;
       if (!isRecord(item) || typeof item.type !== "string") return;
       const completed = value.type === "item.completed";
+      if (
+        (value.type === "item.started" || completed) &&
+        ["web_search", "mcp_tool_call", "command_execution"].includes(item.type)
+      ) {
+        const signal = {
+          name: item.type,
+          ...(typeof item.server === "string" ? { server: item.server } : {}),
+          ...(typeof item.tool === "string" ? { tool: item.tool } : {}),
+          ...(typeof item.name === "string" ? { name: item.name } : {}),
+          ...(typeof item.command === "string" ? { command: item.command } : {}),
+        };
+        if (isBrowserActivitySignal(signal)) {
+          const id = typeof item.id === "string"
+            ? item.id
+            : `${item.type}|${typeof item.server === "string" ? item.server : ""}|${typeof item.tool === "string" ? item.tool : ""}`;
+          const transition = completed
+            ? state.browserActivity.finish(id)
+            : state.browserActivity.start(id);
+          if (transition !== undefined) state.queue.push(event(now, "browser_activity", "running", { browserActivity: transition }));
+          return;
+        }
+      }
       switch (item.type) {
         case "reasoning": {
           // The model's reasoning text. A transcript in everything but name:
@@ -362,6 +390,45 @@ const readText = async (stream: AsyncIterable<string>, limit: number): Promise<s
     if (text.length > limit) break;
   }
   return text;
+};
+
+/**
+ * The MCP servers of a run, as Codex configuration overrides.
+ *
+ * Codex configures its MCP servers in `config.toml` under `mcp_servers`, and
+ * `-c key=value` overrides a configuration value for one run
+ * (`codex --help`, 0.163.0: "Override a configuration value that would
+ * otherwise be loaded from `~/.codex/config.toml`"; "The `value` portion is
+ * parsed as TOML"). The override is per-run and touches nothing on disk, which
+ * is what a lane needs: a person's `~/.codex/config.toml` is theirs.
+ *
+ * OBSERVED on codex-cli 0.163.0 (this machine, 2026-11-06):
+ * `codex mcp list -c 'mcp_servers.codehaven.command="node"' -c
+ * 'mcp_servers.codehaven.args=["server.js","--config","config.json"]'` lists
+ * `codehaven` with that command and those arguments. The same command with a
+ * string where the array belongs is refused with "invalid type: string ...
+ * expected a sequence in `mcp_servers.codehaven.args`", which is why the
+ * arguments are written as a TOML array here.
+ *
+ * The values are written as JSON, which is a subset of TOML's basic strings
+ * and arrays: `JSON.stringify` escapes exactly what TOML's basic string
+ * escapes, so a Windows path survives as one path.
+ *
+ * NOT OBSERVED: no Codex run has ever been started with these overrides, so
+ * this says the CLI accepts and registers the server, not that a turn spawned
+ * it (see `docs/compatibility/codex-cli.md`).
+ */
+const codexMcpOverrides = (servers: readonly AgentMcpServer[] | undefined): string[] => {
+  const overrides: string[] = [];
+  for (const server of servers ?? []) {
+    overrides.push(
+      "-c",
+      `mcp_servers.${server.name}.command=${JSON.stringify(server.command)}`,
+      "-c",
+      `mcp_servers.${server.name}.args=${JSON.stringify([...server.args])}`,
+    );
+  }
+  return overrides;
 };
 
 export const createCodexAdapter = (options: CodexAdapterOptions): AgentAdapter => {
@@ -485,6 +552,7 @@ export const createCodexAdapter = (options: CodexAdapterOptions): AgentAdapter =
     if (threadId === undefined) args.push("-s", SANDBOX_MODE);
     else args.push("-c", `sandbox_mode="${SANDBOX_MODE}"`);
     if (input.model !== undefined) args.push("-m", input.model);
+    args.push(...codexMcpOverrides(input.mcpServers));
     if (threadId !== undefined) args.push(threadId);
     args.push("--", input.instructions);
     return args;
@@ -498,6 +566,11 @@ export const createCodexAdapter = (options: CodexAdapterOptions): AgentAdapter =
     }
     if (input.resume !== undefined && !defaultCapabilities.resume) {
       return { ok: false, reason: "unsupported_capability" };
+    }
+    // A name that cannot be a configuration key would address a different
+    // configuration than the one that was asked for.
+    if (!mcpServerNamesAreValid(input.mcpServers)) {
+      return { ok: false, reason: "invalid_input" };
     }
     let threadId: string | undefined;
     if (input.resume !== undefined) {
@@ -534,6 +607,7 @@ export const createCodexAdapter = (options: CodexAdapterOptions): AgentAdapter =
       process,
       workspaceRoot: input.workspaceRoot,
       queue: createEventQueue(),
+      browserActivity: createBrowserActivityTracker(),
       terminal: false,
       threadId,
       turnCompleted: false,

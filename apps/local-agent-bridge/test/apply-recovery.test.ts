@@ -58,13 +58,11 @@ const lane = (
   root: string,
   laneId: typeof SOURCE,
   baseCommit: string,
-  label: string,
 ): Promise<WorktreeCreateResult> =>
   createGitWorktreeManager({ root }).create({
     workspaceId: WORKSPACE,
     sessionId: SESSION,
     laneId,
-    label,
     baseCommit,
   });
 
@@ -92,8 +90,8 @@ const applyInput = (baseCommit: string, snapshotCommit: string) => ({
 /** A real repository whose target lane and source snapshot both edit `README.md`. */
 const conflictingRepository = async (t: TestContext) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
   writeFileSync(path.join(target.path, "README.md"), "base\ntarget\n");

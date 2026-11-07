@@ -1,13 +1,16 @@
+import path from "node:path";
 import type { AgentStartMemoryPackage, ContextPreview } from "@codehaven/context-core";
-import type { IndexHit, ProviderId, WorkspaceId } from "@codehaven/contracts";
+import type { IndexHit, ProviderId } from "@codehaven/contracts";
 import {
   collectLocalWorkspaceState,
   type WorkspaceStateFailureReason,
   type WorkspaceStateOutcome,
 } from "@codehaven/memory-core";
+import type { BridgeClient } from "../bridge-client/client.ts";
 import { runAgentStart } from "../session/agent-start.ts";
 import type { AgentTransportBridge } from "../session/agent-transport.ts";
 import type { ApiClient } from "../session/api-client.ts";
+import { resolveBridgeWorkspace } from "../session/bridge-workspace.ts";
 import {
   type ContextPreviewPresentation,
   deriveContextPreview,
@@ -55,8 +58,19 @@ import { deriveShellState, shellViewItems, statusBarPresentation } from "./model
  * selection is the read's own `IncomingBridge`, named once there: two spellings
  * of it here and in the read would drift the moment the read needs another
  * method.
+ *
+ * `listWorkspaces` is the bridge's own method, picked rather than re-spelled:
+ * one rule about which roots this bridge was started against, one signature.
+ * It is the only place a lane start can learn the id every other bridge call
+ * must be addressed by — the bridge accepts no workspace id it did not create,
+ * and the control plane's tenant id is not one it knows. Both values stay on
+ * this side of the seam: neither the root nor the id is ever sent to the API.
  */
-export interface ShellClient extends WorktreeProvisionBridge, AgentTransportBridge, IncomingBridge {
+export interface ShellClient
+  extends WorktreeProvisionBridge,
+    AgentTransportBridge,
+    IncomingBridge,
+    Pick<BridgeClient, "gitIdentity" | "listWorkspaces"> {
   close(): void | Promise<void>;
 }
 
@@ -181,6 +195,50 @@ const LANE_START_BRIDGE_MESSAGE = "Connect the local bridge to start a lane on t
 
 /** What the lane-start command says when the control plane names no open session. */
 const LANE_START_NO_SESSION_MESSAGE = "There is no open session to start a lane in.";
+
+/**
+ * What the lane-start command says when no folder is open.
+ *
+ * The bridge's approved roots are matched against the open folder, so without
+ * one there is nothing to match and the bridge is not asked at all. The preview
+ * refuses the same missing folder in its own words; this sentence is the lane's,
+ * because the action follows a lane the person already asked to start.
+ */
+const LANE_START_NO_FOLDER_MESSAGE =
+  "Open a workspace folder in the editor before starting a lane.";
+
+/**
+ * What the lane-start command says when the open folder is no longer the previewed one.
+ *
+ * The preview indexed one folder and the lane runs in that same folder, so a
+ * folder that took its place at the front of the list — one added in front of
+ * it, or the list reordered since the preview — means the person reviewed one
+ * repository's context and is about to get a worktree in another. The
+ * instructions are then the wrong ones for the directory they are told in, so
+ * this refuses before the bridge is asked or anything is joined.
+ *
+ * The sentence names the change and the action without naming either folder: the
+ * person can read the folder list themselves, and a path in a message is a path
+ * in a log (AGENTS.md §5.3).
+ */
+const LANE_START_FOLDER_CHANGED_MESSAGE =
+  "The first open folder is no longer the one this preview was built from, so no lane was started. Preview this lane again in the folder you want the agent to work in, then start it.";
+
+/**
+ * What the lane-start command says when the bridge has no workspace for this folder.
+ *
+ * A worktree can only be created inside a root the bridge itself was started
+ * against, and the id of that root is the bridge's own — the tenant's workspace
+ * id is not it, and no value read from the control plane can be made into one.
+ * So this is a configuration fact about this machine, and the sentence says
+ * which fact and what to do: no root, and no id from either side, is shown.
+ *
+ * "this folder" is the folder the preview was built from, the first one the
+ * editor has open: an approval for a later folder does not cover this run, so
+ * the refusal stands even when some other open folder would resolve.
+ */
+const LANE_START_NO_BRIDGE_WORKSPACE_MESSAGE =
+  "The local bridge has no approved workspace for this folder, so no lane was started. Start the bridge against this folder, then try again.";
 
 /** What the lane-start command says once the agent it launched is running. */
 const LANE_START_READY_MESSAGE = "The agent is running in the lane's worktree.";
@@ -1101,15 +1159,38 @@ export const activateShell = (
       return;
     }
 
+    // Only a connected bridge is asked: a handle the person never opened, or
+    // one the manager has already closed, is a machine that is not running, and
+    // a diff read against it would be a guess about commits nobody has here.
+    const incomingBridge = manager.state.status === "connected" ? (client ?? undefined) : undefined;
+    // The bridge's own id for this folder's root, asked of the bridge itself —
+    // the same mapping the lane start makes, and for the same reason: the
+    // tenant's workspace id is one the bridge refuses with "the workspace is not
+    // approved". Resolved only when a bridge is connected, and a bridge whose id
+    // cannot be resolved is not handed to the read: it is passed as no bridge
+    // with the reason the resolver actually gave, so the row says which of those
+    // facts this machine hit. The API reads are unaffected, and only a reviewed
+    // row carries the refusal — a published row paints unchanged and an applied
+    // one keeps the wording the server recorded.
+    const bridgeWorkspace =
+      incomingBridge === undefined
+        ? undefined
+        : await resolveBridgeWorkspace(incomingBridge, host.workspaceFolders()[0]);
+
     const seq = ++incomingSeq;
     const result = await readIncomingChanges({
       client: accountOption.client,
-      // Only a connected bridge is asked: a handle the person never opened, or
-      // one the manager has already closed, is a machine that is not running, and
-      // a diff read against it would be a guess about commits nobody has here.
-      bridge: manager.state.status === "connected" ? (client ?? undefined) : undefined,
+      ...(incomingBridge !== undefined && bridgeWorkspace?.ok === true
+        ? { bridge: incomingBridge, bridgeWorkspaceId: bridgeWorkspace.workspaceId }
+        : {
+            bridge: undefined,
+            ...(bridgeWorkspace?.ok === false ? { bridgeBlocked: bridgeWorkspace.reason } : {}),
+          }),
       accessToken: session.accessToken,
-      workspaceId: session.workspaceId,
+      // The two id namespaces, split at the seam like the lane start's: the
+      // control plane is addressed by the tenant's id from the credential; the
+      // bridge calls inside the read take the id the bridge published.
+      apiWorkspaceId: session.workspaceId,
       sessionId,
       laneId,
       viewerId: session.userId,
@@ -1150,9 +1231,13 @@ export const activateShell = (
    *
    * The refusals come first and in the order a person can act on them: a build
    * with no server, then a signed-out account, then a bridge that is not
-   * connected, then a lane nobody previewed. Nothing is read from the server and
+   * connected, then a lane nobody previewed, then a first open folder that is no
+   * longer the one that was previewed. Nothing is read from the server and
    * nothing is created locally until a credential and a bridge exist; nothing is
-   * joined until there is a preview for the very lane being started.
+   * joined until there is a preview for the very lane being started, in the
+   * folder the preview indexed. The repository itself is checked inside
+   * `runLane`, not here: it is a fact about the run's two reads, and a shell that
+   * asked them would be a second copy of the rule (AGENTS.md §5.1).
    */
   host.registerCommand(COMMAND_IDS.startLane, async () => {
     if (disposed) {
@@ -1218,17 +1303,71 @@ export const activateShell = (
       return;
     }
 
+    // The folder this run works in, read once and used for both checks below:
+    // re-reading the list between them would let a reorder land between the
+    // guard and the resolution the guard exists to protect.
+    //
+    // The preview indexed `preview.run.root`, and everything under the reviewed
+    // package — anchors, excerpts, the freshness read — was found there. The
+    // lane runs in the first open folder, so if those two stopped being the same
+    // directory the instructions a person approved are about to be told in a
+    // different repository.
+    //
+    // "The same directory" is decided by the bridge's own containment test —
+    // `path.relative` between the two, empty exactly when they are one — because
+    // that is the rule `resolveBridgeWorkspace` uses to match this folder to an
+    // approved root one line later. Two rules over one fact is how they drift,
+    // and the drift here is a person told to re-preview a folder the next line
+    // would have resolved. What the test folds is the platform's, not this
+    // file's: on Windows a path's case is folded, so `C:\Repo\Proj` and
+    // `c:\repo\proj` are one folder; on POSIX they are two, and treating them as
+    // one would pass a folder nobody indexed. No normalizer is written here and
+    // no case is folded by hand (AGENTS.md §5.1).
+    const openFolder = host.workspaceFolders()[0];
+    if (openFolder !== undefined && path.relative(preview.run.root, openFolder) !== "") {
+      host.showInformation(LANE_START_FOLDER_CHANGED_MESSAGE);
+      return;
+    }
+
+    // The bridge is addressed by the id it minted for the root this folder lives
+    // in, and only the bridge's own workspace list knows that id. This is read
+    // here, before anything is joined or created, because a lane the machine
+    // cannot host must not be written to the control plane first — and because
+    // the tenant's workspace id is a value the bridge refuses every time.
+    //
+    // It is resolved for one folder and only one: `openFolder`, the first folder
+    // the editor has open and the one the guard above just matched to the
+    // previewed root. A person with folders [A, B]
+    // where only B is approved does not get a lane running in B's worktree on a
+    // prompt whose context was indexed from A — that is one thing's id used for
+    // another, which is the defect this path exists to close. So an unapproved
+    // first folder refuses, and the fix the person is told is the real one:
+    // open the folder as folder 0, or start the bridge against it.
+    const bridgeWorkspace = await resolveBridgeWorkspace(bridge, openFolder);
+    if (disposed) {
+      return;
+    }
+    if (!bridgeWorkspace.ok) {
+      host.showInformation(
+        bridgeWorkspace.reason === "no_folder_open"
+          ? LANE_START_NO_FOLDER_MESSAGE
+          : LANE_START_NO_BRIDGE_WORKSPACE_MESSAGE,
+      );
+      return;
+    }
+
     const result = await runLane({
       lane: {
         bridge,
         client: accountOption.client,
         accessToken: session.accessToken,
-        workspaceId: session.workspaceId as WorkspaceId,
+        // The two ids are different namespaces, and the split is made here at
+        // the seam: the control plane is addressed by the tenant's id from the
+        // credential, the bridge by the id it published for this folder's root.
+        apiWorkspaceId: session.workspaceId,
+        bridgeWorkspaceId: bridgeWorkspace.workspaceId,
         sessionId: target.sessionId,
         laneId,
-        // The label is opaque and derived, never asked for: an id a person has to
-        // invent is a second identity for the same lane.
-        label: `lane-${laneId.slice(0, 8)}`,
         baseCommit: target.baseCommit,
       },
       package: preview.package,
@@ -1259,9 +1398,12 @@ export const activateShell = (
       // already carries its own, and "not approved" is a decision rather than a
       // failure of the lane. A detection refusal is the same kind of sentence
       // for a different reason: it names the provider, which no phase table can
-      // and the person needs in order to change the setting.
+      // and the person needs in order to change the setting. A repository
+      // refusal is a third: the run has one sentence per cause — no link, a
+      // different repository, a detached head — and which one it is changes what
+      // the person opens, links or checks out, so the table cannot speak for it.
       host.showWarning(
-        result.phase === "launch" || result.phase === "detection"
+        result.phase === "launch" || result.phase === "detection" || result.phase === "repository"
           ? result.message
           : LANE_START_FAILED[result.phase],
       );

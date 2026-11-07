@@ -388,6 +388,16 @@ const stubBridge = {
   }),
 };
 
+/**
+ * The bridge id the stub is addressed by.
+ *
+ * No bridge mints an id in this suite, and the read requires one beside a
+ * bridge, so the stub takes this fixed branded value. It is deliberately not
+ * `workspace.workspaceId`: the tenant's id and the bridge's id are different
+ * namespaces, and a call site that swapped them would swap visibly here too.
+ */
+const STUB_BRIDGE_WORKSPACE = "00000000-0000-4000-8000-000000000000" as WorkspaceId;
+
 test("a second lane sees a snapshot, reviews it, applies it, and the row says so", async (t) => {
   if (DATABASE_URL === undefined) {
     t.skip(SKIP_REASON);
@@ -510,8 +520,12 @@ test("a second lane sees a snapshot, reviews it, applies it, and the row says so
     readIncomingChanges({
       client,
       bridge: stubBridge,
+      // The stub echoes ids and accepts any, so the bridge id here is the
+      // suite's own fixed value, deliberately not the tenant's: the read's two
+      // id namespaces stay visibly separate even against a stub.
+      bridgeWorkspaceId: STUB_BRIDGE_WORKSPACE,
       accessToken,
-      workspaceId: workspace.workspaceId,
+      apiWorkspaceId: workspace.workspaceId,
       sessionId,
       laneId,
       viewerId,

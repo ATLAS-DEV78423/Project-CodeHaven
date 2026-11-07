@@ -51,13 +51,11 @@ const lane = (
   root: string,
   laneId: typeof SOURCE,
   baseCommit: string,
-  label: string,
 ): Promise<WorktreeCreateResult> =>
   createGitWorktreeManager({ root }).create({
     workspaceId: WORKSPACE,
     sessionId: SESSION,
     laneId,
-    label,
     baseCommit,
   });
 
@@ -84,8 +82,8 @@ const applyInput = (baseCommit: string, snapshotCommit: string) => ({
 
 test("a clean apply lands both edits and commits nothing", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
 
   // The target lane's own committed work, which a merge must keep.
   writeFileSync(path.join(target.path, "target.txt"), "target\n");
@@ -115,8 +113,8 @@ test("a clean apply lands both edits and commits nothing", async (t) => {
 
 test("a conflicting apply leaves both sides and returns the path", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
 
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
@@ -142,7 +140,7 @@ test("a conflicting apply leaves both sides and returns the path", async (t) => 
 
 test("an apply whose target base moved is refused before any merge runs", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
+  const source = await lane(root, SOURCE, base);
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
 
@@ -165,7 +163,7 @@ test("an apply whose target base moved is refused before any merge runs", async 
   );
   const moved = git(["rev-parse", "HEAD"], root).trim();
   assert.notEqual(moved, base);
-  const target = await lane(root, TARGET, moved, "lane-target");
+  const target = await lane(root, TARGET, moved);
   const before = text(path.join(target.path, "README.md"));
 
   await assert.rejects(
@@ -182,8 +180,8 @@ test("an apply whose target base moved is refused before any merge runs", async 
 
 test("an apply into a dirty target is refused", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
   writeFileSync(path.join(target.path, "dirty.txt"), "uncommitted\n");
@@ -203,8 +201,8 @@ test("an apply records its outcome in the journal", async (t) => {
   // A clean apply writes its record before the merge and removes it once the
   // merge settles, so nothing is left for a reader to recover.
   const clean = repository(t);
-  const cleanSource = await lane(clean.root, SOURCE, clean.base, "lane-source");
-  await lane(clean.root, TARGET, clean.base, "lane-target");
+  const cleanSource = await lane(clean.root, SOURCE, clean.base);
+  await lane(clean.root, TARGET, clean.base);
   writeFileSync(path.join(cleanSource.path, "README.md"), "base\nsource\n");
   const cleanSnapshot = await snapshotOf(clean.root, clean.base);
   await createGitApplyManager({ root: clean.root }).apply(
@@ -218,8 +216,8 @@ test("an apply records its outcome in the journal", async (t) => {
   // A conflict is an operation that genuinely needs recovery, so the record
   // stays. `gitResultCodeSchema` has no `conflicted`, hence `recovery_required`.
   const conflicted = repository(t);
-  const conflictedSource = await lane(conflicted.root, SOURCE, conflicted.base, "lane-source");
-  const conflictedTarget = await lane(conflicted.root, TARGET, conflicted.base, "lane-target");
+  const conflictedSource = await lane(conflicted.root, SOURCE, conflicted.base);
+  const conflictedTarget = await lane(conflicted.root, TARGET, conflicted.base);
   writeFileSync(path.join(conflictedSource.path, "README.md"), "base\nsource\n");
   const conflictedSnapshot = await snapshotOf(conflicted.root, conflicted.base);
   writeFileSync(path.join(conflictedTarget.path, "README.md"), "base\ntarget\n");
@@ -245,8 +243,8 @@ test("an apply records its outcome in the journal", async (t) => {
 
 test("a lane left mid-merge names recovery, not ordinary dirt", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
   writeFileSync(path.join(target.path, "README.md"), "base\ntarget\n");
@@ -270,8 +268,8 @@ test("a lane left mid-merge names recovery, not ordinary dirt", async (t) => {
 
 test("an unrelated dirty lane is still dirty_target", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
   writeFileSync(path.join(target.path, "dirty.txt"), "my own work\n");
@@ -284,8 +282,8 @@ test("an unrelated dirty lane is still dirty_target", async (t) => {
 
 test("a process killed before it can clean up leaves a record a later process reads", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  await lane(root, TARGET, base);
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
 
@@ -325,8 +323,8 @@ test("a process killed before it can clean up leaves a record a later process re
 
 test("a record left before the merge started is stale, and the clean apply clears it", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
 
@@ -374,8 +372,8 @@ test("a record left before the merge started is stale, and the clean apply clear
 
 test("a record whose merge was abandoned is stale", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
   writeFileSync(path.join(target.path, "README.md"), "base\ntarget\n");
@@ -417,8 +415,8 @@ const stateInput = (laneId: typeof SOURCE | typeof TARGET) => ({
 
 test("a clean apply is still pending until the person commits it", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
 
@@ -445,8 +443,8 @@ test("a clean apply is still pending until the person commits it", async (t) => 
 
 test("a conflicted lane reports MERGE_HEAD and the unmerged paths", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
   writeFileSync(path.join(source.path, "README.md"), "base\nsource\n");
   const snapshot = await snapshotOf(root, base);
   writeFileSync(path.join(target.path, "README.md"), "base\ntarget\n");
@@ -464,8 +462,8 @@ test("a conflicted lane reports MERGE_HEAD and the unmerged paths", async (t) =>
 
 test("a lane with no merge at all says so, and the source lane is readable too", async (t) => {
   const { root, base } = repository(t);
-  await lane(root, SOURCE, base, "lane-source");
-  await lane(root, TARGET, base, "lane-target");
+  await lane(root, SOURCE, base);
+  await lane(root, TARGET, base);
 
   const manager = createGitApplyManager({ root });
   const clean = await manager.laneState(stateInput(TARGET));
@@ -481,7 +479,7 @@ test("a lane with no merge at all says so, and the source lane is readable too",
 
 test("a lane that does not exist is not_found, not an empty answer", async (t) => {
   const { root, base } = repository(t);
-  await lane(root, TARGET, base, "lane-target");
+  await lane(root, TARGET, base);
 
   // An absent lane is a different fact from a clean one, and reporting it as
   // "no conflicts, no merge" would tell a person their lane is fine.

@@ -947,3 +947,90 @@ test("a refused snapshot verb is typed by status and echoes nothing", async (t) 
   assert.equal(JSON.stringify(failure).includes(SNAPSHOT_ID), false);
   assert.equal(JSON.stringify(failure).includes(SESSION.accessToken), false);
 });
+
+test("the repository read addresses the route by the tenant id and keeps the identity fields", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    // The route's DTO: the identity plus the provenance the confirmation route
+    // recorded. The lane-start check reads the identity; the provenance is the
+    // server's clock and a user id, and this client draws neither.
+    body: {
+      repository: {
+        remoteUrl: "github.com/acme/api",
+        defaultBranch: "main",
+        confirmedAt: "2026-11-01T10:00:00.000Z",
+        confirmedBy: REVIEWER,
+        confirmedHead: LANE_WORKTREE.baseCommit,
+      },
+    },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.readWorkspaceRepository(SESSION.accessToken, WORKSPACE);
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.ok ? result.value : undefined, {
+    repository: { remoteUrl: "github.com/acme/api", defaultBranch: "main" },
+  });
+  assert.equal(requests[0]?.method, "GET");
+  assert.equal(requests[0]?.url, `/v1/workspaces/${WORKSPACE}/repository`);
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.equal(requests[0]?.body, "");
+  assert.equal(requests[0]?.url.includes(SESSION.accessToken), false);
+});
+
+test("a workspace with no linked repository answers null, and null is not a failure", async (t) => {
+  const { baseUrl } = await serve(t, () => ({ status: 200, body: { repository: null } }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.readWorkspaceRepository(SESSION.accessToken, WORKSPACE);
+
+  // `null` is the route's honest "nothing is linked" — the lane-start check
+  // refuses on it, and a client that turned it into a failure would say
+  // "could not read" where the truth is "there is nothing to read".
+  assert.deepEqual(result, { ok: true, value: { repository: null } });
+});
+
+test("a raw remote url on the wire is malformed, never a value to compare", async (t) => {
+  // The schema's rule, kept at the client edge too: only the canonical form
+  // exists in this system, and a server echoing a raw — possibly
+  // credential-bearing — remote must not reach a comparison that would treat
+  // it as an identity.
+  const { baseUrl } = await serve(t, () => ({
+    status: 200,
+    body: {
+      repository: { remoteUrl: "https://acme:***@github.com/acme/api.git", defaultBranch: "main" },
+    },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.readWorkspaceRepository(SESSION.accessToken, WORKSPACE);
+
+  assert.equal(result.ok, false);
+  const failure = result.ok ? undefined : result.failure;
+  assert.equal(failure?.kind, "malformed");
+  // The refused value does not travel: no credential, no raw remote.
+  assert.equal(JSON.stringify(failure).includes("github.com"), false);
+});
+
+test("a repository body this build cannot read is malformed", async (t) => {
+  const unreadable: readonly unknown[] = [
+    // The wrapper is the answer: a body with no `repository` key says nothing
+    // about this workspace's link.
+    {},
+    // A link missing its branch is a link this check cannot describe.
+    { repository: { remoteUrl: "github.com/acme/api" } },
+    // A non-canonical remote, schema-refused wherever it appears.
+    { repository: { remoteUrl: "https://github.com/acme/api", defaultBranch: "main" } },
+    // `repository` is null or a link, not a list of candidates.
+    { repository: [{ remoteUrl: "github.com/acme/api", defaultBranch: "main" }] },
+  ];
+
+  for (const body of unreadable) {
+    const { baseUrl } = await serve(t, () => ({ status: 200, body }));
+    const client = createApiClient({ baseUrl });
+
+    const result = await client.readWorkspaceRepository(SESSION.accessToken, WORKSPACE);
+    assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+  }
+});

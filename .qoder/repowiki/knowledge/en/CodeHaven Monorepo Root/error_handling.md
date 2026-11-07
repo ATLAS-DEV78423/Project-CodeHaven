@@ -1,43 +1,50 @@
-## Overview
+# Error Handling in the Codehaven Monorepo
 
-CodeHaven uses a layered error-handling strategy across its TypeScript packages and apps, centered on a shared `@codehaven/contracts` package that defines wire-level error envelopes and validation errors. Domain code throws typed domain errors; the API layer maps them to HTTP status codes using standardized error codes.
+## Approach
 
-## Core Error Types
+The monorepo uses a **typed error envelope** model rather than ad-hoc exceptions for cross-process communication. The shared `@codehaven/contracts` package defines:
 
-**Contracts envelope (`packages/contracts/src/errors.ts`)**
-- `ErrorCode` is a Zod enum: `unauthorized | forbidden | not_found | invalid_request | conflict | rate_limited | unsupported | internal`.
-- `gitErrorCodeSchema` provides bridge-local git failure codes: `git_dirty | git_missing | git_stale | git_unsafe | git_recovery_required`.
-- `errorEnvelopeSchema` (Zod strict object) defines the wire format: `{ code, message, correlationId?, details? }` with caps — `details` limited to 32 keys and 4 KiB serialized size.
-- `ContractValidationError` extends `Error`, carries an `issues: ReadonlyArray<{ path, message }>` list. Its constructor deliberately omits the rejected value from the message so repository source, prompts, and secrets cannot leak through validation failures.
-- `parseContract(schema, value)` wraps Zod `safeParse`; on failure it throws `ContractValidationError` with flattened issue paths.
+- An `ErrorCode` enum (`unauthorized`, `forbidden`, `not_found`, `invalid_request`, `conflict`, `rate_limited`, `unsupported`, `internal`) via a Zod schema.
+- A `GitErrorCode` enum (`git_dirty`, `git_missing`, `git_stale`, `git_unsafe`, `git_recovery_required`) for local bridge classification.
+- An `errorEnvelopeSchema` — a strict object with `code`, `message` (1–500 chars), optional `correlationId` (UUID), and optional `details` (record bounded to ≤32 keys and ≤4 KiB serialized bytes).
+- A `ContractValidationError` class plus a `parseContract<T>(schema, value)` helper that throws on validation failure, stripping rejected values so secrets, prompts, or source code never leak through validation errors.
 
-**Bridge client error (`apps/desktop-extension/src/bridge-client/errors.ts`)**
-- `BridgeError extends Error` exposes `code: ErrorCode`, optional `correlationId`, optional `details`. The comment states the message never carries tokens, paths, or values the bridge refused to log.
+Domain packages throw their own `Error` subclasses only within process boundaries:
+- `packages/agent-core/src/ndjson.ts`: `NdjsonError` for malformed provider output (line too long, not JSON). Lines are never echoed because they may contain credentials or source.
+- `packages/collaboration-domain/src/engine.ts`: private `CoordinationMutationError` carrying `status: "rejected" | "conflict"` and a string `code` for internal coordination failures.
 
-**Domain mutation error (`packages/collaboration-domain/src/engine.ts`)**
-- Private `CoordinationMutationError extends Error` with fields `status: "rejected" | "conflict"` and `code: string`. All domain mutations throw this with a two-part code such as `event-id-already-used`, `replay-claim-transition-invalid`, etc., rather than free-form messages.
+Application layers translate these into the typed envelope:
+- `apps/api/src/errors.ts`: maps every `ErrorCode` to an HTTP status via `STATUS_BY_CODE` (the mapping is exhaustive — adding a new code forces compilation failure) and exposes `apiError(code, message, details?)` returning `{ status, body }` where `body` conforms to `ErrorEnvelope`. Route handlers return `ApiError` objects directly; there is no middleware catching thrown errors.
+- `apps/desktop-extension/src/bridge-client/errors.ts`: `BridgeError` carries the wire `ErrorCode`, an optional `correlationId`, and optional `details`, with a comment stating the message must never carry tokens, paths, or other sensitive values.
+- `apps/local-agent-bridge/src/server.ts`: validates both inbound payloads and outbound results through `parseContract`, then wraps results as `{ ok: true/false; code?: ErrorCode; message?: string }` before serializing over the IPC channel.
 
-**Bridge-side local errors (`apps/local-agent-bridge/src/process-registry.ts`, `apps/local-agent-bridge/src/commands/worktree.ts`)**
-- `ProcessSpawnError extends Error` with a fixed message and a narrow `code` union (`not_found | internal`). Comment says the code is the bridge's own error code and never the OS message, because a path must not reach a log line or response.
-- `GitWorktreeError extends Error` with `code: GitFailureCode` (union including `git_failed | recovery_required`, etc.).
+## Key Files
 
-## API Layer Mapping (`apps/api/src/errors.ts`)
+- `packages/contracts/src/errors.ts` — canonical error types, schemas, `parseContract`, `ContractValidationError`
+- `packages/agent-core/src/ndjson.ts` — `NdjsonError`, line-length guard (`MAX_NDJSON_LINE = 256 KiB`)
+- `packages/collaboration-domain/src/engine.ts` — internal `CoordinationMutationError`
+- `apps/api/src/errors.ts` — `ApiError` type, `httpStatusFor`, `apiError`, `UNAUTHORIZED_MESSAGE`
+- `apps/desktop-extension/src/bridge-client/errors.ts` — `BridgeError`
+- `apps/desktop-extension/src/bridge-client/client.ts` — calls `parseContract` inside `parseResult`/`parseRequest` wrappers and catches `ContractValidationError` to convert it to a `BridgeError`
+- `apps/local-agent-bridge/src/server.ts` — central dispatch using `parseContract` for every command handler
 
-- `ApiError = { status: number; body: ErrorEnvelope }` — the HTTP representation of a contracts error.
-- `STATUS_BY_CODE` maps each `ErrorCode` to an HTTP status: unauthorized→401, forbidden→403, not_found→404, invalid_request→400, conflict→409, rate_limited→429, unsupported→501, internal→500.
-- `apiError(code, message, details?)` builds an `ApiError`. The comment notes that two failures with the same code and no `details` are byte-identical so a caller cannot distinguish unknown workspace from non-member workspace.
-- `httpStatusFor(code)` is the public accessor for tests.
-- `unauthorized()` is a convenience builder for the single auth-failure message.
+## Architecture and Conventions
 
-The server (`apps/api/src/server.ts`) imports these helpers and returns `apiError(...)` from route handlers instead of throwing, while top-level request parsing uses `try/catch` around JSON.parse and routes catch attach failures where headers may already be sent.
+1. **Cross-boundary errors are data, not exceptions.** Errors crossing process/module boundaries are represented by `ErrorEnvelope` / `BridgeError` / `ApiError` objects carrying a typed `code` plus a human-readable `message`; callers branch on `code`, not message content.
+2. **Validation is explicit and safe.** All untrusted input goes through `parseContract(schema, value)`, which throws `ContractValidationError` whose `.issues` list contains only path strings and messages — never the rejected payload.
+3. **Details are deliberately small and optional.** The envelope caps `details` at 32 keys and 4 KiB. In `apps/api/src/errors.ts` the comment explains why only a single plan step is ever put there, and that two failures of the same code without details are byte-identical so a caller cannot distinguish unknown vs. non-member workspaces.
+4. **HTTP status mapping is exhaustive.** `STATUS_BY_CODE` covers all eight `ErrorCode` values; `unsupported` maps to 501 because the server knows about the capability but does not implement it. Adding a new enum member without updating the record fails TypeScript compilation.
+5. **Internal-only errors use `Error` subclasses.** `NdjsonError` and `CoordinationMutationError` stay inside their processes; they are never sent over the wire.
+6. **Provider output is refused, not swallowed.** The ndjson reader throws `NdjsonError` when a line is not JSON or exceeds the line limit, with comments explaining that silently skipping a line would lose an event while echoing it could leak secrets.
+7. **No global error middleware in the API.** Route handlers return `ApiError` objects directly from service methods (e.g. `collaboration-memory.ts`, `collaboration-sessions.ts`); the HTTP layer serializes them. There is no top-level `try/catch` wrapping requests in `server.ts`.
+8. **Correlation IDs flow through envelopes.** `correlationId` is part of the envelope schema and is propagated from bridge responses into `BridgeError` so clients can correlate logs across the extension → bridge → API boundary.
 
-## Conventions Observed
+## Conventions and Constraints
 
-1. **Wire errors are schema-defined.** Every cross-process error goes through `ErrorEnvelope` validated by `errorEnvelopeSchema` before serialization. `details` is capped at 32 keys and 4 KiB; oversized payloads fail closed.
-2. **Error codes are enums, not strings.** Route handlers use the `ErrorCode` enum; domain code uses narrow string unions (e.g. `"rejected" | "conflict"` plus a semantic sub-code). This lets callers branch on codes without parsing messages.
-3. **Messages are user-safe, codes are machine-readable.** Comments in both `ContractValidationError` and `BridgeError` explicitly state that messages omit secrets, paths, and raw values; only the code + bounded `details` carry structured context.
-4. **Validation failures become typed exceptions.** `parseContract` centralizes Zod error conversion into `ContractValidationError`, so callers don't need to inspect `z.ZodError` directly.
-5. **Domain errors are thrown; transport errors are returned.** Collaboration engine methods throw `CoordinationMutationError`; API route handlers return `ApiError` objects via `apiError()`, keeping HTTP concerns out of pure domain logic.
-6. **No `panic` / `recover`** — the repo is TypeScript/Node.js; there is no equivalent construct.
-7. **No global middleware framework** — error handling is localized per layer: domain throws, API returns typed objects, the bridge client wraps results in `BridgeError`.
-8. **Correlation IDs are optional but present on wire errors**, enabling tracing across process boundaries.
+- Cross-process error codes come exclusively from the `ErrorCode` / `GitErrorCode` Zod enums defined in `packages/contracts/src/errors.ts`.
+- Any payload entering the system is validated with `parseContract`; a validation failure throws `ContractValidationError`, never returns a partial value.
+- `details` on an error envelope is capped at 32 keys and 4 KiB serialized size by the `errorEnvelopeSchema.refine` check; oversized payloads fail closed.
+- Every `ErrorCode` has exactly one HTTP status in `apps/api/src/errors.ts`; the mapping is enforced by TypeScript's exhaustive `Record<ErrorCode, number>` type.
+- Messages on wire errors (`BridgeError`, `ApiError`) must not contain tokens, paths, raw values, or secrets — documented in the constructor comments of `BridgeError` and `ContractValidationError`.
+- Provider lines longer than 256 KiB or non-JSON are rejected with `NdjsonError`; the offending line is never logged or echoed.
+- Internal coordination failures are signalled via `CoordinationMutationError` with a `status` field (`"rejected"` vs. `"conflict"`) rather than throwing generic errors.

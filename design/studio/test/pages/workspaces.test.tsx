@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderToHtml } from "../render.tsx";
-import { Workspaces } from "../../src/pages/Workspaces.tsx";
+import { WorkspaceRow, Workspaces, type Membership } from "../../src/pages/Workspaces.tsx";
 import { WorkspaceNew } from "../../src/pages/WorkspaceNew.tsx";
 import { WorkspaceRepository } from "../../src/pages/WorkspaceRepository.tsx";
 import { OnboardingWorkspace } from "../../src/pages/OnboardingWorkspace.tsx";
@@ -9,15 +9,50 @@ import { OnboardingWorkspace } from "../../src/pages/OnboardingWorkspace.tsx";
 const storedPath = (html: string): string | null =>
   /Stored path<\/span><code[^>]*>([^<]*)<\/code>/.exec(html)?.[1] ?? null;
 
+/** `GET /v1/workspaces` answers identity and role; the count is a roster read. */
+const MEMBERSHIP: Membership = {
+  workspaceId: "33333333-3333-3333-3333-333333333333",
+  name: "Acme API",
+  role: "owner",
+  members: 4,
+};
+
+const row = (membership: Membership, selecting = false): string =>
+  renderToHtml(
+    <ul>
+      <WorkspaceRow
+        membership={membership}
+        selecting={selecting}
+        onSelect={() => undefined}
+      />
+    </ul>,
+  );
+
 describe("workspace picker", () => {
-  it("lists both memberships with the role each one carries", () => {
+  it("waits for the memberships instead of rendering rows it was given", () => {
     const html = renderToHtml(<Workspaces />);
-    expect(html).toContain("Acme API");
-    expect(html).toContain("docs-pass");
-    expect(html).toContain(">owner<");
-    expect(html).toContain(">editor<");
-    expect(html).toContain("4 members");
-    expect(html).toContain("2 members");
+    // The page reads before it lists, so a server render is the loading state —
+    // and that state names no workspace at all.
+    expect(html).toContain("Loading your workspaces");
+    expect(html).not.toContain("Acme API");
+    expect(html).not.toContain("docs-pass");
+  });
+
+  it("lists a membership with the name, role and roster size the server sent", () => {
+    const owner = row(MEMBERSHIP);
+    expect(owner).toContain("Acme API");
+    expect(owner).toContain(">owner<");
+    expect(owner).toContain("4 members");
+
+    const editor = row({ ...MEMBERSHIP, workspaceId: "w-2", name: "docs-pass", role: "editor", members: 2 });
+    expect(editor).toContain("docs-pass");
+    expect(editor).toContain(">editor<");
+    expect(editor).toContain("2 members");
+  });
+
+  it("disables the row while its selection is in flight", () => {
+    expect(row(MEMBERSHIP, true)).toMatch(/<button[^>]*disabled=""[^>]*>/);
+    expect(row(MEMBERSHIP)).not.toMatch(/<button[^>]*disabled=""/);
   });
 
   it("says in words that picking a workspace binds this device", () => {

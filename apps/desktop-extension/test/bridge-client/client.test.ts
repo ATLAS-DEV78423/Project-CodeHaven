@@ -317,7 +317,6 @@ test("Git/worktree client methods round-trip metadata and preserve the connectio
     workspaceId,
     sessionId,
     laneId,
-    label: "lane-one",
     baseCommit: base,
   });
   assert.equal(created.metadata.state, "ready");
@@ -331,6 +330,10 @@ test("Git/worktree client methods round-trip metadata and preserve the connectio
   const listed = await client.listWorktrees(workspaceId);
   assert.equal(listed.worktrees.length, 1);
   assert.equal(listed.worktrees[0]?.metadata.branch, created.metadata.branch);
+  // One lane, spelled one way by both bridge answers over a real connection.
+  // The label is derived at both ends, so nothing a caller sent can later
+  // disagree with what a listing reconstructs from the worktree's directory.
+  assert.equal(listed.worktrees[0]?.metadata.label, created.metadata.label);
 
   await assert.rejects(
     client.removeWorktree({ workspaceId, sessionId, laneId }),

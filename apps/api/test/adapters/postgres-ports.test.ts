@@ -946,6 +946,9 @@ test("one entry point exposes every port, sharing one pool", async () => {
     "membershipWrites",
     "memberships",
     "memory",
+    // I7: the message plane's port is part of the one composition, so a new
+    // store cannot be wired to a different pool than the rest of the surface.
+    "messages",
     "notifications",
     "plan",
     "presence",

@@ -43,6 +43,14 @@ describe("account settings", () => {
     expect(html).toContain("Sign out everywhere");
   });
 
+  it("says in the render that no route reports the device list", () => {
+    const html = renderToHtml(<Devices />);
+    // There is no devices route in apps/api. The rows stay as the shape they
+    // are, and the page says so where a reader sees it.
+    expect(html).toContain("no route reports");
+    expect(html).toContain("shape");
+  });
+
   it("says notification preferences have no route yet, and disables the switches", () => {
     const html = renderToHtml(<Notifications />);
     expect(html).toContain("no route");

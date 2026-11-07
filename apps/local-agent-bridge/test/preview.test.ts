@@ -46,13 +46,11 @@ const lane = (
   root: string,
   laneId: typeof SOURCE | typeof TARGET,
   baseCommit: string,
-  label: string,
 ): Promise<{ path: string }> =>
   createGitWorktreeManager({ root }).create({
     workspaceId: WORKSPACE,
     sessionId: SESSION,
     laneId,
-    label,
     baseCommit,
   });
 
@@ -80,8 +78,8 @@ const assertLaneUntouched = (worktree: string, head: string, status: string): vo
 
 test("a preview reports the conflict without touching the worktree", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
 
   writeFileSync(path.join(source.path, "f.txt"), "a\nAUTHOR\nc\n");
   commit(source.path, "author");
@@ -105,8 +103,8 @@ test("a preview reports the conflict without touching the worktree", async (t) =
 
 test("a clean preview names no paths and leaves the lane where it was", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
 
   // A new file on one side only: the merge has nothing to reconcile.
   writeFileSync(path.join(source.path, "added.txt"), "added\n");
@@ -128,8 +126,8 @@ test("a clean preview names no paths and leaves the lane where it was", async (t
 
 test("a dirty lane is previewed, not refused, and its work is left alone", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
 
   writeFileSync(path.join(source.path, "f.txt"), "a\nAUTHOR\nc\n");
   commit(source.path, "author");
@@ -152,7 +150,7 @@ test("a dirty lane is previewed, not refused, and its work is left alone", async
 
 test("a preview says the base is stale instead of promising a clean merge", async (t) => {
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
+  const source = await lane(root, SOURCE, base);
   writeFileSync(path.join(source.path, "f.txt"), "a\nAUTHOR\nc\n");
   commit(source.path, "author");
   const snapshotCommit = git(["rev-parse", "HEAD"], source.path).trim();
@@ -176,7 +174,7 @@ test("a preview says the base is stale instead of promising a clean merge", asyn
   );
   const moved = git(["rev-parse", "HEAD"], root).trim();
   assert.notEqual(moved, base);
-  const target = await lane(root, TARGET, moved, "lane-target");
+  const target = await lane(root, TARGET, moved);
   const targetHead = git(["rev-parse", "HEAD"], target.path).trim();
 
   const manager = createGitApplyManager({ root });
@@ -202,8 +200,8 @@ test("a preview killed after merge-tree leaves no merge in progress", async (t) 
   // performs the real `merge-tree` and then throws, which is the observable
   // shape of the process dying between the work and the answer.
   const { root, base } = repository(t);
-  const source = await lane(root, SOURCE, base, "lane-source");
-  const target = await lane(root, TARGET, base, "lane-target");
+  const source = await lane(root, SOURCE, base);
+  const target = await lane(root, TARGET, base);
 
   writeFileSync(path.join(source.path, "f.txt"), "a\nAUTHOR\nc\n");
   commit(source.path, "author");

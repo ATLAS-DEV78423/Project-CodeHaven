@@ -40,12 +40,17 @@ import type { LaneStartHandoff } from "../src/session/worktree-provisioning.ts";
  */
 
 const WORKSPACE = "55555555-5555-4555-8555-555555555555" as WorkspaceId;
+// The tenant's workspace id is a different string from the bridge's: a handoff
+// carries both, and a test that only ever passes one value cannot tell which
+// side received it.
+const API_WORKSPACE = "44444444-4444-4444-8444-444444444444";
 const SESSION = "66666666-6666-4666-8666-666666666666" as SessionId;
 const LANE = "88888888-8888-4888-8888-888888888888" as LaneId;
 const START = "2026-01-01T00:00:00.000Z";
 
 const HANDOFF: LaneStartHandoff = {
-  workspaceId: WORKSPACE,
+  apiWorkspaceId: API_WORKSPACE,
+  bridgeWorkspaceId: WORKSPACE,
   sessionId: SESSION,
   laneId: LANE,
   metadata: {
@@ -297,7 +302,7 @@ test("the launch composition starts the adapter in the handoff's worktree", asyn
   const fake = fakeBridge();
   const port = createLaneAgentPort({
     bridge: fake.bridge,
-    workspaceId: WORKSPACE,
+    bridgeWorkspaceId: WORKSPACE,
     confirm: async () => true,
     hostEnv: { PATH: "/usr/bin", HOME: "/home/ada", AWS_SECRET_ACCESS_KEY: "nope" },
   });
@@ -316,6 +321,8 @@ test("the launch composition starts the adapter in the handoff's worktree", asyn
   assert.equal(starts[0]?.instructions, "memory only");
   // The composition declares the allowlisted environment, never the whole one.
   assert.deepEqual(fake.launched[0]?.env, { PATH: "/usr/bin", HOME: "/home/ada" });
+  // And the bridge is addressed by its own id, never the tenant's.
+  assert.equal(fake.launched[0]?.workspaceId, WORKSPACE);
 
   if (!launched.ok) return;
   const events: ContractAgentEvent[] = [];
@@ -331,7 +338,7 @@ test("the port the composition builds asks a person before any child can start",
   const presented: LaunchApprovalPresentation[] = [];
   const port = createLaneAgentPort({
     bridge: fake.bridge,
-    workspaceId: WORKSPACE,
+    bridgeWorkspaceId: WORKSPACE,
     confirm: async (presentation) => {
       presented.push(presentation);
       return false;
@@ -371,7 +378,7 @@ test("a denied approval returns approval_denied and starts no process", async ()
   const presented: LaunchApprovalPresentation[] = [];
   const port = createLaneAgentPort({
     bridge: fake.bridge,
-    workspaceId: WORKSPACE,
+    bridgeWorkspaceId: WORKSPACE,
     confirm: async (presentation) => {
       presented.push(presentation);
       return false;
@@ -403,7 +410,7 @@ test("an approved launch works in the handoff cwd and is told exactly the instru
   const fake = fakeBridge();
   const port = createLaneAgentPort({
     bridge: fake.bridge,
-    workspaceId: WORKSPACE,
+    bridgeWorkspaceId: WORKSPACE,
     confirm: async () => true,
   });
   const { adapter, starts } = fakeAdapter({ launchWith: port });

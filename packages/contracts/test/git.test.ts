@@ -75,7 +75,6 @@ test("Git/worktree contracts accept bounded metadata-only shapes", () => {
       workspaceId: UUID,
       sessionId: SESSION,
       laneId: LANE,
-      label: "lane-one",
       baseCommit: COMMIT,
     }).success,
     true,
@@ -134,7 +133,11 @@ test("Git/worktree contracts reject traversal, absolute, backslash, NUL, and mal
       baseCommit,
     );
   }
-  for (const label of ["../lane", "/tmp/lane", "lane\\one", "lane\0one", ""]) {
+  // The label is not caller data at all, so a create payload that carries one is
+  // refused however it is spelled — including the well-formed managed label the
+  // bridge itself answers with. `lane-one` is in this list on purpose: it passes
+  // `worktreeLabelSchema` and still has no place on the input.
+  for (const label of ["../lane", "/tmp/lane", "lane\\one", "lane\0one", "", "lane-one"]) {
     assert.equal(worktreeCreatePayloadSchema.safeParse({ ...valid, label }).success, false, label);
   }
   for (const branch of ["../main", "/main", "refs\\heads\\main", "codehaven/../main", ""]) {

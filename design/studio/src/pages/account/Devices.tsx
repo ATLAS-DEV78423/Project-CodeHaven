@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Laptop, Server, Smartphone } from "lucide-react";
 import SlideToConfirm from "../../components/kokonut/slide-to-confirm.tsx";
 import { cn } from "../../lib/cn.ts";
+import { Alert } from "../../ui/Alert.tsx";
 import { Badge } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { SettingsShell } from "../../layouts/SettingsShell.tsx";
@@ -38,6 +39,12 @@ export const Devices = () => {
           Every session holding a refresh token for your account. Revoke anything you do not recognise.
         </p>
       </header>
+
+      <Alert className="mt-5">
+        <span className="font-medium text-fg-2">This list is a shape:</span> no route reports the devices
+        attached to your account, so the rows below are the shape that list will take — not sessions the
+        server has confirmed. The revoke controls are not wired to anything yet.
+      </Alert>
 
       <ul className="mt-6 overflow-hidden rounded-[16px] border border-line bg-ink-850">
         {DEVICES.map((device) => {

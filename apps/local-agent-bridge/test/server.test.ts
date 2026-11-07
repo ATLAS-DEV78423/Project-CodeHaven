@@ -749,7 +749,7 @@ test("Git/worktree commands return bounded metadata and keep the connection usab
   client.send({
     id: "create",
     command: "git.worktree.create",
-    payload: { workspaceId, sessionId, laneId, label: "lane-one", baseCommit: base },
+    payload: { workspaceId, sessionId, laneId, baseCommit: base },
   });
   const createdResponse = await client.next();
   assert.equal(createdResponse.status, "ok");
@@ -855,7 +855,6 @@ test("Git/worktree commands reject unknown workspaces and map Git failures safel
       workspaceId: bridge.workspaceId(0),
       sessionId: "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
       laneId: "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
-      label: "lane-one",
       baseCommit: execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: root,
         encoding: "utf8",
@@ -1502,19 +1501,19 @@ test("a snapshot and a clean apply cross the wire and commit nothing", async (t)
   const authorId = "8f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
   const deviceId = "9f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 
-  const lanePath = async (laneId: string, label: string): Promise<string> => {
+  const lanePath = async (laneId: string): Promise<string> => {
     client.send({
       id: `create-${laneId}`,
       command: "git.worktree.create",
-      payload: { workspaceId, sessionId, laneId, label, baseCommit: base },
+      payload: { workspaceId, sessionId, laneId, baseCommit: base },
     });
     const response = await client.next();
     assert.equal(response.status, "ok");
     return worktreeCreateResultSchema.parse(response.payload).path;
   };
 
-  const sourcePath = await lanePath(sourceLane, "lane-source");
-  const targetPath = await lanePath(targetLane, "lane-target");
+  const sourcePath = await lanePath(sourceLane);
+  const targetPath = await lanePath(targetLane);
   writeFileSync(path.join(sourcePath, "README.md"), "base\nsource\n");
 
   client.send({
@@ -1584,19 +1583,19 @@ test("a conflicting apply over the wire is a result with the paths, not an error
   const authorId = "8f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
   const deviceId = "9f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 
-  const lanePath = async (laneId: string, label: string): Promise<string> => {
+  const lanePath = async (laneId: string): Promise<string> => {
     client.send({
       id: `create-${laneId}`,
       command: "git.worktree.create",
-      payload: { workspaceId, sessionId, laneId, label, baseCommit: base },
+      payload: { workspaceId, sessionId, laneId, baseCommit: base },
     });
     const response = await client.next();
     assert.equal(response.status, "ok");
     return worktreeCreateResultSchema.parse(response.payload).path;
   };
 
-  const sourcePath = await lanePath(sourceLane, "lane-source");
-  const targetPath = await lanePath(targetLane, "lane-target");
+  const sourcePath = await lanePath(sourceLane);
+  const targetPath = await lanePath(targetLane);
   writeFileSync(path.join(sourcePath, "README.md"), "base\nsource\n");
   client.send({
     id: "snapshot",

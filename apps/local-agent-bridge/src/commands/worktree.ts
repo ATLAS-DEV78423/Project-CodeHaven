@@ -92,6 +92,13 @@ const isInside = (root: string, candidate: string): boolean => {
   return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
 };
 
+/**
+ * The one label one lane is known by, and the only place that spelling exists.
+ *
+ * `create` answers with this and `list` reconstructs it from the worktree's
+ * directory name, which is the lane id — so it is the only form that survives a
+ * bridge restart, and it is not caller data. Nothing else may derive a label.
+ */
 const managedLabel = (laneId: string): string => `lane-${laneId.slice(0, 12)}`;
 
 const branchFor = (sessionId: string, laneId: string): string => `codehaven/${sessionId}/${laneId}`;
@@ -473,8 +480,11 @@ export class GitWorktreeManager {
     target: string,
     branch: string,
   ): WorktreeCreateResult {
+    // Derived, never echoed: this is the same `managedLabel` the post-hoc
+    // `list` answers with, so the two ends of one lane agree without anyone
+    // keeping them in agreement.
     const metadata: LaneWorktreeMetadata = parseContract(laneWorktreeMetadataSchema, {
-      label: input.label,
+      label: managedLabel(input.laneId),
       branch,
       baseCommit: input.baseCommit,
       state: "ready",

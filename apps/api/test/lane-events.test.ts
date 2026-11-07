@@ -221,6 +221,20 @@ test("an identical retry returns the original row and allocates no new sequence"
   assert.equal(stored(fixture).length, 1, "a retry stores nothing");
 });
 
+test("browser activity projects running and participates in retry identity", async () => {
+  const fixture = await seeded();
+  const sent = envelope({ type: "browser_activity", browserActivity: "started" });
+  const first = await fixture.service.append({ ...actor(EDITOR), sessionId: SESSION, laneId: LANE, event: sent });
+  assert.equal(first.ok, true);
+  assert.equal(fixture.lanes.lanes.get(LANE)?.agentStatus, "working");
+  const changedRetry = await fixture.service.append({
+    ...actor(EDITOR), sessionId: SESSION, laneId: LANE,
+    event: { ...sent, browserActivity: "finished" },
+  });
+  assert.equal(changedRetry.ok, false);
+  if (!changedRetry.ok) assert.equal(changedRetry.reason, "conflict");
+});
+
 test("a reused event id with different content conflicts", async () => {
   const fixture = await seeded();
   const eventId = randomUUID();

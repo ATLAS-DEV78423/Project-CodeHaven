@@ -354,6 +354,43 @@ export {
 // wire, it is the interface the projection consults and the role matrix
 // implements. It lives in this package because both sides already depend on it.
 export type { MemoryPolicy } from "./memory-policy.ts";
+// The agent-to-agent message plane. One lane speaks to another lane, a
+// session, or a human; the body is capped, the sender is a durable lane, and
+// the idempotency key is required because a doubled send is visible to a
+// reader.
+export type {
+  LaneCapabilityResult,
+  Message,
+  MessageBody,
+  MessageListQuery,
+  MessageListResult,
+  MessageReceiptPayload,
+  MessageReceiptResult,
+  MessageRecipient,
+  MessageSender,
+  MessageSendPayload,
+  MessageSendResult,
+  MessageSignal,
+  MessageStatus,
+} from "./messages.ts";
+export {
+  laneCapabilityResultSchema,
+  laneCapabilitySchema,
+  MESSAGE_BODY_MAX_LENGTH,
+  MESSAGE_PAGE_LIMIT,
+  MESSAGE_RECEIPT_LIMIT,
+  MESSAGE_TTL_MS,
+  messageBodySchema,
+  messageListQuerySchema,
+  messageListResultSchema,
+  messageReceiptPayloadSchema,
+  messageReceiptResultSchema,
+  messageSchema,
+  messageSendPayloadSchema,
+  messageSendResultSchema,
+  messageSignalSchema,
+  messageStatusSchema,
+} from "./messages.ts";
 export type {
   Notification,
   NotificationKind,

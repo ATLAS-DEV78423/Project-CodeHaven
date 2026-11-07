@@ -217,6 +217,35 @@ test("the bridge's two refusals are two different sentences", () => {
   );
 });
 
+test("a running bridge with nothing approved here is not called a bridge that is down", () => {
+  // Two configuration facts, two fixes, and neither may borrow the sentence
+  // about a machine that is not running: that one tells a person to start a
+  // bridge that is already up. Neither sentence names a root or an id.
+  const noRoot = derive([
+    {
+      snapshot: snapshot({ state: "reviewed", reviewedBy: AUTHOR }),
+      diff: { kind: "absent", why: "no_matching_workspace" },
+    },
+  ]).rows[0];
+  assert.equal(
+    noRoot?.blocked,
+    "Apply is unavailable: the local bridge has no approved workspace for this folder. Start the bridge against this folder, then try again.",
+  );
+  assert.deepEqual(noRoot?.verbs, []);
+
+  const noFolder = derive([
+    {
+      snapshot: snapshot({ state: "reviewed", reviewedBy: AUTHOR }),
+      diff: { kind: "absent", why: "no_folder_open" },
+    },
+  ]).rows[0];
+  assert.equal(
+    noFolder?.blocked,
+    "Apply is unavailable: no workspace folder is open in the editor.",
+  );
+  assert.deepEqual(noFolder?.verbs, []);
+});
+
 test("a conflict in another lane is information, not a warning", () => {
   const [row] = derive([
     {

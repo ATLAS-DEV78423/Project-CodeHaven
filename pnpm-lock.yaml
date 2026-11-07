@@ -182,6 +182,15 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  apps/agent-mcp:
+    dependencies:
+      '@codehaven/agent-core':
+        specifier: workspace:*
+        version: link:../../packages/agent-core
+      '@codehaven/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+
   apps/api:
     dependencies:
       '@codehaven/collaboration-domain':

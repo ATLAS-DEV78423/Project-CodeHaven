@@ -47,6 +47,7 @@ import {
   type SnapshotCreateResult,
   snapshotCreatePayloadSchema,
   snapshotCreateResultSchema,
+  type WorkspaceId,
   type WorktreeCreatePayload,
   type WorktreeCreateResult,
   type WorktreeListResult,
@@ -84,7 +85,15 @@ export interface BridgeClient {
   launchProcess(input: LaunchProcessInput): Promise<ProcessLaunchResult>;
   stopProcess(processId: string): Promise<ProcessStopResult>;
   gitStatus(workspaceId: string): Promise<GitStatusResult>;
-  gitIdentity(workspaceId: string): Promise<GitIdentityResult>;
+  /**
+   * Which repository an approved root is a checkout of.
+   *
+   * Addressed by the id this bridge minted for that root: the tenant's control
+   * plane id is a different value with the same shape, and the registry answers
+   * nothing for it, so the brand on the parameter is what keeps the two spaces
+   * apart at the call site.
+   */
+  gitIdentity(workspaceId: WorkspaceId): Promise<GitIdentityResult>;
   gitDiff(input: GitDiffPayload): Promise<GitDiffResult>;
   /** Commit a lane worktree into an immutable local snapshot ref. */
   createSnapshot(input: SnapshotCreatePayload): Promise<SnapshotCreateResult>;
@@ -457,7 +466,7 @@ export const connectBridge = async (options: {
     return parseResult(() => parseContract(gitStatusResultSchema, payload));
   };
 
-  const gitIdentity = async (workspaceId: string): Promise<GitIdentityResult> => {
+  const gitIdentity = async (workspaceId: WorkspaceId): Promise<GitIdentityResult> => {
     const payload = await request("git.identity", { workspaceId });
     return parseResult(() => parseContract(gitIdentityResultSchema, payload));
   };

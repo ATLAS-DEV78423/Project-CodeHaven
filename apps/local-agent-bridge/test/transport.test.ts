@@ -54,7 +54,6 @@ const snapshotOf = async (root: string, base: string) => {
     workspaceId: WORKSPACE,
     sessionId: SESSION,
     laneId: LANE,
-    label: "lane-one",
     baseCommit: base,
   });
   writeFileSync(path.join(worktree.path, "README.md"), "base\nlane\n");

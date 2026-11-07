@@ -17,6 +17,7 @@ export {
 export {
   type AgentAdapter,
   type AgentDetection,
+  type AgentMcpServer,
   type AgentMessage,
   type AgentOutcome,
   type AgentRefusalReason,
@@ -27,8 +28,15 @@ export {
   type AgentStopResult,
   COARSE_EVENT_TYPES,
   eventAllowedBy,
+  MCP_SERVER_NAME_PATTERN,
+  mcpServerNamesAreValid,
   REQUIRED_CAPABILITY,
 } from "./adapter.ts";
+export {
+  type BrowserActivityTracker,
+  createBrowserActivityTracker,
+  isBrowserActivitySignal,
+} from "./browser-activity.ts";
 export { createClaudeAdapter, resolveClaudeExecutable } from "./claude.ts";
 export { createCodexAdapter, resolveCodexExecutable } from "./codex.ts";
 export {

@@ -52,6 +52,7 @@ export const agentEventSchema = z.strictObject({
     "progress_summary",
     "approval_waiting",
     "files_changed",
+    "browser_activity",
     "session_finished",
     "session_error",
   ]),
@@ -60,6 +61,7 @@ export const agentEventSchema = z.strictObject({
   // A short status line only; a provider's native transcript text never travels here.
   detail: z.string().max(500).optional(),
   changedPaths: z.array(repoRelativePathSchema).max(200).optional(),
+  browserActivity: z.enum(["started", "finished"]).optional(),
 });
 
 export type ProviderId = z.infer<typeof providerIdSchema>;

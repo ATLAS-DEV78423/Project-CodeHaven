@@ -12,12 +12,15 @@ import { type AcpClient, type AcpNotification, createAcpClient } from "./acp.ts"
 import type {
   AgentAdapter,
   AgentDetection,
+  AgentMcpServer,
   AgentMessage,
   AgentOutcome,
   AgentRun,
   AgentStartInput,
   AgentStopResult,
 } from "./adapter.ts";
+import { mcpServerNamesAreValid } from "./adapter.ts";
+import { createBrowserActivityTracker, isBrowserActivitySignal } from "./browser-activity.ts";
 import type { AgentProcess, AgentProcessPort } from "./process.ts";
 
 type Platform = "win32" | "linux" | "darwin" | string;
@@ -141,6 +144,7 @@ type RunState = {
   readonly process: AgentProcess;
   readonly sessionId: string;
   readonly queue: EventQueue;
+  readonly browserActivity: ReturnType<typeof createBrowserActivityTracker>;
   terminal: boolean;
   /** The state the run ended in, once it reached one. `undefined` while running. */
   endedAs: AgentState | undefined;
@@ -172,12 +176,13 @@ const event = (
   now: () => Date,
   type: AgentEvent["type"],
   agentState: AgentEvent["agentState"],
-  extra: { readonly changedPaths?: readonly string[] } = {},
+  extra: { readonly changedPaths?: readonly string[]; readonly browserActivity?: "started" | "finished" } = {},
 ): AgentEvent => ({
   type,
   agentState,
   occurredAt: timestamp(now),
   ...(extra.changedPaths === undefined ? {} : { changedPaths: [...extra.changedPaths] }),
+  ...(extra.browserActivity === undefined ? {} : { browserActivity: extra.browserActivity }),
 });
 
 const updateOf = (notification: AcpNotification): Record<string, unknown> | undefined => {
@@ -224,10 +229,51 @@ const providerVersion = (value: unknown): string | undefined => {
 const isDisconnect = (error: unknown): boolean =>
   error instanceof Error && error.message === "ACP transport disconnected";
 
-const mapUpdate = (update: Record<string, unknown>, now: () => Date, queue: EventQueue): void => {
+/**
+ * The MCP servers of a run, in the shape ACP's `session/new` and
+ * `session/load` carry them.
+ *
+ * ACP's `McpServer` is `{ name, command, args, env }` — the same three
+ * fields CodeHaven's `AgentMcpServer` has, plus the environment list. The
+ * environment is empty on purpose: a launch declares its whole environment
+ * and this server's configuration travels in a file's path, not in a variable
+ * (AGENTS.md §5.3, `LAUNCH_ENV_ALLOWLIST` is closed).
+ */
+const acpMcpServers = (
+  servers: readonly AgentMcpServer[] | undefined,
+): Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }> =>
+  (servers ?? []).map((server) => ({
+    name: server.name,
+    command: server.command,
+    args: [...server.args],
+    env: [],
+  }));
+
+const mapUpdate = (update: Record<string, unknown>, now: () => Date, state: RunState): void => {
+  const queue = state.queue;
   const kind = update.sessionUpdate;
   if (typeof kind !== "string" || kind === "agent_thought_chunk") return;
   if (kind === "user_message_chunk") return;
+  if (kind === "tool_call" || kind === "tool_call_update") {
+    const rawInput = isRecord(update.rawInput) ? update.rawInput : {};
+    const signal = {
+      ...(typeof update.title === "string" ? { title: update.title } : {}),
+      ...(typeof update.kind === "string" ? { kind: update.kind } : {}),
+      ...(typeof update.toolName === "string" ? { name: update.toolName } : {}),
+      ...(typeof rawInput.command === "string" ? { command: rawInput.command } : {}),
+    };
+    if (isBrowserActivitySignal(signal) || typeof rawInput.url === "string") {
+      const status = update.status;
+      const id = typeof update.toolCallId === "string"
+        ? update.toolCallId
+        : `${typeof update.title === "string" ? update.title : ""}|${typeof update.kind === "string" ? update.kind : ""}|${typeof update.toolName === "string" ? update.toolName : ""}`;
+      const transition = status === "completed" || status === "failed"
+        ? state.browserActivity.finish(id)
+        : state.browserActivity.start(id);
+      if (transition !== undefined) queue.push(event(now, "browser_activity", "running", { browserActivity: transition }));
+      return;
+    }
+  }
   const paths = validPaths(update);
   if (paths.length > 0) {
     queue.push(event(now, "files_changed", "running", { changedPaths: paths }));
@@ -273,7 +319,7 @@ export const createOpenCodeAdapter = (options: OpenCodeAdapterOptions): AgentAda
     try {
       for await (const notification of state.client.notifications) {
         const update = updateOf(notification);
-        if (update !== undefined && !state.terminal) mapUpdate(update, now, state.queue);
+        if (update !== undefined && !state.terminal) mapUpdate(update, now, state);
       }
       if (!state.terminal) {
         finishAs(state, "failed");
@@ -328,6 +374,11 @@ export const createOpenCodeAdapter = (options: OpenCodeAdapterOptions): AgentAda
     if (input.resume !== undefined && !defaultCapabilities.resume) {
       return { ok: false, reason: "unsupported_capability" };
     }
+    // A name that cannot be a configuration key would address a different
+    // configuration than the one that was asked for.
+    if (!mcpServerNamesAreValid(input.mcpServers)) {
+      return { ok: false, reason: "invalid_input" };
+    }
     const executable = resolveOpenCodeExecutable(options);
     if (executable === undefined) return { ok: false, reason: "not_available" };
     let process: AgentProcess;
@@ -357,13 +408,16 @@ export const createOpenCodeAdapter = (options: OpenCodeAdapterOptions): AgentAda
           await client.request("session/load", {
             sessionId: previous.sessionId,
             cwd: input.workspaceRoot,
-            mcpServers: [],
+            mcpServers: acpMcpServers(input.mcpServers),
           }),
         );
         sessionId = loaded?.sessionId ?? previous.sessionId;
       } else {
         const created = sessionResult(
-          await client.request("session/new", { cwd: input.workspaceRoot, mcpServers: [] }),
+          await client.request("session/new", {
+            cwd: input.workspaceRoot,
+            mcpServers: acpMcpServers(input.mcpServers),
+          }),
         );
         if (created === undefined) throw new Error("ACP session unavailable");
         sessionId = created.sessionId;
@@ -385,6 +439,7 @@ export const createOpenCodeAdapter = (options: OpenCodeAdapterOptions): AgentAda
         process,
         sessionId,
         queue: createEventQueue(),
+        browserActivity: createBrowserActivityTracker(),
         terminal: false,
         endedAs: undefined,
         settled: settled.promise,

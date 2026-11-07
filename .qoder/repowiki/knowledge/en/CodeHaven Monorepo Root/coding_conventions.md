@@ -1,2 +1,3 @@
-- New packages and apps are added by creating a sibling directory under `packages/` or `apps/` and registering its `tsconfig.json` path in the root `tsconfig.json` `references` array.
-- Linting and formatting go through Biome using the root `biome.json` config rather than per-package overrides, with 2-space indentation and a 100-column line width.
+- TypeScript projects share compiler settings through `tsconfig.base.json` and opt into composite builds with `composite: true`, `declaration: true`, and `declarationMap: true` for inter-package typing.
+- Source files use ESM with NodeNext module resolution and verbatim module syntax, with relative imports rewritten to include extensions.
+- Linting and formatting are centralized through Biome via the root `biome.json`, which excludes generated directories (`dist`, `.graphify`, `.opencode`, `node_modules`, `design/studio`) and enables Tailwind directive parsing.

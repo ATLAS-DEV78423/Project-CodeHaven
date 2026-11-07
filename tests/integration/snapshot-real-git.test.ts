@@ -114,14 +114,12 @@ const seedRepository = async (): Promise<Fixture> => {
     workspaceId,
     sessionId,
     laneId: authorLane,
-    label: "lane-author",
     baseCommit,
   });
   const reviewer = await worktrees.create({
     workspaceId,
     sessionId,
     laneId: reviewerLane,
-    label: "lane-reviewer",
     baseCommit,
   });
   return {

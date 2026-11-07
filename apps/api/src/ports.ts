@@ -11,6 +11,9 @@ import type {
   LaneWorktreeMetadata,
   MemoryEvent,
   MemoryItem,
+  MessageRecipient,
+  MessageSender,
+  MessageStatus,
   NotificationId,
   NotificationKind,
   PlanStepId,
@@ -1154,8 +1157,103 @@ export type NotificationPort = {
   ) => Promise<boolean>;
 };
 
-/** A plan step's state. The `switch` the projection branches on, so it is closed. */
-export type PlanStepState = "pending" | "in_progress" | "done" | "blocked" | "abandoned";
+/**
+ * One agent-to-agent message, shaped like the `agent_messages` row it will
+ * become.
+ *
+ * The body is here and not in the activity event that announces it: the event
+ * log is a durable index of what happened, every member of the workspace can
+ * read it, and a message body is content. The body travels behind the route
+ * that authorizes the read, and the event carries ids and states only.
+ *
+ * `deliveredAt` and `consumedAt` are absent while the message has not reached
+ * those states, for the same reason the notification's `readAt` is optional:
+ * the port speaks in optional facts and the wire's nullable spelling is the
+ * route's conversion.
+ */
+export type StoredMessage = {
+  readonly messageId: EventId;
+  readonly workspaceId: WorkspaceId;
+  readonly sessionId: SessionId;
+  readonly from: MessageSender;
+  readonly to: MessageRecipient;
+  readonly body: string;
+  readonly status: MessageStatus;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly idempotencyKey: string;
+  readonly deliveredAt?: string;
+  readonly consumedAt?: string;
+};
+
+/**
+ * What a list may narrow to. Every field is optional; absent means "no
+ * narrowing on this axis".
+ *
+ * `laneId` is the lane whose traffic the list is about — addressed to it OR
+ * sent by it. `addressedLaneId` is narrower: only what was addressed to that
+ * lane. The two are separate because a lane's OWN inbox is not the same set
+ * as a lane's traffic: a lane capability may read the first and never the
+ * second.
+ */
+export type MessageScope = {
+  readonly workspaceId: WorkspaceId;
+  readonly limit: number;
+  readonly sessionId?: SessionId;
+  readonly laneId?: LaneId;
+  readonly addressedLaneId?: LaneId;
+};
+
+/**
+ * The message store.
+ *
+ * `append` is deduped by `(workspace_id, idempotency_key)` and reports whether
+ * it wrote, for the reason the notification port does: a sender that retries
+ * after a crash between the write and the acknowledgement must be able to run
+ * the same append again and have it be a no-op. A doubled chat message is
+ * visible to a reader, which is why the key is required rather than optional.
+ *
+ * `markDelivered` and `markConsumed` move a row FORWARD and only forward, so
+ * they are guarded by the status they move from rather than by the caller's
+ * claim about it. They answer with the row they moved, or `undefined` when
+ * nothing moved — which is how the service tells "already there" (a retry)
+ * from "never delivered" (a refusal).
+ *
+ * `expireDue` is the expiry correction, and it exists because there is no
+ * reaper: a row whose time has passed is corrected in the same write that
+ * reports it as `expired`. It is a separate operation rather than a side
+ * effect of `list` because the receipt needs the same correction before it
+ * decides whether a message may move.
+ */
+export type MessagePort = {
+  readonly append: (message: StoredMessage) => Promise<"written" | "duplicate">;
+  readonly find: (
+    workspaceId: WorkspaceId,
+    messageId: EventId,
+  ) => Promise<StoredMessage | undefined>;
+  /** The row that already holds this idempotency key, if any. */
+  readonly findByIdempotencyKey: (
+    workspaceId: WorkspaceId,
+    idempotencyKey: string,
+  ) => Promise<StoredMessage | undefined>;
+  readonly list: (scope: MessageScope) => Promise<readonly StoredMessage[]>;
+  /** Moves a `pending` row to `delivered`; `undefined` when nothing moved. */
+  readonly markDelivered: (
+    workspaceId: WorkspaceId,
+    messageId: EventId,
+    at: string,
+  ) => Promise<StoredMessage | undefined>;
+  /** Moves a `delivered` row to `consumed`; `undefined` when nothing moved. */
+  readonly markConsumed: (
+    workspaceId: WorkspaceId,
+    messageId: EventId,
+    at: string,
+  ) => Promise<StoredMessage | undefined>;
+  /** Corrects every lapsed `pending` row in the workspace; answers how many. */
+  readonly expireDue: (workspaceId: WorkspaceId, at: string) => Promise<number>;
+};
+
+/** A plan step's state. The `switch` the projection branches on, so it is closed. */export type PlanStepState = "pending" | "in_progress" | "done" | "blocked" | "abandoned";
 
 /**
  * One plan step, shaped like the `plan_steps` row it will become.

@@ -130,8 +130,12 @@ test("OpenCode runs through the bridge protocol from a lane-start handoff", {
   client = await connectBridge({ sessionFilePath: sessionFile });
 
   const workspaceId = workspaces.workspaces[0]?.workspaceId as WorkspaceId;
+  // This probe never reaches the control plane, so the tenant's workspace id is
+  // a stand-in — deliberately a different value from the bridge's own id, so a
+  // handoff that put the bridge id in the API field would be visible here.
   const handoff: LaneStartHandoff = {
-    workspaceId,
+    apiWorkspaceId: "00000000-0000-4000-8000-000000000000",
+    bridgeWorkspaceId: workspaceId,
     sessionId: SESSION,
     laneId: LANE,
     metadata: {
@@ -145,7 +149,7 @@ test("OpenCode runs through the bridge protocol from a lane-start handoff", {
 
   const port = createLaneAgentPort({
     bridge: client,
-    workspaceId,
+    bridgeWorkspaceId: workspaceId,
     // A live test is run by a person who has just chosen to start this provider.
     confirm: async () => true,
     hostEnv: process.env,

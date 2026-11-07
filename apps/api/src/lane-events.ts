@@ -133,6 +133,8 @@ const projectionFor = (event: AgentEvent): LaneAgentStatus | undefined => {
       return "idle";
     case "session_started":
       return "working";
+    case "browser_activity":
+      break;
     case "approval_waiting":
       return "waiting";
     case "status_changed":
@@ -169,6 +171,7 @@ export const sameLaneEventEnvelope = (left: LaneEventEnvelope, right: LaneEventE
   left.runId === right.runId &&
   left.runSequence === right.runSequence &&
   left.type === right.type &&
+  left.browserActivity === right.browserActivity &&
   left.agentState === right.agentState &&
   Date.parse(left.occurredAt) === Date.parse(right.occurredAt) &&
   (left.detail ?? null) === (right.detail ?? null) &&

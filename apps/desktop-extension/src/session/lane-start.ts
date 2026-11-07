@@ -3,6 +3,7 @@ import type {
   LaneId,
   ProviderId,
   SessionId,
+  WorkspaceId,
   WorktreeCreatePayload,
 } from "@codehaven/contracts";
 import type { ApiClient } from "./api-client.ts";
@@ -45,11 +46,22 @@ export type StartLaneInput = {
   readonly bridge: WorktreeProvisionBridge;
   readonly client: Pick<ApiClient, "joinLane" | "attachLaneWorktree">;
   readonly accessToken: string;
-  readonly workspaceId: WorktreeCreatePayload["workspaceId"];
+  /**
+   * The tenant's workspace id: the address of every control-plane route this
+   * start calls. The server's own UUID, and nothing the bridge recognises.
+   */
+  readonly apiWorkspaceId: string;
+  /**
+   * The bridge's id for the root this lane is created in. The bridge mints a
+   * UUID per approved `--workspace` root and refuses one it did not mint, so
+   * this arrives resolved from the bridge's own workspace list — never derived
+   * from the tenant's id, which is what made the first bridge call of every
+   * lane start fail.
+   */
+  readonly bridgeWorkspaceId: WorkspaceId;
   readonly sessionId: SessionId;
   /** The id the caller asks for; the server's echo is what the worktree is built for. */
   readonly laneId: LaneId;
-  readonly label: WorktreeCreatePayload["label"];
   readonly baseCommit: WorktreeCreatePayload["baseCommit"];
   readonly providerId: ProviderId;
   readonly capabilities: AgentCapabilities;
@@ -65,7 +77,7 @@ export type StartLaneInput = {
 export const startLane = async (input: StartLaneInput): Promise<LaneStartResult> => {
   const joined = await input.client.joinLane(
     input.accessToken,
-    input.workspaceId,
+    input.apiWorkspaceId,
     input.sessionId,
     {
       laneId: input.laneId,
@@ -80,10 +92,10 @@ export const startLane = async (input: StartLaneInput): Promise<LaneStartResult>
   }
 
   const provision = await prepareLaneStart({
-    workspaceId: input.workspaceId,
+    apiWorkspaceId: input.apiWorkspaceId,
+    bridgeWorkspaceId: input.bridgeWorkspaceId,
     sessionId: input.sessionId,
     laneId: joined.value.laneId,
-    label: input.label,
     baseCommit: input.baseCommit,
     bridge: input.bridge,
     client: input.client,

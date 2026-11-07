@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import {
+  ContractValidationError,
   deviceIdSchema,
   gitCommitSchema,
   laneIdSchema,
@@ -52,7 +53,6 @@ const input = (baseCommit: string) => ({
   workspaceId: WORKSPACE,
   sessionId: SESSION,
   laneId: LANE,
-  label: "lane-one",
   baseCommit,
 });
 
@@ -104,6 +104,65 @@ test("create/list/remove uses deterministic managed names and argument arrays", 
   });
   assert.equal(removed.resultCode, "ok");
   assert.equal(existsSync(created.path), false);
+});
+
+/**
+ * The label one lane is known by, in the only form that survives a restart.
+ *
+ * This is an *expected value*, not a second copy of the rule: `listWorktrees`
+ * reconstructs it from the worktree's directory, so the test spells the answer
+ * out rather than deriving it the way the code under test does. A helper here
+ * would be a second implementation that could drift into agreement with itself.
+ */
+const DERIVED_LABEL = "lane-5f1c1a52-6b3";
+
+test("the label is derived: create and list spell one lane the same way with no caller label", async (t) => {
+  // The bug this pins: `#createdResult` echoed the caller's label while
+  // `listWorktrees` derived it from the lane id, and the provisioning seam
+  // verifies by requiring the two answers to agree — so a person's "start lane"
+  // joined the lane, created the worktree, failed verification and left the
+  // worktree behind. The fix is that the bridge derives both answers and the
+  // caller supplies neither.
+  //
+  // Red against the echo: with `label: "lane-one"` in the create input — the
+  // only spelling this wire accepted before the field was deleted — the create
+  // answer was `lane-one` and the list answer was `lane-5f1c1a52-6b3`, and the
+  // first assertion below failed. Reverting the fix is not expressible now: a
+  // `label` on the create payload fails the strict schema before the worktree is
+  // made, so there is no caller value left to echo.
+  const { root, base } = repository(t);
+  const manager = createGitWorktreeManager({ root });
+
+  const created = await manager.create(input(base));
+  const listed = await manager.list({ workspaceId: WORKSPACE });
+  const mine = listed.worktrees.find((worktree) => worktree.laneId === LANE);
+
+  assert.ok(mine !== undefined, "the created lane is not in the bridge's own listing");
+  assert.equal(created.metadata.label, mine.metadata.label);
+  assert.equal(created.metadata.label, DERIVED_LABEL);
+  assert.equal(mine.metadata.label, DERIVED_LABEL);
+});
+
+test("a caller cannot choose a lane's label: a create payload that carries one is refused", async (t) => {
+  // The other half of the rule. `list` reconstructs the label from the lane id,
+  // so a create that accepted a caller's spelling would answer one name once and
+  // another forever after. The payload is a `strictObject`, so the field is
+  // refused outright rather than read and then overridden — and refused before
+  // anything exists on disk.
+  const { root, base } = repository(t);
+  const manager = createGitWorktreeManager({ root });
+  // A variable rather than a literal, because the type has no `label` any more:
+  // the compile-time refusal is the point, and this asserts the runtime one.
+  const withACallerLabel = { ...input(base), label: "lane-chosen-by-the-caller" };
+
+  await assert.rejects(
+    manager.create(withACallerLabel),
+    (error: unknown) =>
+      error instanceof ContractValidationError &&
+      // The refusal names the key, never the rejected value (§5.3).
+      error.issues.some((issue) => issue.message.includes("label")),
+  );
+  assert.equal(existsSync(path.join(root, ".git", "codehaven", "worktrees", SESSION, LANE)), false);
 });
 
 test("a worktree created with an absolute path is found by that same path", async (t) => {

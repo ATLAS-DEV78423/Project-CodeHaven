@@ -606,6 +606,7 @@ test("a replay that is not caught up does not paint its last row as the last eve
   // Two events differ only by cursor. Painting #2 as "the last event" when the
   // lane's highest is #7 would be a wrong fact, not a partial one.
   assert.equal(row.lastEvent, undefined);
+  assert.equal(row.browserActivity, undefined);
   assert.equal(row.agentState, "running");
 });
 
@@ -1150,6 +1151,43 @@ test("a lane frame moves the row, and a repeated sequence does not", () => {
   // The stream carries no coordination decision, so the record's is untouched.
   assert.equal(settled.lanes[0]?.coordinationState, "active");
   assert.equal(settled.at, snapshot.at);
+});
+
+test("browser activity from replay lights the lane detail and projects safely", () => {
+  const browser = laneEventRecordSchema.parse({
+    ...storedEvent(1, "session_started", "running"),
+    type: "browser_activity",
+    browserActivity: "started",
+  });
+  const lane = laneFromReplay({ events: [browser], nextCursor: 1, latest: 1, caughtUp: true });
+  assert.equal(lane.lastEvent?.browserActivity, "started");
+  assert.equal(lane.browserActivity, "started");
+  const row = laneRow(deriveMissionControl({ ...idleLaneSnapshot(), lanes: [lane] }));
+  assert.match(row.description, /Browser: browsing/);
+  assert.match(row.tooltip, /Browser: browsing/);
+  const progress = laneEventRecordSchema.parse({ ...storedEvent(2, "session_started", "running"), type: "progress_summary" });
+  const replayedWithProgress = laneFromReplay({ events: [browser, progress], nextCursor: 2, latest: 2, caughtUp: true });
+  assert.equal(replayedWithProgress.browserActivity, "started");
+  assert.match(laneRow(deriveMissionControl({ ...idleLaneSnapshot(), lanes: [replayedWithProgress] })).description, /Browser: browsing/);
+  const continued = applyLaneChange({ ...idleLaneSnapshot(), lanes: [lane] }, { laneId: LANE, agentStatus: "working", event: progress });
+  assert.equal(continued.lanes[0]?.browserActivity, "started");
+  assert.match(laneRow(deriveMissionControl(continued)).description, /Browser: browsing/);
+  const finished = laneEventRecordSchema.parse({ ...browser, laneSequence: 2, runSequence: 2, browserActivity: "finished" });
+  const idle = laneFromReplay({ events: [browser, finished], nextCursor: 2, latest: 2, caughtUp: true });
+  assert.match(laneRow(deriveMissionControl({ ...idleLaneSnapshot(), lanes: [idle] })).description, /Browser: idle/);
+  assert.equal(idle.browserActivity, "finished");
+});
+
+test("browser activity frames start and finish without duplicate or out-of-order regression", () => {
+  const snapshot = idleLaneSnapshot();
+  const started = laneEventRecordSchema.parse({ ...storedEvent(1, "session_started", "running"), type: "browser_activity", browserActivity: "started" });
+  const finished = laneEventRecordSchema.parse({ ...storedEvent(2, "session_finished", "completed"), type: "browser_activity", browserActivity: "finished" });
+  const browsing = applyLaneChange(snapshot, { laneId: LANE, agentStatus: "working", event: started });
+  assert.equal(browsing.lanes[0]?.browserActivity, "started");
+  const idle = applyLaneChange(browsing, { laneId: LANE, agentStatus: "idle", event: finished });
+  assert.equal(idle.lanes[0]?.browserActivity, "finished");
+  assert.equal(applyLaneChange(idle, { laneId: LANE, agentStatus: "working", event: started }), idle);
+  assert.equal(applyLaneChange(idle, { laneId: LANE, agentStatus: "working", event: finished }), idle);
 });
 
 test("a frame paints the same last event a replay read would, because one projection serves both", () => {

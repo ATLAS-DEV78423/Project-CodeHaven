@@ -1,67 +1,63 @@
 ## Approach
 
-CodeHaven is a **pnpm workspace monorepo** of TypeScript packages and apps. There is no Makefile, Dockerfile, or custom build orchestrator at the repo root — the entire build pipeline is expressed through:
-
-- `pnpm-workspace.yaml` (workspace membership)
-- Root `package.json` scripts (lint, format, typecheck, test, build)
-- Per-package `tsconfig.json` inheriting from shared `tsconfig.base.json`
-- `apps/desktop-extension` using its own `esbuild.config.mjs` to bundle the VS Code extension
-- GitHub Actions `.github/workflows/ci.yml` as the only CI entry point
+The Codehaven monorepo is built as a **pnpm workspace** (v12.14.0, pinned in root `package.json` via `packageManager`). There is no Makefile, no top-level Dockerfile, and no custom build framework: the build surface is Node/TypeScript (`tsc --build`) plus Vite/esbuild for browser bundles, orchestrated through npm scripts and a single GitHub Actions workflow.
 
 ## Key files
 
-- `pnpm-workspace.yaml` — declares `packages/*`, `apps/*`, `tests/*`; explicitly allows `esbuild`'s native binary postinstall via `allowBuilds: esbuild: true`.
-- `package.json` — pins `pnpm@12.14.0`, `node >=26.7.0`, and exposes `build`, `typecheck`, `lint`, `format`, `test`, `test:integration`, `test:e2e`, `test:opencode-live`, `test:opencode-bridge-live`.
-- `biome.json` — Biome 2.x formatter/linter config (spaces, 2-indent, 100-col width); excludes `vscode/`, `.graphify/`, `.opencode/`, `dist/`, `node_modules/`.
-- `tsconfig.base.json` — shared TS compiler options: `ES2023` target, `nodenext` module system, `composite: true`, `declaration: true`, `declarationMap: true`, `sourceMap: true`, strict mode flags (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `erasableSyntaxOnly`).
-- `apps/desktop-extension/package.json` + `esbuild.config.mjs` — the only non-TypeScript build step; produces `dist/extension.cjs` with `exports` re-exporting `src/bridge-client/*` and `src/coordination/model.ts` for consumers.
-- `.github/workflows/ci.yml` — single workflow running on push/pull_request against `ubuntu-latest` with a Postgres 16 service.
+- `package.json` — root scripts: `lint`, `format`, `typecheck`, `test`, `test:integration`, `test:e2e`, `db:up`/`db:down`, `dev`, `build`. Declares `engines.node >= 26.7.0`.
+- `pnpm-workspace.yaml` — workspace globs `packages/*`, `apps/*`, `tests/*`; deliberately excludes `apps/web` because it uses Vite/npm and its hand-made `node_modules` junctions would be pruned by pnpm.
+- `.github/workflows/ci.yml` — the only CI pipeline; runs on push and PR.
+- `scripts/dev.mjs` — orchestrates the local dev stack (embedded Postgres via `live-db.mjs`, API, BFF) and provides a `--check` gate that probes two HTTP endpoints.
+- `scripts/live-db.mjs` — starts/stops embedded Postgres used by `db:up`/`db:down` and the dev server.
+- `tsconfig.base.json` / `tsconfig.json` / `tsconfig.test.json` — shared TypeScript compiler options; root `typecheck` runs both production and test tsconfigs.
+- Per-package `package.json` + `tsconfig.json` under `packages/`, `apps/`, `design/studio/`.
+- `biome.json` — lint/format rules consumed by `pnpm lint` / `pnpm format`.
 
 ## Architecture and conventions
 
 ### Workspace layout
-Packages under `packages/*` are library packages (e.g. `@codehaven/agent-core`, `@codehaven/contracts`, `@codehaven/db`), each with its own `package.json` and `tsconfig.json`. Apps under `apps/*` consume them via `workspace:*` dependencies. The `tests/*` workspace contains integration tests that depend on all packages.
 
-### Type-checked build
-`pnpm build` runs `tsc --build` (project references) across every package's `tsconfig.json`. Declarations and sourcemaps are emitted alongside sources. `pnpm typecheck` additionally compiles `tsconfig.test.json`, so tests are type-checked but not necessarily emitted.
+Three workspace roots are managed by pnpm:
 
-### Lint/format
-Biome replaces ESLint/Prettier. `pnpm lint` runs `biome check --formatter-enabled=false .` (CI gate); `pnpm format` / `format:check` use Biome's built-in formatter.
+| Root | Purpose |
+|---|---|
+| `packages/*` | Shared libraries (agent-core, collaboration-domain, context-core, contracts, db, index-core, memory-core) |
+| `apps/*` | Node services (api, bff, desktop-extension, local-agent-bridge); `apps/web` is excluded from the pnpm graph |
+| `tests/*` | Integration suite under `tests/integration/` |
 
-### Test runner
-Tests are plain `.test.ts` files executed by Node's built-in test runner (`node --test`), invoked directly from the root script — no Jest/Vitest. Three tiers exist:
-- Unit tests: `packages/*/test/**/*.test.ts`, `apps/*/test/**/*.test.ts`
-- Integration suite: `tests/integration/**/*.test.ts` (requires Postgres)
-- E2E smoke tests: `tests/e2e/**/*.test.ts` (runs inside a real VS Code instance under xvfb)
+`apps/web` and `design/studio` are intentionally outside the pnpm workspace: they install their own dependencies via npm/Vite and use hand-maintained `node_modules` symlinks that pnpm's pruning would destroy.
 
-Live tests (`test:opencode-live`, `test:opencode-bridge-live`) run against external services.
+### Build steps
 
-### Extension bundling
-The desktop extension is built separately via `pnpm --filter ./apps/desktop-extension build`, which invokes `node esbuild.config.mjs`. CI hashes the resulting `apps/desktop-extension/dist/extension.cjs` with `sha256sum` and uploads both the bundle and its `.sha256` file as artifacts.
+1. **Install**: `pnpm install --frozen-lockfile` (CI). The root `pnpm-workspace.yaml` whitelists native builds via `allowBuilds` for `esbuild` and `@embedded-postgres/linux-x64` / `windows-x64`, because those packages download platform binaries in postinstall.
+2. **Lint**: `biome check --formatter-enabled=false .`
+3. **Format check**: `biome format .`
+4. **Typecheck**: `tsc --build --force && tsc -p tsconfig.test.json` (both production and test configs).
+5. **Test**: `node --test` against `packages/*/test/**/*.test.ts` and `apps/*/test/**/*.test.ts`.
+6. **Integration tests**: `pnpm test:integration` runs `tests/integration/**/*.test.ts` against a real Postgres service.
+7. **E2E**: `pnpm test:e2e` launches VS Code via `@vscode/test-electron` under xvfb on CI.
+8. **Build**: `tsc --build` across all packages/apps with workspace references.
+9. **Extension bundle**: `pnpm --filter ./apps/desktop-extension build` (esbuild), then hashed to `apps/desktop-extension/dist/extension.cjs.sha256`.
 
-## CI flow (`.github/workflows/ci.yml`)
+### CI jobs
 
-1. Checkout + setup pnpm 12.14.0 + Node 26 (cached).
-2. Provision a Postgres 16 service and a non-superuser `codehaven` role owning `codehaven_test`.
-3. `pnpm install --frozen-lockfile`.
-4. Gate checks: `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`.
-5. Explicitly assert that the two database-backed suites (`apps/api/test/adapters/postgres-ports-live.test.ts`, `packages/db/test/policies.test.ts`) did **not** skip — confirming the Postgres service came up correctly.
-6. Run integration suite: `pnpm test:integration`.
-7. Full build: `pnpm build`.
-8. Build extension bundle: `pnpm --filter ./apps/desktop-extension build`.
-9. Generate `extension.cjs.sha256` next to the bundle.
-10. Cache the VS Code test electron cache (`~/.vscode-test`) keyed by runner OS and version.
-11. Run editor-hosted smoke tests under xvfb: `xvfb-run -a --server-args="-screen 0 1280x1280x24" pnpm test:e2e`.
-12. Upload `extension.cjs`, `extension.cjs.sha256`, and `packages/contracts/dist/` as `codehaven-build-artifacts`.
+The single `ci` job runs on `ubuntu-latest` with a `postgres:16` service container. It provisions a non-superuser `codehaven` role (nosuperuser, nobypassrls, createrole, createdb) and a `codehaven_test` database before running the suites that exercise row-level security policies. A dedicated step re-runs two database-backed suites individually and asserts neither prints `# SKIP`, so a skipped database suite fails the whole job.
+
+Artifacts uploaded are `apps/desktop-extension/dist/extension.cjs`, its SHA-256, and `packages/contracts/dist/`.
+
+### Dev script
+
+`scripts/dev.mjs` is a process manager: it spawns the embedded Postgres, the API (with dev seed), and the BFF, waits for each to be ready, prints the front-door URL and sign-in address, and forwards child output while swallowing connection strings and seed passwords from stdout. `--check` mode performs two HTTP probes (`/bff/api/workspaces` → 401, `/sign-in` → 200 HTML) and exits non-zero on failure; this is the documented "gate" run for evidence bundles.
 
 ## Conventions and constraints
 
-- **Workspace membership**: Only directories matching `packages/*`, `apps/*`, `tests/*` are part of the pnpm workspace (`pnpm-workspace.yaml`).
-- **Node version**: The repository requires Node `>=26.7.0` (`engines` in root `package.json`) and CI pins `actions/setup-node` to `26`.
-- **pnpm version pinning**: Both root `package.json` (`packageManager`) and CI (`pnpm/action-setup@v4` with `version: 12.14.0`) lock to pnpm `12.14.0`.
-- **Lockfile integrity**: CI installs with `--frozen-lockfile`.
-- **TS project references**: Every package has its own `tsconfig.json` inheriting from `tsconfig.base.json`; the root `tsc --build` composes them.
-- **Extension artifact contract**: `apps/desktop-extension/package.json` declares `main: "./dist/extension.cjs"`; CI verifies this path exists and publishes a SHA-256 checksum beside it.
-- **Postgres RLS testing policy**: The CI job creates a `codehaven` role with `nosuperuser nobypassrls createrole` and asserts that the two database-backed suites do not skip, ensuring row-level security policies are exercised against a non-superuser connection.
-- **Excluded paths**: Biome lints everything except `vscode/`, `.graphify/`, `.opencode/`, `dist/`, `node_modules/`.
-- **Native build allowance**: `pnpm-workspace.yaml` explicitly enables `esbuild`'s platform-binary postinstall via `allowBuilds: esbuild: true`; other native builds remain disabled.
+- **Node version**: `>=26.7.0` enforced by the `engines` field in root `package.json`.
+- **pnpm version**: pinned to `12.14.0` via the `packageManager` field; CI installs the same version through `pnpm/action-setup@v4`.
+- **Lockfiles**: CI requires `pnpm install --frozen-lockfile`, so dependency changes require updating `pnpm-lock.yaml`.
+- **Native binary allowlist**: `pnpm-workspace.yaml` explicitly permits `esbuild` and the two `@embedded-postgres` platforms in `allowBuilds`; anything else will fail `pnpm install --frozen-lockfile`.
+- **Workspace exclusion**: `apps/web` is excluded from the pnpm workspace by design (commented in `pnpm-workspace.yaml`) because it is a Vite/npm project whose `node_modules` junctions must not be pruned.
+- **Database-backed tests require Postgres**: the integration suites and `packages/db/test/policies.test.ts` skip unless `DATABASE_URL` is set; CI enforces they actually run by asserting no `# SKIP` lines appear in their TAP output.
+- **No top-level Makefile/Dockerfile**: packaging and deployment are not present in this snapshot of the repository — the build surface is entirely npm scripts + TypeScript compilation.
+- **Per-package TypeScript**: every package/app has its own `tsconfig.json`; the root `typecheck` script compiles them via `tsc --build` with workspace references rather than a single global compile.
+- **Biome for lint/format**: there is no ESLint at the root level; `biome.json` is the single source of linting/formatting rules.
+- **Test runner**: Node's built-in `node --test` harness is used for unit and integration suites; Playwright-based e2e tests live under `tests/e2e/` and are gated behind an explicit existence check in the `test:e2e` script.

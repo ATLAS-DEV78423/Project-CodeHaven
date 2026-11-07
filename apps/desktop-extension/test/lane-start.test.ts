@@ -7,6 +7,7 @@ import type {
   ProviderId,
   SessionId,
   WorkspaceId,
+  WorktreeCreatePayload,
   WorktreeCreateResult,
   WorktreeListResult,
 } from "@codehaven/contracts";
@@ -19,7 +20,13 @@ import type {
 import { startLane } from "../src/session/lane-start.ts";
 import type { WorktreeProvisionBridge } from "../src/session/worktree-provisioning.ts";
 
-const WORKSPACE = "11111111-1111-4111-8111-111111111111" as WorkspaceId;
+/**
+ * The two workspace id spaces, deliberately different values: the tenant id
+ * the control plane routes under, and the id the bridge minted for its own
+ * approved root. One fixture with one id could never show a swap.
+ */
+const WORKSPACE = "11111111-1111-4111-8111-111111111111";
+const BRIDGE_WORKSPACE = "99999999-9999-4999-8999-999999999999" as WorkspaceId;
 const SESSION = "22222222-2222-4222-8222-222222222222" as SessionId;
 const LANE = "33333333-3333-4333-8333-333333333333" as LaneId;
 const PROVIDER: ProviderId = "generic";
@@ -51,7 +58,7 @@ const metadata = (overrides: Partial<LaneWorktreeMetadata> = {}): LaneWorktreeMe
 });
 
 const created = (): WorktreeCreateResult => ({
-  workspaceId: WORKSPACE,
+  workspaceId: BRIDGE_WORKSPACE,
   sessionId: SESSION,
   laneId: LANE,
   metadata: metadata(),
@@ -60,7 +67,7 @@ const created = (): WorktreeCreateResult => ({
 });
 
 const listed = (): WorktreeListResult => ({
-  workspaceId: WORKSPACE,
+  workspaceId: BRIDGE_WORKSPACE,
   worktrees: [{ sessionId: SESSION, laneId: LANE, metadata: metadata(), path: PATH }],
 });
 
@@ -92,18 +99,26 @@ const setup = (
   let removed = false;
   const joinBodies: JoinLaneRequest[] = [];
   const attachMetadata: LaneWorktreeMetadata[] = [];
+  /** The workspace id of every call that crossed to the bridge. */
+  const bridgeIds: string[] = [];
+  /** The workspace id of every call that crossed to the API. */
+  const apiIds: string[] = [];
 
   const bridge = {
-    createWorktree: async (): Promise<WorktreeCreateResult> => {
+    createWorktree: async (payload: WorktreeCreatePayload): Promise<WorktreeCreateResult> => {
       order.push("create");
+      bridgeIds.push(payload.workspaceId);
       if (script.createFailure === true) {
         throw new Error("the bridge refused");
       }
-      return script.create ?? created();
+      // The real bridge answers under the id it was called with; echoing it
+      // keeps verification honest without excusing a call to the wrong space.
+      return script.create ?? { ...created(), workspaceId: payload.workspaceId };
     },
-    listWorktrees: async () => {
+    listWorktrees: async (workspaceId: WorkspaceId) => {
       order.push("verify");
-      return script.list ?? listed();
+      bridgeIds.push(workspaceId);
+      return script.list ?? { ...listed(), workspaceId };
     },
     removeWorktree: async () => {
       removed = true;
@@ -113,23 +128,25 @@ const setup = (
   const client = {
     joinLane: async (
       _accessToken: string,
-      _workspaceId: string,
+      workspaceId: string,
       _sessionId: string,
       body: JoinLaneRequest,
     ): Promise<ApiResult<ApiLane>> => {
       order.push("join");
       joinCount += 1;
+      apiIds.push(workspaceId);
       joinBodies.push(body);
       return script.join ?? { ok: true, value: joined() };
     },
     attachLaneWorktree: async (
       _accessToken: string,
-      _workspaceId: string,
+      workspaceId: string,
       _sessionId: string,
       _laneId: string,
       value: LaneWorktreeMetadata,
     ): Promise<ApiResult<ApiLaneWorktree>> => {
       order.push("attach");
+      apiIds.push(workspaceId);
       attachMetadata.push(value);
       return (
         script.attach ?? {
@@ -144,6 +161,8 @@ const setup = (
     order,
     joinBodies,
     attachMetadata,
+    bridgeIds,
+    apiIds,
     bridge,
     client,
     joinCount: () => joinCount,
@@ -152,10 +171,10 @@ const setup = (
       bridge,
       client,
       accessToken: ACCESS_TOKEN,
-      workspaceId: WORKSPACE,
+      apiWorkspaceId: WORKSPACE,
+      bridgeWorkspaceId: BRIDGE_WORKSPACE,
       sessionId: SESSION,
       laneId: LANE,
-      label: LABEL,
       baseCommit: BASE,
       providerId: PROVIDER,
       capabilities: CAPABILITIES,
@@ -201,7 +220,7 @@ test("a refused verification attaches nothing and returns no handoff", async () 
   assert.ok(existing);
   const fake = setup({
     list: {
-      workspaceId: WORKSPACE,
+      workspaceId: BRIDGE_WORKSPACE,
       worktrees: [{ ...existing, metadata: metadata({ branch: "codehaven/session/other" }) }],
     },
   });
@@ -271,4 +290,28 @@ test("the API-bound bodies carry safe identifiers and metadata only", async () =
   assert.equal(serialized.includes(PATH), false);
   assert.equal(serialized.includes(SESSION), false);
   assert.equal(serialized.includes(LANE), false);
+});
+
+/**
+ * The defect this composition exists to close: one value served two id spaces,
+ * the bridge refused its own unknown id, and every lane start failed. Swapping
+ * `apiWorkspaceId` and `bridgeWorkspaceId` at the call turns both arrays red —
+ * the fixtures are deliberately two different values, so a vacuous pass where
+ * the ids were one and the same is impossible.
+ */
+test("the bridge is called with the bridge's id and the API with the tenant's", async () => {
+  const fake = setup();
+
+  const result = await startLane(fake.input);
+
+  assert.equal(result.ok, true);
+  // create + verify went over the bridge seam, both under the bridge's id.
+  assert.deepEqual(fake.bridgeIds, [BRIDGE_WORKSPACE, BRIDGE_WORKSPACE]);
+  // join + attach went over the API seam, both under the tenant id.
+  assert.deepEqual(fake.apiIds, [WORKSPACE, WORKSPACE]);
+  if (!result.ok) return;
+  // The handoff says which id is which: the run posts with one and launches
+  // under the other, and it cannot guess that from one ambiguous field.
+  assert.equal(result.handoff.apiWorkspaceId, WORKSPACE);
+  assert.equal(result.handoff.bridgeWorkspaceId, BRIDGE_WORKSPACE);
 });

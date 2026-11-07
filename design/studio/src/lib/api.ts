@@ -468,7 +468,7 @@ export interface SessionRecord {
   readonly workspaceId: string;
   readonly goal: string;
   readonly baseCommit: string;
-  readonly state: "draft" | "active" | "review" | "completed" | "archived";
+  readonly state: "open" | "closed";
   readonly createdBy: string;
   readonly createdAt: string;
   readonly closedAt?: string;
@@ -582,6 +582,7 @@ export interface LaneEventRecord {
   readonly runSequence: number;
   readonly laneSequence: number;
   readonly type:
+    | "browser_activity"
     | "session_started"
     | "status_changed"
     | "progress_summary"
@@ -593,6 +594,7 @@ export interface LaneEventRecord {
   readonly occurredAt: string;
   readonly recordedAt: string;
   readonly detail?: string;
+  readonly browserActivity?: "started" | "finished";
   readonly changedPaths?: readonly string[];
 }
 
@@ -631,13 +633,19 @@ export const readLaneEvents = (
   workspaceId: string,
   sessionId: string,
   laneId: string,
+  options: { readonly after?: number; readonly limit?: number } = {},
 ): Promise<{
   events: readonly LaneEventRecord[];
   nextCursor: number;
   latest: number;
   caughtUp: boolean;
-}> =>
-  readJson(`/bff/api/workspaces/${workspaceId}/sessions/${sessionId}/lanes/${laneId}/events`);
+}> => {
+  const query = new URLSearchParams();
+  if (options.after !== undefined) query.set("after", String(options.after));
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  const suffix = query.size > 0 ? `?${query.toString()}` : "";
+  return readJson(`/bff/api/workspaces/${workspaceId}/sessions/${sessionId}/lanes/${laneId}/events${suffix}`);
+};
 
 /**
  * Reports what the agent process is doing.

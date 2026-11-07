@@ -117,6 +117,8 @@ test("the migrations define the expected tables", () => {
   assert.deepEqual(allTables.map(({ name }) => name).sort(), [
     "account_credentials",
     "activity_events",
+    // Migration 0019: the agent-to-agent message plane (I7).
+    "agent_messages",
     "audit_events",
     "comments",
     "devices",
@@ -417,6 +419,15 @@ test("lane_events is workspace-scoped and append-only at the policy level", () =
   assert.match(migration, /create policy lane_events_workspace_read on lane_events\s+for select/);
   assert.match(migration, /create policy lane_events_workspace_append on lane_events\s+for insert/);
   assert.doesNotMatch(migration, /create policy lane_events[^;]*for (update|delete|all)/);
+});
+
+test("migration 0020 persists browser activity with a matching phase", () => {
+  const migration = migrations.find(({ file }) => file === "0020_browser_activity.sql")?.sql ?? "";
+  assert.match(migration, /alter table lane_events drop constraint if exists lane_events_type_check;/);
+  assert.match(migration, /type in \([^)]*'browser_activity'[^)]*\)/);
+  assert.match(migration, /add column browser_activity text/);
+  assert.match(migration, /browser_activity is null or browser_activity in \('started', 'finished'\)/);
+  assert.match(migration, /\(type = 'browser_activity'\) = \(browser_activity is not null\)/);
 });
 
 test("each migration declares its schema version", () => {

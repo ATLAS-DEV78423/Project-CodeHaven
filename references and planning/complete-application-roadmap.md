@@ -105,6 +105,48 @@ The **first integrated iteration** is the CP2–CP4 platform foundation: real Po
 
 The **final MVP** additionally requires CP5 local agents, CP6 Git-backed source synchronization, CP7 collaboration UX, and CP8 security/reliability/release evidence. Do not report the first iteration as the finished application.
 
+### Working-tree update — 2026-11-07 (uncommitted)
+
+**This subsection supersedes the 2026-10-24 snapshot for current state.** The accepted record is
+`progress.md` §6.55; the checklist is `nextsteps.md`; the checkpoint contract is
+`references and planning/development-roadmap-and-checkpoints.md`. The work below is on
+`cp5.7-lane-manifest` at committed HEAD `a748587`, **uncommitted**, alongside the in-flight I3/I7/I8 work.
+
+**Delivered in this increment.**
+
+- **I8 Session wiring:** `design/studio` Session resolves the workspace, picks the newest open session,
+  reads its lanes, plan and lane events, and paints them. Loading, empty, signed-out, no-workspace and
+  refusal states are explicit; the launch card is labelled as the editor's command and the incoming-change
+  card links to the real page.
+- **Browser-activity detection:** a durable `browser_activity` lane event (`started`/`finished`) from
+  OpenCode, Codex, Claude and the fake provider. One pure classifier recognises browser-use, Firecrawl,
+  Playwright, Puppeteer, Selenium, Chrome DevTools, WebSearch/WebFetch, web scrape/search tools,
+  curl/wget/httpie, MCP names and shell wrappers. A per-run tracker handles overlapping calls. The event
+  carries no URL, command, tool output, prompt or transcript. Migration `0020` persists it; the API DTO
+  returns it; Mission Control folds it; Studio shows a **Browsing the web** badge.
+- **Verified:** typecheck and Biome (440 files) clean; unit **2353 — 2218 pass / 1 fail / 134 skip** without
+  DB and **2340 / 6 / 7** with the embedded database (five missing-`psql` tests, one Windows SIGTERM timing
+  case); Studio **213/213**; Postgres lane-event live **10/10**; integration **61/62** (one Windows cleanup
+  `EPERM`, focused handshake **12/12**); a real BFF → API → Postgres append/replay of `browser_activity`
+  passed.
+
+**Still open, in order.**
+
+1. Remaining front-door screens: **Incoming Changes** (hardcoded snapshot/conflict/diff), **Collaborative
+   Workspace** (demo agents/tasks), **Dashboard** (labelled shape; wire only available fields), **Devices**
+   (no device-list/revoke route); complete workspace creation/linking and invite acceptance.
+2. **E.3 — a person watching a run.** Manual; no agent can close it.
+3. **Real provider observation:** no browser-use/Firecrawl run has been seen, and no Codex/Claude model
+   call has been made. The browser classifier is proven by fixtures, adapter tests and a live HTTP replay,
+   not by a live browsing agent. An unlisted harness will not light the badge until its pattern is added.
+4. **CP8:** packaging/signing/update, two desktop clients converging, and the security pass.
+5. A real email provider and the open `localOnly` / approval-policy decisions remain human calls.
+
+**What the 2026-10-24 list above must not be read as today:** Postgres adapters have run live, CP3
+sessions/replay/realtime are implemented, CP4 indexing/retrieval is implemented, CP5 adapters exist
+(two still unobserved live), and CP6/CP7's server and surface halves have largely landed. It is a
+historical snapshot, not the current state.
+
 ---
 
 ## 3. Dependency Graph and Parallelization Rules

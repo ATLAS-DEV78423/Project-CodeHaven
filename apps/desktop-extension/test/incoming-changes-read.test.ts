@@ -6,8 +6,12 @@ import type {
   GitMergePreviewPayload,
   GitMergePreviewResult,
   LaneId,
+  LaneStatePayload,
+  LaneStateResult,
+  SnapshotId,
   SnapshotMetadata,
   UserId,
+  WorkspaceId,
 } from "@codehaven/contracts";
 import { BridgeError } from "../src/bridge-client/errors.ts";
 import type { IncomingChangeCommands, IncomingLane } from "../src/session/incoming-changes.ts";
@@ -101,7 +105,11 @@ const snapshot = (over: Partial<SnapshotMetadata> = {}): SnapshotMetadata =>
 /** Everything but the two clients, which every test below varies. */
 const base = {
   accessToken: "token",
-  workspaceId: "66666666-6666-4666-8666-666666666666",
+  // Two different ids on purpose: the tenant's for the API read, the bridge's
+  // own for the three bridge reads. A test that asserts on one of them cannot
+  // pass when the read swapped the two.
+  apiWorkspaceId: "66666666-6666-4666-8666-666666666666",
+  bridgeWorkspaceId: "99999999-9999-4999-8999-999999999999" as WorkspaceId,
   sessionId: "77777777-7777-4777-8777-777777777777",
   laneId: MY_LANE,
   viewerId: VIEWER,
@@ -290,7 +298,9 @@ test("a reviewed snapshot's preview reaches the row, and names both lanes", asyn
   });
   assert.deepEqual(previews, [
     {
-      workspaceId: base.workspaceId,
+      // The bridge's own id, never the tenant's: the two are different strings
+      // in `base`, so this line fails if the read swaps them.
+      workspaceId: base.bridgeWorkspaceId,
       sessionId: base.sessionId,
       sourceLaneId: OTHER_LANE,
       targetLaneId: MY_LANE,
@@ -411,8 +421,9 @@ test("an applied row is answered by this lane's worktree, once for the page", as
     },
   });
   // The person's own lane, not the snapshot's: `MERGE_HEAD` is a fact about the
-  // worktree the merge landed in, and only one read is spent on it.
-  assert.deepEqual(asked, [{ laneId: MY_LANE, workspaceId: base.workspaceId }]);
+  // worktree the merge landed in, and only one read is spent on it. The
+  // workspace id is the bridge's own, not the tenant's.
+  assert.deepEqual(asked, [{ laneId: MY_LANE, workspaceId: base.bridgeWorkspaceId }]);
   const row = result.ok ? result.value.rows[0] : undefined;
   assert.equal(row?.description, "Merged into your lane; commit to finish");
 });
@@ -496,4 +507,180 @@ test("a refused lane-state read keeps the old wording instead of guessing", asyn
     }),
     TypeError,
   );
+});
+
+/**
+ * The two workspace ids are different namespaces, and one read uses both.
+ *
+ * The API is addressed by the tenant id from the credential; the bridge accepts
+ * no workspace id it did not mint for an approved root. The values here are
+ * deliberately two different strings: swap them at the call sites inside the
+ * read and the arrays below stop matching, which is what the old `as
+ * WorkspaceId` cast made impossible to notice.
+ */
+test("the api read is addressed by the tenant id and every bridge read by the bridge id", async () => {
+  const API_WORKSPACE = "66666666-6666-4666-8666-666666666666";
+  const BRIDGE_WORKSPACE = "99999999-9999-4999-8999-999999999999" as WorkspaceId;
+
+  const apiWorkspaces: (string | undefined)[] = [];
+  const bridgeWorkspaces: Record<"diff" | "preview" | "laneState", string[]> = {
+    diff: [],
+    preview: [],
+    laneState: [],
+  };
+
+  const result = await readIncomingChanges({
+    accessToken: "token",
+    apiWorkspaceId: API_WORKSPACE,
+    bridgeWorkspaceId: BRIDGE_WORKSPACE,
+    sessionId: "77777777-7777-4777-8777-777777777777",
+    laneId: MY_LANE,
+    viewerId: VIEWER,
+    lanes: LANES,
+    commands: COMMANDS,
+    client: {
+      // One page with both kinds of row: the reviewed snapshot earns a diff
+      // and a preview, and the one applied into this lane earns the lane-state
+      // read — all three bridge calls, on one read.
+      readSnapshots: async (_token, workspaceId) => {
+        apiWorkspaces.push(workspaceId);
+        return {
+          ok: true,
+          value: [
+            snapshot({ state: "reviewed", reviewedBy: AUTHOR }),
+            snapshot({
+              snapshotId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" as SnapshotId,
+              state: "applied",
+              appliedLaneId: MY_LANE,
+              appliedResult: "ok",
+            }),
+          ],
+        };
+      },
+    },
+    bridge: {
+      gitDiff: async (input) => {
+        bridgeWorkspaces.diff.push(input.workspaceId);
+        return computedDiff(input);
+      },
+      gitMergePreview: async (input) => {
+        bridgeWorkspaces.preview.push(input.workspaceId);
+        return previewResult(input);
+      },
+      gitLaneState: async (input) => {
+        bridgeWorkspaces.laneState.push(input.workspaceId);
+        return {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          laneId: input.laneId,
+          conflictedPaths: [],
+          mergePending: false,
+        };
+      },
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(apiWorkspaces, [API_WORKSPACE]);
+  assert.deepEqual(bridgeWorkspaces, {
+    diff: [BRIDGE_WORKSPACE],
+    preview: [BRIDGE_WORKSPACE],
+    laneState: [BRIDGE_WORKSPACE],
+  });
+});
+
+/**
+ * A bridge that is connected but has no approved root for this folder.
+ *
+ * The command resolves the id before it asks, and the resolver says which of
+ * two facts it hit: no folder is open, or a folder the bridge was never started
+ * against. Those are different fixes for the person, so the read is told the
+ * reason instead of having every failure collapsed into "no bridge running" —
+ * a sentence that sends someone to start a machine that is already up.
+ */
+
+/** One reviewed row and one applied-in-my-lane row: the page that asks for all three bridge reads. */
+const mixedPage = {
+  readSnapshots: async () => ({
+    ok: true as const,
+    value: [
+      snapshot({ state: "reviewed", reviewedBy: AUTHOR }),
+      snapshot({
+        snapshotId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" as SnapshotId,
+        createdAt: "2026-10-31T09:00:00.000Z",
+        state: "applied",
+        appliedLaneId: MY_LANE,
+        appliedResult: "ok",
+      }),
+    ],
+  }),
+};
+
+/** All three bridge reads, counting the ones this machine was actually asked for. */
+const countBridge = () => {
+  const asked = { diff: 0, preview: 0, laneState: 0 };
+  const bridge = {
+    gitDiff: async (input: GitDiffPayload) => {
+      asked.diff += 1;
+      return computedDiff(input);
+    },
+    gitMergePreview: async (input: GitMergePreviewPayload) => {
+      asked.preview += 1;
+      return previewResult(input);
+    },
+    gitLaneState: async (input: LaneStatePayload): Promise<LaneStateResult> => {
+      asked.laneState += 1;
+      return {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        laneId: input.laneId,
+        conflictedPaths: [],
+        mergePending: false,
+      };
+    },
+  };
+  return { asked, bridge };
+};
+
+const BLOCKED_NO_ROOT =
+  "Apply is unavailable: the local bridge has no approved workspace for this folder. Start the bridge against this folder, then try again.";
+const BLOCKED_NO_FOLDER = "Apply is unavailable: no workspace folder is open in the editor.";
+
+test("a bridge whose id resolves is asked for all three reads", async () => {
+  const { asked, bridge } = countBridge();
+  const result = await readIncomingChanges({ ...base, client: mixedPage, bridge });
+  assert.equal(result.ok, true);
+  assert.deepEqual(asked, { diff: 1, preview: 1, laneState: 1 });
+});
+
+test("an unaddressable bridge is not asked, and the page still paints from the API", async () => {
+  for (const [reason, blocked] of [
+    ["no_matching_workspace", BLOCKED_NO_ROOT],
+    ["no_folder_open", BLOCKED_NO_FOLDER],
+  ] as const) {
+    const result = await readIncomingChanges({
+      ...base,
+      client: mixedPage,
+      bridge: undefined,
+      bridgeBlocked: reason,
+    });
+    assert.equal(result.ok, true);
+    const rows = result.ok ? result.value.rows : [];
+    assert.equal(rows.length, 2);
+    const reviewed = rows[0];
+    // The row says which configuration fact this machine hit — never the
+    // sentence about a bridge that is not running, which tells a person to
+    // start one that is already up.
+    assert.equal(reviewed?.blocked, blocked);
+    // Each read a bridge would have answered leaves a mark, and none of them is
+    // here: no file count in the label, no preview, and no verb that would run
+    // a merge this machine was not allowed to look at.
+    assert.equal(reviewed?.label, "theirs · 55555555");
+    assert.equal(reviewed?.preview, undefined);
+    assert.deepEqual(reviewed?.verbs, []);
+    // A row that never needed this machine keeps the server's wording: the
+    // worktree was not asked, so nothing claims the merge is still uncommitted.
+    assert.equal(rows[1]?.description, "Applied to your lane");
+    assert.equal(rows[1]?.blocked, undefined);
+  }
 });

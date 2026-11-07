@@ -56,8 +56,22 @@ const input = {
   workspaceId: WORKSPACE,
   sessionId: SESSION,
   laneId: LANE,
-  label: "lane-one" as WorktreeCreateResult["metadata"]["label"],
   baseCommit: BASE as WorktreeCreateResult["metadata"]["baseCommit"],
+};
+
+/**
+ * The tenant id the attachment routes under. Deliberately not `WORKSPACE`:
+ * the preparation hands the same lane to two id spaces, and a fixture that
+ * used one value for both could never show a swap.
+ */
+const API_WORKSPACE = "87777777-7777-4777-8777-777777777777";
+
+const laneStart = {
+  apiWorkspaceId: API_WORKSPACE,
+  bridgeWorkspaceId: WORKSPACE,
+  sessionId: SESSION,
+  laneId: LANE,
+  baseCommit: input.baseCommit,
 };
 
 type BridgeSpy = WorktreeProvisionBridge & {
@@ -94,6 +108,44 @@ test("provisions in bridge-create, bridge-verify, metadata-attach order", async 
     assert.equal(result.readiness, "ready");
     assert.equal(result.path, PATH);
   }
+});
+
+test("the label the bridge derives is what reaches the API, and a create/list label mismatch is not a failure", async () => {
+  // The opposite of the old coupling, and the thing that lets a person's "start
+  // lane" survive a bridge that derives. The create fake answers with one label
+  // and the list fake with another — which is exactly what a bridge that echoes
+  // a caller's label and then reconstructs it from the path would look like, and
+  // which used to fail verification and orphan the worktree it had just created.
+  // The worktree is still the worktree: same path, branch, base and state.
+  let attached: LaneWorktreeMetadata | undefined;
+
+  const result = await provisionLaneWorktree({
+    ...input,
+    bridge: {
+      createWorktree: async () => created({ metadata: metadata({ label: "lane-from-create" }) }),
+      listWorktrees: async () =>
+        listed({
+          worktrees: [
+            {
+              sessionId: SESSION,
+              laneId: LANE,
+              metadata: metadata({ label: "lane-from-list" }),
+              path: PATH,
+            },
+          ],
+        }),
+    },
+    attachMetadata: async (value) => {
+      attached = value;
+    },
+  });
+
+  assert.equal(result.ok, true, "a label the two bridge answers disagree on failed verification");
+  // The metadata the API persists is the bridge's create answer — the label is
+  // the bridge's fact, never the caller's.
+  if (!result.ok) return;
+  assert.equal(result.metadata.label, "lane-from-create");
+  assert.equal(attached?.label, "lane-from-create");
 });
 
 test("failed bridge-local verification retains the created worktree and does not attach", async () => {
@@ -219,12 +271,21 @@ test("does not fall back to the shared checkout when creation fails", async () =
 
 test("lane-start preparation hands off a ready bridge-local cwd only after API attachment", async () => {
   const calls: unknown[] = [];
+  const bridgeWorkspaceIds: string[] = [];
   const result = await prepareLaneStart({
-    ...input,
+    ...laneStart,
     accessToken: "access-token-value",
     bridge: {
-      createWorktree: async () => created(),
-      listWorktrees: async () => listed(),
+      // The bridge answers under the id it was called with: recording and
+      // echoing it proves the preparation used the bridge id, not the tenant's.
+      createWorktree: async (request) => {
+        bridgeWorkspaceIds.push(request.workspaceId);
+        return created({ workspaceId: request.workspaceId });
+      },
+      listWorktrees: async (workspaceId) => {
+        bridgeWorkspaceIds.push(workspaceId);
+        return listed({ workspaceId });
+      },
     },
     client: {
       attachLaneWorktree: async (...args) => {
@@ -239,13 +300,20 @@ test("lane-start preparation hands off a ready bridge-local cwd only after API a
     assert.equal(result.readiness, "ready");
     assert.equal(result.handoff.cwd, PATH);
     assert.deepEqual(result.handoff.metadata, metadata());
+    // The handoff names which id is which: the run posts with one and
+    // launches under the other.
+    assert.equal(result.handoff.apiWorkspaceId, API_WORKSPACE);
+    assert.equal(result.handoff.bridgeWorkspaceId, WORKSPACE);
   }
-  assert.deepEqual(calls, [["access-token-value", WORKSPACE, SESSION, LANE, metadata()]]);
+  assert.deepEqual(bridgeWorkspaceIds, [WORKSPACE, WORKSPACE]);
+  // The attachment is an API route: it carries the tenant id, never the
+  // bridge's.
+  assert.deepEqual(calls, [["access-token-value", API_WORKSPACE, SESSION, LANE, metadata()]]);
 });
 
 test("lane-start preparation has no launch handoff when metadata attachment is refused", async () => {
   const result = await prepareLaneStart({
-    ...input,
+    ...laneStart,
     accessToken: "access-token-value",
     bridge: {
       createWorktree: async () => created(),

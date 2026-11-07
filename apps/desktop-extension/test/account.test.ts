@@ -66,6 +66,7 @@ type Script = {
 const createFakeClient = (script: Script = {}) => {
   const calls: string[] = [];
   const client: ApiClient = {
+    baseUrl: "https://api.codehaven.test",
     signIn: async () => {
       calls.push("signIn");
       return script.signIn ?? refused("unauthorized");
@@ -96,6 +97,9 @@ const createFakeClient = (script: Script = {}) => {
       calls.push("agentStart");
       return refused("invalid");
     },
+    // The lane run's linked-repository read is not part of the account flow; the
+    // stub exists so the fake satisfies the client the shell is handed.
+    readWorkspaceRepository: async () => refused("invalid"),
     attachLaneWorktree: async () => refused("invalid"),
     joinLane: async () => refused("invalid"),
     appendLaneEvent: async () => refused("invalid"),
@@ -111,6 +115,10 @@ const createFakeClient = (script: Script = {}) => {
     // The account flow never mints a ticket; the stub exists so the fake
     // satisfies the client the shell is handed.
     mintRealtimeTicket: async () => refused("invalid"),
+    // The account flow never mints a lane capability; the stub exists so the
+    // fake satisfies the client the shell is handed, and stays silent so no
+    // call is recorded.
+    mintLaneCapability: async () => refused("invalid"),
     openEventStream: async () => refused("invalid"),
   };
   return { client, calls };

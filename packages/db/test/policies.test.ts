@@ -66,6 +66,10 @@ const TABLES_WITH_POLICIES = [
   // notification is addressed to one person, so two of its three policies read
   // `codehaven.user_id` and are registered as exemptions below.
   "notifications",
+  // Migration 0019: the agent message plane (I7). Workspace-scoped under forced
+  // RLS, one policy per command: read, append and the receipt's forward-only
+  // update. There is deliberately no delete policy — a message is a record.
+  "agent_messages",
 ];
 
 /**

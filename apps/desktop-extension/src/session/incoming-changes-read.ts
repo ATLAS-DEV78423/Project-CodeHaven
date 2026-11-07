@@ -2,6 +2,7 @@ import type { LaneId, SessionId, SnapshotMetadata, WorkspaceId } from "@codehave
 import type { BridgeClient } from "../bridge-client/client.ts";
 import { BridgeError } from "../bridge-client/errors.ts";
 import type { ApiClient, ApiResult } from "./api-client.ts";
+import type { BridgeWorkspaceChoice } from "./bridge-workspace.ts";
 import {
   deriveIncomingChanges,
   type IncomingChangeCommands,
@@ -71,18 +72,49 @@ export type IncomingBridge = Pick<BridgeClient, "gitDiff"> &
  * — while the ceiling stays the server's, which clamps whatever number it is
  * handed. Ten is small on purpose; `PAGE` below says what a page costs.
  */
-export interface ReadIncomingChangesInput {
+export type ReadIncomingChangesInput = {
   readonly client: Pick<ApiClient, "readSnapshots">;
-  /** Absent when no bridge is running: every diff is then `bridge_unavailable`. */
-  readonly bridge: IncomingBridge | undefined;
   readonly accessToken: string;
-  readonly workspaceId: string;
+  /**
+   * The API's tenant workspace id, from the credential. It is never addressed
+   * to the bridge: the bridge accepts no workspace id it did not mint for an
+   * approved root, and this id is not one it knows.
+   */
+  readonly apiWorkspaceId: string;
   readonly sessionId: string;
   readonly laneId: string;
   readonly viewerId: string;
   readonly lanes: readonly IncomingLane[];
   readonly commands: IncomingChangeCommands;
-}
+} & (
+  | {
+      /**
+       * Absent when this machine cannot be asked at all: no bridge is running,
+       * or one is running that `bridgeBlocked` says why it cannot be reached
+       * from here. Absence of the bridge alone no longer implies the bridge is
+       * down — that sentence sends a person to start a machine already running.
+       */
+      readonly bridge: undefined;
+      /**
+       * The resolver's own refusal, passed through rather than collapsed: no
+       * folder is open and the open folder is not one the bridge approved are
+       * two different fixes, and `diffOf` keeps them apart. Absent means the
+       * first case — no bridge is running.
+       */
+      readonly bridgeBlocked?: Extract<BridgeWorkspaceChoice, { ok: false }>["reason"];
+    }
+  | {
+      readonly bridge: IncomingBridge;
+      /**
+       * The id the bridge minted for the open folder's root, from its own
+       * workspace list. Required beside a bridge and not optional: a bridge
+       * call addressed by an id it did not mint is refused with
+       * `invalid_request` / "the workspace is not approved", and a sentinel
+       * would only make that look like an empty repository.
+       */
+      readonly bridgeWorkspaceId: WorkspaceId;
+    }
+);
 
 /**
  * One page per lane.
@@ -107,21 +139,33 @@ const actionable = (snapshot: SnapshotMetadata): boolean =>
  * reported as the first. An error the bridge never threw is a bug in this code
  * and propagates: dressing it as an absent diff would hide it behind a row that
  * looks like every other unreadable commit.
+ *
+ * A bridge that was not passed at all is not one fact but three, and the row
+ * says which: not running, no folder open, or a folder this bridge was never
+ * started against. The last two come from the resolver's own reasons; only the
+ * first may be called `bridge_unavailable`.
  */
 const diffOf = async (
   input: ReadIncomingChangesInput,
   snapshot: SnapshotMetadata,
 ): Promise<IncomingChangeDiffReading> => {
   if (input.bridge === undefined) {
-    return { kind: "absent", why: "bridge_unavailable" };
+    // The resolver's reasons are already the surface's vocabulary — one
+    // snake_case set on both sides, so the reason travels unchanged and there
+    // is no mapping here to fall out of step with it.
+    return {
+      kind: "absent",
+      why: input.bridgeBlocked ?? "bridge_unavailable",
+    };
   }
   try {
     const diff = await input.bridge.gitDiff({
-      // The session the extension holds carries these as strings; a bridge
-      // payload carries the contract's branded ids. This is the boundary where
-      // one becomes the other — the same cast `activate.ts` makes when it turns
-      // a session into a payload — and it is the only one in this file.
-      workspaceId: input.workspaceId as WorkspaceId,
+      // The bridge's own id for this machine's root, resolved by the caller
+      // before this read was asked — a bridge call addressed by the tenant's
+      // apiWorkspaceId is refused with `invalid_request`, "the workspace is not
+      // approved". The branded type is why there is no cast here: the two ids
+      // are different types now.
+      workspaceId: input.bridgeWorkspaceId,
       sessionId: input.sessionId as SessionId,
       laneId: snapshot.laneId,
       baseCommit: snapshot.baseCommit,
@@ -162,14 +206,17 @@ const previewOf = async (
   input: ReadIncomingChangesInput,
   snapshot: SnapshotMetadata,
 ): Promise<IncomingChangePreview | undefined> => {
-  const gitMergePreview = input.bridge?.gitMergePreview;
+  if (input.bridge === undefined) {
+    return undefined;
+  }
+  const gitMergePreview = input.bridge.gitMergePreview;
   if (gitMergePreview === undefined) {
     return undefined;
   }
   try {
     const preview = await gitMergePreview({
-      // The same boundary cast `diffOf` makes, and for the same reason.
-      workspaceId: input.workspaceId as WorkspaceId,
+      // The bridge id, as in `diffOf`: this payload goes to the same machine.
+      workspaceId: input.bridgeWorkspaceId,
       sessionId: input.sessionId as SessionId,
       sourceLaneId: snapshot.laneId,
       targetLaneId: input.laneId as LaneId,
@@ -211,7 +258,10 @@ const laneStateOf = async (
   input: ReadIncomingChangesInput,
   snapshots: readonly SnapshotMetadata[],
 ): Promise<IncomingLaneState | undefined> => {
-  const gitLaneState = input.bridge?.gitLaneState;
+  if (input.bridge === undefined) {
+    return undefined;
+  }
+  const gitLaneState = input.bridge.gitLaneState;
   if (gitLaneState === undefined) {
     return undefined;
   }
@@ -225,8 +275,8 @@ const laneStateOf = async (
   }
   try {
     const state = await gitLaneState({
-      // The same boundary cast `diffOf` makes, and for the same reason.
-      workspaceId: input.workspaceId as WorkspaceId,
+      // The bridge id, as in `diffOf`: this payload goes to the same machine.
+      workspaceId: input.bridgeWorkspaceId,
       sessionId: input.sessionId as SessionId,
       laneId: input.laneId as LaneId,
     });
@@ -256,7 +306,7 @@ export const readIncomingChanges = async (
     others.map((lane) =>
       input.client.readSnapshots(
         input.accessToken,
-        input.workspaceId,
+        input.apiWorkspaceId,
         input.sessionId,
         lane.laneId,
         PAGE,

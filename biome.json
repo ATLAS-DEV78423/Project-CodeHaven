@@ -6,6 +6,8 @@
       "!vscode",
       "!.graphify",
       "!.opencode",
+      "!.local",
+      "!.superpowers",
       "!pnpm-lock.yaml",
       "!**/dist",
       "!**/node_modules",

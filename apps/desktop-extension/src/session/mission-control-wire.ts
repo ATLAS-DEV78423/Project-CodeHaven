@@ -264,6 +264,7 @@ export const projectLaneEvent = (record: LaneEventRecord): MissionControlLaneEve
   agentState: record.agentState,
   occurredAt: record.occurredAt,
   laneSequence: record.laneSequence,
+  ...(record.browserActivity === undefined ? {} : { browserActivity: record.browserActivity }),
 });
 
 /**
@@ -287,6 +288,17 @@ const lastLaneEvent = (page: LaneEventReplay | undefined): MissionControlLaneEve
     candidate.laneSequence > highest.laneSequence ? candidate : highest,
   );
   return projectLaneEvent(last);
+};
+
+/** Last browser state in a complete replay page, by lane sequence. */
+const lastBrowserActivity = (page: LaneEventReplay | undefined): "started" | "finished" | undefined => {
+  if (page === undefined || !page.caughtUp) return undefined;
+  return page.events
+    .filter((event) => event.type === "browser_activity" && event.browserActivity !== undefined)
+    .reduce<(typeof page.events)[number] | undefined>(
+      (latest, candidate) => latest === undefined || candidate.laneSequence > latest.laneSequence ? candidate : latest,
+      undefined,
+    )?.browserActivity;
 };
 
 /** The lanes body: `{ lanes: [...] }`, with each lane's replay attached by id. */
@@ -375,6 +387,7 @@ const readLanes = (
       return undefined;
     }
     const lastEvent = lastLaneEvent(parsedPage?.success ? parsedPage.data : undefined);
+    const browserActivity = lastBrowserActivity(parsedPage?.success ? parsedPage.data : undefined);
     // The durable event is the later fact. A lane whose registry state disagrees
     // with its last stored event is showing the stale one, so the event wins.
     const agentState = lastEvent?.agentState ?? wireAgentState;
@@ -389,6 +402,7 @@ const readLanes = (
       coordinationState,
       ...(termination === undefined ? {} : { termination }),
       ...(lastEvent === undefined ? {} : { lastEvent }),
+      ...(browserActivity === undefined ? {} : { browserActivity }),
       ...(worktree === undefined ? {} : { worktree }),
       ...(snapshotStatus === undefined ? {} : { snapshotStatus }),
       ...(parsedCapabilities?.success ? { capabilities: parsedCapabilities.data } : {}),
@@ -736,6 +750,9 @@ export const applyLaneChange = (
             agentState: change.event.agentState,
             agentStatus: change.agentStatus,
             lastEvent: projectLaneEvent(change.event),
+            ...(change.event.type === "browser_activity" && change.event.browserActivity !== undefined
+              ? { browserActivity: change.event.browserActivity }
+              : {}),
           },
     ),
   };

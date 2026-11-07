@@ -1,5 +1,6 @@
 import type {
   AgentAdapter,
+  AgentMcpServer,
   AgentProcess,
   AgentProcessLaunch,
   AgentProcessPort,
@@ -11,6 +12,7 @@ import {
   type AgentStopResult,
   type BridgeAgentEvent,
   LAUNCH_ENV_ALLOWLIST,
+  type WorkspaceId,
 } from "@codehaven/contracts";
 import type { LaunchApprovalPresentation } from "./launch-approval.ts";
 import {
@@ -210,7 +212,13 @@ export type LaneAgentLaunch =
  */
 export const createLaneAgentPort = (input: {
   readonly bridge: AgentTransportBridge;
-  readonly workspaceId: string;
+  /**
+   * The bridge's id for the root this lane lives in — not the tenant's.
+   *
+   * Every frame this port sends is addressed to the bridge, and the bridge only
+   * knows the UUID it minted for its own approved root.
+   */
+  readonly bridgeWorkspaceId: WorkspaceId;
   /** Ask a person about the exact command before any child can start. */
   readonly confirm: (presentation: LaunchApprovalPresentation) => Promise<boolean>;
   /**
@@ -223,7 +231,7 @@ export const createLaneAgentPort = (input: {
 }): AgentProcessPort => {
   const transport = createBridgeAgentProcessPort({
     bridge: input.bridge,
-    workspaceId: input.workspaceId,
+    workspaceId: input.bridgeWorkspaceId,
   });
   const declared = declareLaunchEnv(input.hostEnv ?? globalThis.process.env);
   return createConfirmedProcessPort({
@@ -245,11 +253,21 @@ export const createLaneAgentPort = (input: {
  * The adapter arrives built, over the port its caller made: the run has already
  * asked it what it can do, because that declaration travels in the join. A
  * refusal is a decision, not a failure of the run — nothing started.
+ *
+ * THE MCP SERVERS TRAVEL WITH THE START
+ *
+ * The messaging servers the provider is asked to start are part of the start
+ * input, not an afterthought: a provider that cannot honour them refuses the
+ * whole start with `unsupported_capability` rather than dropping them and
+ * carrying on. They are omitted entirely when there are none, so an adapter
+ * that never heard of them is never asked about them.
  */
 export const launchLaneAgent = async (input: {
   readonly adapter: AgentAdapter;
   readonly handoff: LaneStartHandoff;
   readonly instructions: string;
+  /** The messaging servers the provider is asked to start for this run. */
+  readonly mcpServers?: readonly AgentMcpServer[];
 }): Promise<LaneAgentLaunch> => {
   let started: Awaited<ReturnType<AgentAdapter["start"]>>;
   try {
@@ -257,6 +275,7 @@ export const launchLaneAgent = async (input: {
       laneId: input.handoff.laneId,
       workspaceRoot: input.handoff.cwd,
       instructions: input.instructions,
+      ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
     });
   } catch (error) {
     // A refusal is a decision, not a failure of the run: no process started.

@@ -617,6 +617,17 @@ describe("the lane routes", () => {
     expect(answer.caughtUp).toBe(true);
   });
 
+  it("appends the requested lane event cursor and limit", async () => {
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: { events: [], nextCursor: 12, latest: 12, caughtUp: true },
+    }));
+
+    await readLaneEvents("w-1", "s-1", "l-1", { after: 12, limit: 500 });
+
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/lanes/l-1/events?after=12&limit=500");
+  });
+
   it("reports a lane status with the closed set the registry accepts", async () => {
     withCsrfCookie();
     const calls = stubFetch(() => ({ status: 200, body: { ...LANE, agentStatus: "waiting" } }));

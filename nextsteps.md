@@ -14,6 +14,18 @@ by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`
 comes next**) · `docs/evidence/` (one bundle per closed gate) ·
 `docs/handoffs/2026-10-28-e8.2-midpoint.md` (**the first prompt for a new session**)
 
+**Working-tree update — 2026-11-07.** The increment described in `progress.md` §6.55 is **uncommitted**
+on `cp5.7-lane-manifest` at `a748587`. The browser front door’s **Session** screen is now wired to the
+real workspace/session/lane/plan/event routes and shows a **Browsing the web** badge. Browser activity
+is now a durable `browser_activity` fact from OpenCode, Codex, Claude and the fake provider, persisted
+by migration `0020` and folded by Mission Control. Measured on Windows 11/node `v24.19.0`: unit
+**2353 — 2218 pass, 1 fail, 134 skip** without `DATABASE_URL`; **2340 pass, 6 fail, 7 skip** with the
+embedded database (five `psql ENOENT`, one SIGTERM timing case); Studio **213/213**; Postgres lane-event
+live **10/10**; integration **61/62**, the one failure a Windows `EPERM` in a test cleanup hook
+(focused handshake file **12/12**). A real BFF → API → Postgres append/replay of `browser_activity`
+passed. **No real browser-use/Firecrawl provider run, no human viewing the badge, and no editor-hosted
+e2e run on this machine** — those remain open.
+
 **How to read this file.** Every checkbox below is one of three things, and the label says which:
 
 - **[P] proven** — a command ran on this machine or in CI, and the result is recorded;
@@ -41,6 +53,7 @@ launch that consumes a ready lane-start handoff.
 
 | Measure | Value |
 |---|---|
+| **Working tree, 2026-11-07 (uncommitted at `a748587`)** | **Unit 2353 — 2218 pass / 1 fail / 134 skip** without DB; **2340 / 6 / 7** with DB; Studio **213/213**; Postgres lane-event live **10/10**; integration **61/62** (one Windows cleanup `EPERM`); typecheck and Biome (440 files) clean. The six DB failures are five `psql ENOENT` + one SIGTERM timing case. |
 | Packages / apps | 7 / 5 (the new apps are `apps/bff` and `apps/web`) |
 | API routes | **67** route cases over **55** distinct paths — both counts are in `apps/api/src/server.ts`, and they are two different things |
 | Migrations | **18** (RLS on every tenant table) |
@@ -596,7 +609,7 @@ into the four seams that actually block it.
 | **4** | CP7 | the collaboration loop, on real lanes and real Git | **the lane stream is client-complete and its gate is 7/7**; **the outbox consumer is installed and the queue has a producer, and notifications have their data half** (`2026-10-31-s6-outbox-drain.md`); the review-queue **UI** now reads and answers those routes (`f028639a`), and a decision enqueues on the outbox (`4cbf22ee`) — no browser has done it against a live API |
 | **5** | CP8 | hardening, two clients, release | a stranger can install it |
 
-**The first four things to do next — as of 2026-11-05, in this order**
+**The first five things to do next — as of 2026-11-07, in this order**
 
 1. **E.3 — the first watched run.** A person, a display, an agent started by the product, an event
    arriving on a lane row. **Manual; no agent can close it, and it must never be ticked on an agent's
@@ -611,16 +624,19 @@ into the four seams that actually block it.
 3. **A real email provider.** The identity group's delivery port is a recorder, so a deployment with
    `NODE_ENV=production` and a key is refused at startup rather than promising a code it cannot send.
    Choosing the provider is a product decision, not a wiring task.
-4. **What is left of the surfaces this slice wired (2026-11-05).** CP6.9's incoming-changes **editor
-   view** and CP7's **review-queue/notifications** now read real routes, so "nothing paints one" is no
-   longer true of the extension or the queue. What remains is evidence, not code: an editor must actually
-   load the contributed view (`tests/e2e/extension-shell/` has never run on this machine — CI under Xvfb
-   is the authority), a person must watch a run (E.3, item 1), and two front-door pages still render
-   invented values by choice — `design/studio/src/pages/IncomingChanges.tsx` is a page-wide mock (its
-   fabricated status island is **deleted**, the rest is labelled only in an in-file comment, because
-   page-wide labelling was ruled out of scope for this slice), and `Dashboard`'s mock render carries the
-   "this section is a shape, not a read" sentence per region. Wiring either to a read is the next slice,
-   not the next wire.
+4. **The browser front door after the Session increment (2026-11-07).** **Session** now reads the real
+   workspace, newest open session, lanes, plan and lane events; it paints a **Browsing the web** badge
+   when a lane’s latest browser activity is active. Still mock or partial and next in the I8 slice:
+   `IncomingChanges.tsx` (hardcoded snapshot/conflict/diff), `CollaborativeWorkspace.tsx` (demo agents/
+   tasks), `Dashboard` (labelled shape; wire only fields a route supplies), and `Devices` (no device-list/
+   revoke route). Workspace creation/linking and invite acceptance are still partial. No browser has
+   driven these pages against a live API, and no editor has loaded the incoming-changes view on this
+   machine; the editor-hosted e2e remains CI/Xvfb authority.
+5. **A real browser-detection observation.** The classifier and durable path are proven by adapter tests
+   and a live BFF → API → Postgres replay, but no real **browser-use/Firecrawl** provider run has been
+   observed. That is the evidence step that turns this from “tested” into “seen”. It needs a provider
+   whose tool names reach the adapter; an unlisted harness will not light the badge until its pattern is
+   added to `packages/agent-core/src/browser-activity.ts`.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
 every number with its platform), the approval gate at the process port (A.1, A.2, B.1), the API

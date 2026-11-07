@@ -1,17 +1,21 @@
 import { type AgentStartMemoryPackage, MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
 import {
   type AgentCapabilities,
+  canonicalRemoteUrlSchema,
   contextManifestSchema,
   excludedContextEntrySchema,
+  type LaneCapabilityResult,
   type LaneEventEnvelope,
   type LaneEventReplay,
   type LaneId,
   type LaneWorktreeMetadata,
+  laneCapabilityResultSchema,
   laneEventRecordSchema,
   laneEventReplaySchema,
   laneWorktreeMetadataSchema,
   memoryManifestEntrySchema,
   providerIdSchema,
+  repositoryBranchSchema,
   type SessionId,
   type SnapshotMetadata,
   snapshotListResultSchema,
@@ -151,6 +155,23 @@ export type ApiLane = {
 };
 
 /**
+ * The repository a workspace is linked to, as the route answers it.
+ *
+ * `remoteUrl` is canonical by schema: the bridge canonicalizes before a
+ * remote ever leaves the machine, and the wire schema refuses anything that
+ * is not its own canonical form. That is what lets the lane start compare
+ * this value to the checkout's identity with plain equality and no second
+ * normalizer (AGENTS.md §5.1). The confirmation provenance — `confirmedAt`,
+ * `confirmedBy`, `confirmedHead` — is dropped: nothing this build draws
+ * reads the server's clock or a user id, and the comparison that refuses a
+ * lane needs only the identity.
+ */
+export type ApiWorkspaceRepository = {
+  readonly remoteUrl: string;
+  readonly defaultBranch: string;
+};
+
+/**
  * What a join sends: the lane's identity and a capability set.
  *
  * A capability set is a closed boolean shape, so a prompt, a transcript or a
@@ -186,7 +207,26 @@ export type ApiRealtimeTicket = {
   readonly expiresAt: string;
 };
 
+/**
+ * The lane-scoped capability the message routes are reached with.
+ *
+ * Derived from the contract's own result type rather than re-declared: the
+ * contract's index exports the result that carries the capability, and a
+ * second copy of the shape is a second thing to keep in step with it.
+ */
+export type LaneCapability = LaneCapabilityResult["capability"];
+
 export type ApiClient = {
+  /**
+   * The server root this client is bound to.
+   *
+   * The MCP server an agent pulls its messages through has to reach the same
+   * server this client reaches, so the address is a fact the run needs and
+   * this client already holds. It is published without credentials: a URL with
+   * a password in it is a secret, and this value is written into a file
+   * another program reads.
+   */
+  readonly baseUrl: string;
   readonly signIn: (credentials: {
     readonly email: string;
     readonly password: string;
@@ -210,6 +250,19 @@ export type ApiClient = {
     workspaceId: string,
     body: AgentStartRequest,
   ) => Promise<ApiResult<AgentStartMemoryPackage>>;
+  /**
+   * Reads the repository this workspace is linked to, or `null` when nothing
+   * is linked.
+   *
+   * The lane start asks before it joins: this answer and the bridge's
+   * `git.identity` are the two halves of "the checkout a lane runs in is the
+   * repository the workspace means". A `null` is a complete answer the person
+   * can act on — link the repository — not a missing value to guess at.
+   */
+  readonly readWorkspaceRepository: (
+    accessToken: string,
+    workspaceId: string,
+  ) => Promise<ApiResult<{ readonly repository: ApiWorkspaceRepository | null }>>;
   /** Attaches bridge-verified metadata; the response never carries a local path. */
   readonly attachLaneWorktree: (
     accessToken: string,
@@ -321,6 +374,22 @@ export type ApiClient = {
    * forgeable ticket, not an error to report.
    */
   readonly mintRealtimeTicket: (accessToken: string) => Promise<ApiResult<ApiRealtimeTicket>>;
+  /**
+   * Mints the credential the lane's own MCP server calls the message routes
+   * with.
+   *
+   * The same shape as the realtime ticket: the device token authenticates the
+   * mint and travels in the `Authorization` header, and no body is sent —
+   * everything the capability asserts comes from the authenticated device and
+   * the lane it is asked about. The answer is the contract's own
+   * `laneCapabilityResultSchema`, so a body this build cannot read is
+   * `malformed` rather than a capability half-populated.
+   */
+  readonly mintLaneCapability: (
+    accessToken: string,
+    apiWorkspaceId: string,
+    laneId: string,
+  ) => Promise<ApiResult<{ readonly capability: LaneCapability }>>;
   /**
    * Opens the workspace event stream and hands back the live response.
    *
@@ -496,6 +565,37 @@ const parseAgentStart = (value: unknown): AgentStartMemoryPackage | undefined =>
 };
 
 /**
+ * Read the linked-repository answer: `{ repository: <link> | null }`.
+ *
+ * Each half is checked by the contract's own schemas — the canonical-remote
+ * refine and the branch shape — so a raw remote that skipped the bridge's
+ * canonicalization is `malformed` here rather than a string about to be
+ * compared, unequal-by-spelling, against a canonical one. `null` is the
+ * present key with a null value: "nothing is linked" is an answer, and a body
+ * without the key is not one this build can read.
+ */
+const parseRepositoryAnswer = (
+  value: unknown,
+): { repository: ApiWorkspaceRepository | null } | undefined => {
+  if (!isObject(value) || !("repository" in value)) {
+    return undefined;
+  }
+  if (value.repository === null) {
+    return { repository: null };
+  }
+  const link = value.repository;
+  if (!isObject(link)) {
+    return undefined;
+  }
+  const remoteUrl = canonicalRemoteUrlSchema.safeParse(link.remoteUrl);
+  const defaultBranch = repositoryBranchSchema.safeParse(link.defaultBranch);
+  if (!remoteUrl.success || !defaultBranch.success) {
+    return undefined;
+  }
+  return { repository: { remoteUrl: remoteUrl.data, defaultBranch: defaultBranch.data } };
+};
+
+/**
  * Read only the lane identity and metadata needed by the provisioning handoff.
  *
  * The route returns a larger lane DTO, but the desktop client deliberately does
@@ -650,6 +750,19 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
   }
   const doFetch = options.fetch ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  /**
+   * The base, published without credentials.
+   *
+   * A URL may carry a password, and this value is written into the file an
+   * agent's messaging server reads: the credential belongs in the header, not
+   * in an address on disk.
+   */
+  const publicBase = ((): string => {
+    const copy = new URL(base.href);
+    copy.username = "";
+    copy.password = "";
+    return copy.href.replace(/\/+$/, "");
+  })();
 
   /**
    * One request, and the failure it produced.
@@ -743,6 +856,8 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
     });
 
   return {
+    baseUrl: publicBase,
+
     signIn: (credentials) =>
       requestParsed({ method: "POST", path: "/v1/auth/sign-in", body: credentials }, parseSession),
 
@@ -796,6 +911,16 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
           body,
         },
         parseAgentStart,
+      ),
+
+    readWorkspaceRepository: (accessToken, workspaceId) =>
+      requestParsed(
+        {
+          method: "GET",
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/repository`,
+          accessToken,
+        },
+        parseRepositoryAnswer,
       ),
 
     attachLaneWorktree: (accessToken, workspaceId, sessionId, laneId, metadata) =>
@@ -896,6 +1021,23 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
       requestParsed(
         { method: "POST", path: "/v1/realtime/ticket", accessToken },
         parseMintedTicket,
+      ),
+
+    // No body: the lane is named in the path, the workspace in the path, and
+    // everything the capability asserts comes from the authenticated device.
+    // The answer is the contract's own schema, so a body this build cannot
+    // read is `malformed` rather than a capability half-populated.
+    mintLaneCapability: (accessToken, apiWorkspaceId, laneId) =>
+      requestParsed(
+        {
+          method: "POST",
+          path: `/v1/workspaces/${encodeURIComponent(apiWorkspaceId)}/lanes/${encodeURIComponent(laneId)}/capability`,
+          accessToken,
+        },
+        (value) => {
+          const capability = laneCapabilityResultSchema.safeParse(value);
+          return capability.success ? capability.data : undefined;
+        },
       ),
 
     openEventStream: async (input) => {
