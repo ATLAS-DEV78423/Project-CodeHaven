@@ -35,6 +35,7 @@ export const WorkspaceRepository = ({
   const [remoteUrl, setRemoteUrl] = useState(initialRemote);
   const remote = parseRemote(remoteUrl);
   const canonical = remote === null ? null : canonicalRemote(remote);
+  const localAbsolutePath = /^\//.test(remoteUrl) || /^[a-z]:[\\/]/i.test(remoteUrl) || /^\\/.test(remoteUrl);
 
   return (
     <div className="grid min-h-full w-full place-items-center bg-ink-950 px-4 py-10">
@@ -43,8 +44,8 @@ export const WorkspaceRepository = ({
 
         <h1 className="mt-6 text-[24px] font-semibold tracking-[-0.02em] text-fg">Link a repository</h1>
         <p className="mt-2 text-[13px] leading-relaxed text-fg-3">
-          The remote is optional. It is what every checkout in this workspace is matched against, so
-          linking it now saves a step later.
+          This browser form previews a repository link. The link is confirmed from the editor's local
+          checkout, where its branch and head can be checked.
         </p>
 
         <form
@@ -69,16 +70,16 @@ export const WorkspaceRepository = ({
           >
             <div className="flex items-baseline justify-between gap-3 border-b border-line px-3 py-2">
               <span className="text-[11px] font-medium uppercase tracking-[0.09em] text-fg-4">
-                Stored path
+                Preview path
               </span>
               <code className="min-w-0 truncate font-mono text-[11px] text-fg-3">
-                {canonical ?? "—"}
+                {localAbsolutePath ? "Local path (not stored)" : canonical ?? "—"}
               </code>
             </div>
             {remote === null ? (
               <p className="px-3 py-4 text-[12px] leading-snug text-fg-4">
-                Paste a repository URL — <span className="font-mono">host/owner/repo</span> — and the
-                path we will store appears here.
+                Paste a repository URL — <span className="font-mono">host/owner/repo</span> — to preview
+                its canonical path.
               </p>
             ) : (
               <div className="h-[112px] py-1">
@@ -92,7 +93,7 @@ export const WorkspaceRepository = ({
           </section>
 
           <FlowButton type="submit" block>
-            Link repository
+            Preview repository link
           </FlowButton>
           <Button variant="secondary" block onClick={() => navigate("/dashboard")}>
             Do this later
@@ -100,9 +101,8 @@ export const WorkspaceRepository = ({
         </form>
 
         <p className="mt-4 text-[11px] leading-relaxed text-fg-4">
-          Stored through{" "}
-          <span className="font-mono text-[11px]">POST /v1/workspaces/:id/repository</span>, which keeps
-          the canonical form only.
+          Preview only. The editor confirms a repository link from its local checkout before it is
+          stored.
         </p>
       </div>
     </div>

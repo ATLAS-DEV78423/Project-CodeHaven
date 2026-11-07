@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { renderToHtml, renderToText } from "../render.tsx";
-import { IncomingChanges } from "../../src/pages/IncomingChanges.tsx";
+import { IncomingChanges, IncomingChangesView, readIncomingChanges, type IncomingState } from "../../src/pages/IncomingChanges.tsx";
 import {
   DecisionRefusal,
   MemoryQueue,
@@ -53,6 +53,22 @@ const OTHER: MemoryRecord = {
   statement: "Bun is not used here; the runtime is Node.",
 };
 
+const SESSION = { sessionId: "s-1", workspaceId: "w-1", goal: "review", baseCommit: "base", state: "open" as const, createdBy: "u-1", createdAt: "2026-11-06T09:00:00.000Z" };
+const lane = (laneId: string, actorId: string) => ({
+  laneId, sessionId: "s-1", actorId, providerId: "generic" as const,
+  capabilities: { structuredEvents: true, approvals: true, cancellation: true, resume: true, hooks: true, modelSelection: true, transcriptExport: true, localOnly: true as const, memoryContext: true, structuredMemoryProposals: true },
+  agentStatus: "idle" as const, coordinationState: "active" as const, joinedAt: "2026-11-06T09:00:00.000Z",
+});
+const SNAPSHOT = {
+  snapshotId: "snap-1", workspaceId: "w-1", sessionId: "s-1", laneId: "source-lane", baseCommit: "base0000", commit: "abc12345", tree: "tree", ref: "refs/heads/source", authorId: "u-2", deviceId: "device", idempotencyKey: "key", createdAt: "2026-11-06T09:00:00.000Z", state: "published" as const, reviewedBy: "reviewer-1", appliedLaneId: null, appliedResult: null, resolvedAt: null,
+};
+
+const incomingState = (): Extract<IncomingState, { status: "loaded" }> => ({
+  status: "loaded",
+  page: { status: "loaded", workspace: ACTIVE, session: SESSION, lanes: [{ lane: lane("own-lane", "u-1"), events: [] }, { lane: lane("source-lane", "u-2"), events: [] }], planSteps: [] },
+  rows: [{ snapshot: SNAPSHOT, sourceLaneId: "source-lane" }],
+});
+
 const realFetch = globalThis.fetch;
 
 afterEach(() => {
@@ -102,49 +118,60 @@ const withCsrfCookie = (): void => {
 };
 
 describe("the two review surfaces", () => {
-  it("shows a conflict as a conflict, with both sides named", () => {
+  it("starts in an explicit loading state without fabricated diff or conflicts", () => {
     const html = renderToHtml(<IncomingChanges />);
-    expect(html).toContain("conflict");
-    expect(html).toContain("contracts/index.ts");
-    expect(html).toContain("main · 7c1f9a02");
-    expect(html).toContain("ui-surface · 299fbaaf");
+    expect(renderToText(<IncomingChanges />)).toMatch(/loading incoming changes/i);
+    expect(html).not.toContain("contracts/index.ts");
+    expect(html).not.toContain("SNAPSHOT_SCHEMA");
+    expect(html).not.toContain("ui-surface");
+    expect(html).not.toContain("299fbaaf");
   });
 
-  it("does not offer apply before review", () => {
-    const html = renderToHtml(<IncomingChanges />);
-    expect(html).toContain("Review diff");
-    expect(html).not.toMatch(/Apply now/);
-    expect(html).not.toContain("Applied");
+  it("renders snapshot metadata from loaded rows without invented diff or conflict text", () => {
+    const html = renderToHtml(<IncomingChangesView state={incomingState()} />);
+    expect(html).toContain("source-l");
+    expect(html).toContain("abc12345");
+    expect(html).toContain("published");
+    expect(html).toContain("reviewer-1");
+    expect(html).not.toMatch(/conflict side|sample diff|fake diff/i);
+    expect(html).toContain("Apply and resolve happen in the editor/bridge, not the browser.");
+    expect(html).not.toContain(">Apply<");
+    expect(html).not.toContain(">Resolve<");
   });
 
-  it("keeps apply disabled until a reviewer resolves the conflict", () => {
-    const html = renderToHtml(<IncomingChanges />);
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Apply to main<\/button>/);
-    expect(html).toContain("Disabled until the conflict above has a resolution.");
+  it("renders empty and refused reads plainly", () => {
+    const loaded = incomingState();
+    expect(renderToText(<IncomingChangesView state={{ ...loaded, rows: [] }} />)).toMatch(/nothing waiting/i);
+    expect(renderToText(<IncomingChangesView state={{ status: "refused", message: "request denied" }} />)).toMatch(/refused/i);
   });
 
-  it("offers a resolution per conflict and names the route apply will call", () => {
-    const html = renderToHtml(<IncomingChanges />);
-    expect(html).toContain("Keep main");
-    expect(html).toContain("Take ui-surface");
-    expect(renderToText(<IncomingChanges />)).toContain("snapshots/:snapshotId/apply");
+  it("enables Review only for an owner reviewing a published snapshot they did not author", () => {
+    const state = incomingState();
+    const buttonDisabled = (html: string) => /<button\b(?=[^>]*>Review<\/button>)[^>]*\sdisabled(?:=""|(?=\s|>))[^>]*>Review<\/button>/.test(html);
+    expect(buttonDisabled(renderToHtml(<IncomingChangesView state={state} />))).toBe(false);
+    expect(buttonDisabled(renderToHtml(<IncomingChangesView state={{ ...state, page: { ...state.page, workspace: { ...state.page.workspace, role: "editor" } } }} />))).toBe(true);
+    expect(buttonDisabled(renderToHtml(<IncomingChangesView state={{ ...state, rows: [{ ...state.rows[0]!, snapshot: { ...state.rows[0]!.snapshot, state: "reviewed" } }] }} />))).toBe(true);
+    expect(buttonDisabled(renderToHtml(<IncomingChangesView state={{ ...state, rows: [{ ...state.rows[0]!, snapshot: { ...state.rows[0]!.snapshot, authorId: "u-1" } }] }} />))).toBe(true);
   });
 
-  it("carries no fabricated task in the status island", () => {
-    // Fix round 2, finding 2: the island used to be fed "Snapshot published ·
-    // ui-surface · 299fbaaf", a one-line status-island row built from mock
-    // SNAPSHOT data — the same unlabelled fabricated value the review queue
-    // deleted from its own island. An island row has no room for a "shape, not
-    // a read" sentence, so the line was deleted, not labelled. The conflict
-    // block still names both sides (asserted above); only the island's invented
-    // task is gone.
-    const html = renderToHtml(<IncomingChanges />);
-    expect(html).not.toContain("Snapshot published");
-    expect(renderToText(<IncomingChanges />)).not.toMatch(/snapshot published/i);
-    // The StatusIsland renders an aria-label listing the tasks; none is rendered.
-    expect(html).not.toMatch(/aria-label="Tasks"/);
+  it("reads session lanes, lists other lanes' snapshots, and skips the caller's own lane", async () => {
+    const calls = stubFetchCalls((call) => {
+      const body = call.url.endsWith("/me")
+        ? { userId: "u-1", workspaceId: "w-1", workspaces: [{ workspaceId: "w-1", name: "acme", role: "owner" }] }
+        : call.url.endsWith("/sessions") ? { sessions: [SESSION] }
+          : call.url.endsWith("/sessions/s-1") ? { session: SESSION, participants: [] }
+            : call.url.endsWith("/lanes") ? { lanes: [lane("own-lane", "u-1"), lane("source-lane", "u-2")] }
+              : call.url.includes("/events") ? { events: [], nextCursor: 0, latest: 0, caughtUp: true }
+                : call.url.endsWith("/plan") ? { steps: [], dependencies: [] }
+                  : { snapshots: [] };
+      return { status: 200, body };
+    });
+    const state = await readIncomingChanges();
+    expect(state.status).toBe("loaded");
+    expect(calls.filter(({ url }) => url.includes("/snapshots")).map(({ url }) => url)).toEqual([
+      "/bff/api/workspaces/w-1/sessions/s-1/lanes/source-lane/snapshots",
+    ]);
   });
-
   it("withholds a secret rather than redacting it", () => {
     const html = renderToHtml(<MemoryQueue />);
     expect(html).toMatch(/withheld/i);

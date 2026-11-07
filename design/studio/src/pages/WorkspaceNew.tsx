@@ -5,6 +5,18 @@ import { Field } from "../ui/Field.tsx";
 import { Wordmark } from "../ui/Wordmark.tsx";
 import { navigate } from "../lib/router.ts";
 import { slugify } from "../lib/remote.ts";
+import { createWorkspace, selectWorkspace } from "../lib/api.ts";
+import { SessionError } from "../lib/http.ts";
+
+export const createAndSelectWorkspace = async (name: string): Promise<void> => {
+  const { workspaceId } = await createWorkspace(name);
+  await selectWorkspace(workspaceId);
+};
+
+export const submitWorkspaceCreation = async (name: string): Promise<void> => {
+  await createAndSelectWorkspace(name);
+  navigate("/dashboard");
+};
 
 /**
  * Creation is a form on the app background, not a framed editor page: there is
@@ -12,6 +24,8 @@ import { slugify } from "../lib/remote.ts";
  */
 export const WorkspaceNew = () => {
   const [name, setName] = useState("Acme API");
+  const [pending, setPending] = useState(false);
+  const [refusal, setRefusal] = useState("");
   const slug = slugify(name);
 
   return (
@@ -28,7 +42,14 @@ export const WorkspaceNew = () => {
           className="mt-5 flex flex-col gap-4"
           onSubmit={(event) => {
             event.preventDefault();
-            navigate("/onboarding/workspace");
+            if (name.trim() === "" || pending) return;
+            setPending(true);
+            setRefusal("");
+            void submitWorkspaceCreation(name.trim())
+              .catch((error: unknown) => {
+                setRefusal(error instanceof SessionError ? error.message : "Workspace creation was refused.");
+              })
+              .finally(() => setPending(false));
           }}
         >
           <Field
@@ -54,14 +75,15 @@ export const WorkspaceNew = () => {
             sign-in, so your editor stays where it is.
           </Alert>
 
-          <FlowButton type="submit" block className="mt-1">
-            Create workspace
+          <FlowButton type="submit" block className="mt-1" disabled={pending || name.trim() === ""}>
+            {pending ? "Creating workspace…" : "Create workspace"}
           </FlowButton>
         </form>
 
+        {refusal !== "" && <p role="alert" className="mt-3 text-[12px] text-danger">{refusal}</p>}
+
         <p className="mt-4 text-[11px] leading-relaxed text-fg-4">
-          Posts to <span className="font-mono text-[11px]">POST /v1/workspaces</span>. Selecting it
-          afterwards is a second step, which is why the sentence above exists.
+          Creates a workspace through the server, then selects it for this browser session.
         </p>
       </div>
     </div>

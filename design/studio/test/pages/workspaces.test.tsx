@@ -1,13 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToHtml } from "../render.tsx";
 import { WorkspaceRow, Workspaces, type Membership } from "../../src/pages/Workspaces.tsx";
-import { WorkspaceNew } from "../../src/pages/WorkspaceNew.tsx";
+import { createAndSelectWorkspace, submitWorkspaceCreation, WorkspaceNew } from "../../src/pages/WorkspaceNew.tsx";
 import { WorkspaceRepository } from "../../src/pages/WorkspaceRepository.tsx";
 import { OnboardingWorkspace } from "../../src/pages/OnboardingWorkspace.tsx";
+import { navigate } from "../../src/lib/router.ts";
+
+vi.mock("../../src/lib/router.ts", () => ({ navigate: vi.fn() }));
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  vi.mocked(navigate).mockClear();
+  delete (globalThis as { document?: unknown }).document;
+});
 
 /** The one canonical string the preview shows, read back out of the markup. */
 const storedPath = (html: string): string | null =>
-  /Stored path<\/span><code[^>]*>([^<]*)<\/code>/.exec(html)?.[1] ?? null;
+  /(?:Stored|Preview) path<\/span><code[^>]*>([^<]*)<\/code>/.exec(html)?.[1] ?? null;
 
 /** `GET /v1/workspaces` answers identity and role; the count is a roster read. */
 const MEMBERSHIP: Membership = {
@@ -83,6 +93,54 @@ describe("create a workspace", () => {
     expect(renderToHtml(<WorkspaceNew />)).toContain(sentence);
     expect(renderToHtml(<OnboardingWorkspace />)).toContain(sentence);
   });
+
+  it("creates first, then selects the server-minted workspace id", async () => {
+    const calls: { url: string; method: string; body: unknown }[] = [];
+    globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = String(input);
+      const method = init.method ?? "GET";
+      calls.push({ url, method, body: init.body === undefined ? undefined : JSON.parse(String(init.body)) });
+      const body = url.endsWith("/workspaces")
+        ? { workspaceId: "server-workspace-id", name: "New team", role: "owner" }
+        : { workspaceId: "server-workspace-id", role: "owner" };
+      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+
+    await submitWorkspaceCreation("New team");
+
+    expect(calls.filter(({ method }) => method === "POST")).toEqual([
+      { url: "/bff/api/workspaces", method: "POST", body: { name: "New team" } },
+      { url: "/bff/api/workspaces/server-workspace-id/select", method: "POST", body: {} },
+    ]);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledWith("/dashboard");
+  });
+
+  it("does not navigate when creation succeeds but selecting the workspace is refused", async () => {
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      return url.endsWith("/workspaces")
+        ? new Response(JSON.stringify({ workspaceId: "server-workspace-id", name: "New team", role: "owner" }), { status: 200 })
+        : new Response(JSON.stringify({ code: "forbidden", message: "Refused." }), { status: 403, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+
+    await expect(submitWorkspaceCreation("New team")).rejects.toThrow();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("does not navigate when the server refuses creation", async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({ code: "forbidden", message: "Refused." }), {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    })) as typeof fetch;
+
+    await expect(submitWorkspaceCreation("New team")).rejects.toThrow("Your role does not allow that");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("still renders the creation page", () => {
+    expect(renderToHtml(<WorkspaceNew />)).toContain("Create a workspace");
+  });
 });
 
 describe("link a repository", () => {
@@ -108,11 +166,25 @@ describe("link a repository", () => {
     expect(html).toMatch(/Paste a repository URL/);
   });
 
+  it("does not echo an absolute local path in the canonical preview", () => {
+    const html = renderToHtml(<WorkspaceRepository initialRemote="C:\\Users\\Stanley\\work\\api" />);
+    expect(storedPath(html)).toBe("Local path (not stored)");
+    expect(html).not.toContain("C:\\Users\\Stanley\\work\\api");
+  });
+
   it("calls the remote optional and offers the way past it", () => {
     const html = renderToHtml(<WorkspaceRepository />);
     expect(html).toMatch(/optional/i);
     expect(html).toMatch(/two spellings/i);
-    expect(html).toContain("Link repository");
+    expect(html).toContain("Preview repository link");
     expect(html).toContain("Do this later");
+  });
+
+  it("says the browser form is a preview and the editor confirms the link", () => {
+    const html = renderToHtml(<WorkspaceRepository />);
+    expect(html).toMatch(/browser form previews/i);
+    expect(html).toMatch(/confirmed from the editor&#x27;s local checkout/i);
+    expect(html).toContain("Preview repository link");
+    expect(html).not.toContain("POST /v1/workspaces/:id/repository");
   });
 });

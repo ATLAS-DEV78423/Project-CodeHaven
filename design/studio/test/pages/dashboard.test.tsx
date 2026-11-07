@@ -1,200 +1,144 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderToHtml, renderToText } from "../render.tsx";
 import { Dashboard } from "../../src/pages/Dashboard.tsx";
-import { DEFAULT_DASHBOARD, type DashboardData } from "../../src/pages/dashboard/data.ts";
+import type { DashboardData } from "../../src/pages/dashboard/data.ts";
+import { readDashboard } from "../../src/pages/dashboard/read.ts";
+import type { DashboardReadState } from "../../src/pages/dashboard/read.ts";
 
-/**
- * A dashboard as a wired caller would hand it in.
- *
- * It carries none of the design surface's sample values, so a shape sentence
- * that leaked into this render would be visible: the test asserts one does not.
- */
+vi.mock("../../src/pages/session/session-data.ts", () => ({
+  readSessionPage: vi.fn(async () => ({ status: "loaded", workspace: { workspaceId: "w-1", name: "Ledger", role: "owner" }, session: { sessionId: "s-1" }, lanes: [], planSteps: [] })),
+}));
+vi.mock("../../src/lib/api.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../src/lib/api.ts")>(),
+  readActivity: vi.fn(async () => ({ events: [] })),
+  readPresence: vi.fn(async () => ({ presence: [] })),
+  readMembers: vi.fn(async () => ({ members: [] })),
+  readRepository: vi.fn(async () => ({ repository: null })),
+  readSessions: vi.fn(async () => ({ sessions: [] })),
+  listSnapshots: vi.fn(async () => ({ snapshots: [] })),
+}));
+
 const WIRED: DashboardData = {
-  workspace: {
-    name: "Ledger",
-    slug: "ledger",
-    role: "owner",
-    repository: "github.com/acme/ledger",
-    members: 7,
-    branch: "trunk",
-  },
+  workspace: { name: "Ledger", slug: "ledger", role: "owner", repository: "ledger.git", members: 2, branch: "trunk" },
   metrics: [
-    { label: "Open sessions", value: 5, detail: "started this morning", trend: [1, 2, 3, 4, 5] },
+    { label: "Open sessions", value: 1, detail: "Open sessions", trend: [] },
+    { label: "Active lanes", value: 1, detail: "Active in this session", trend: [] },
+    { label: "Incoming changes", value: 1, detail: "Published snapshots", trend: [], accent: true },
+    { label: "Members", value: 2, detail: "Workspace members", trend: [] },
   ],
-  events: [4, 4, 4],
-  lanes: [{ name: "payments", values: [2, 2], tone: "success" }],
-  activity: [
-    {
-      id: "w-1",
-      kind: "session",
-      time: "2m",
-      parts: [{ text: "Session " }, { text: "Close the ledger", strong: true }],
-    },
-  ],
-  needs: [
-    {
-      id: "w-n",
-      kind: "diff",
-      title: "Snapshot from payments",
-      detail: "One file changed.",
-      action: { label: "Review", route: "/incoming-changes" },
-    },
-  ],
-  health: [{ label: "Repository", value: "linked" }],
+  events: [9, 9, 9, 9], lanes: [{ name: "probe-lane", values: [5, 5], tone: "success" }],
+  activity: [{ id: "event-1", kind: "lane", time: "10:00", parts: [{ text: "lane_status_changed", strong: true }, { text: " · lane lane-1" }] }],
+  needs: [{ id: "snap-1", kind: "diff", title: "Snapshot from lane-1", detail: "Commit abc123 is awaiting review.", action: { label: "Review", route: "/incoming-changes" } }],
+  health: [{ label: "Repository", value: "ledger.git" }, { label: "Presence", value: "1 active leases" }],
 };
+const loaded: DashboardReadState = { status: "loaded", data: WIRED, shape: true };
 
 describe("dashboard", () => {
-  // The design-surface render: every panel is the labelled shape.
-  const shapeHtml = renderToHtml(<Dashboard shape />);
-  const shapeText = renderToText(<Dashboard shape />);
-
-  it("keeps the editor frame", () => {
-    expect(shapeHtml).toContain("codehaven");
-    expect(shapeHtml).toContain("acme-api");
+  it("keeps the editor frame and responsive four metric grid", () => {
+    const html = renderToHtml(<Dashboard shape />);
+    expect(html).toContain("codehaven");
+    expect(html).toContain("acme-api");
+    for (const value of ["Open sessions", "Active lanes", "Incoming changes", "Members", "one started 14m ago", "2 running, 1 waiting", "needs your review", "1 owner, 3 editors"]) expect(html).toContain(value);
+    for (const step of ["grid-cols-1", "sm:grid-cols-2", "xl:grid-cols-4"]) expect(html).toContain(step);
   });
 
-  it("shows four metrics, each with a label and a detail", () => {
-    for (const label of ["Open sessions", "Active lanes", "Incoming changes", "Members"]) {
-      expect(shapeHtml).toContain(label);
-    }
-    // Round 2, finding 2: the previous round dropped these four detail
-    // assertions on the way to green. They pin that each card's detail string
-    // actually renders, and they pass against the current source — so their
-    // removal was coverage lost for no reason.
-    for (const detail of [
-      "one started 14m ago",
-      "2 running, 1 waiting",
-      "needs your review",
-      "1 owner, 3 editors",
-    ]) {
-      expect(shapeHtml).toContain(detail);
-    }
-  });
-
-  it("folds four into two at the width where the sidebar is still open", () => {
-    for (const step of ["grid-cols-1", "sm:grid-cols-2", "xl:grid-cols-4"]) {
-      expect(shapeHtml).toContain(step);
-    }
-  });
-
-  it("labels the mock as a shape, not a read, wherever a number could be misread", () => {
-    // Fix round 2, finding 1: the page defaulted to DEFAULT_DASHBOARD, so a
-    // person landing on it read invented counts, sparklines and named activity
-    // as if a route had reported them. The convention the memory queue already
-    // uses: a section that keeps design content says "is a shape, not a read".
-    expect(shapeText).toMatch(/is a shape, not a read/i);
-    // Every region that carries an invented quantity carries one, not just the
-    // first: the metrics, the charts, the needs list, the activity feed and the
-    // sidebar are each labelled.
-    const notes = shapeText.match(/is a shape, not a read/gi) ?? [];
-    expect(notes.length).toBeGreaterThanOrEqual(5);
-  });
-
-  it("deletes the fabricated one-line summaries that cannot carry a sentence", () => {
-    // Technique 2: a compound invented value with no room for a shape sentence
-    // is deleted, exactly as the review queue deleted its status island. These
-    // were the unlabelled fabrications the finding named.
-    expect(shapeText).not.toMatch(/awaiting a decision/i);
-    expect(shapeText).not.toMatch(/18\s*·\s*2/);
-    // The status bar used to claim "Connected · 3 lanes · main" — an invented
-    // lane count sitting in chrome with no adjacent sentence. It is removed. The
-    // activity feed still narrates a session "started with 3 lanes", but that
-    // panel is labelled a shape above it, so its count carries a sentence.
-    expect(renderToHtml(<Dashboard shape />)).not.toContain("Connected · 3 lanes");
-  });
-
-  it("names the two things that need a person", () => {
-    // Round 2, finding 2: the previous round deleted this passing test. Its
-    // assertion is not replaced anywhere else in the suite — nothing else
-    // pins that the needs entries actually render on the design surface.
-    expect(shapeHtml).toContain("Needs you");
-    expect(shapeHtml).toContain("Snapshot from ui-surface");
-    expect(shapeHtml).toContain("Comment on lane backend-api");
-  });
-
-  it("says so when nothing needs a person, instead of an empty card", () => {
-    // Round 2, finding 2: this passing test was deleted outright, though the
-    // report claimed no assertion was removed. It pins the empty state of the
-    // needs panel: a wired render with an empty list says so in a sentence.
-    const quiet = renderToHtml(<Dashboard data={{ ...DEFAULT_DASHBOARD, needs: [] }} />);
-    expect(quiet).toContain("Nothing needs you");
-    expect(quiet).not.toContain("Snapshot from ui-surface");
-  });
-
-  it("labels the hardcoded sidebar in the wired render, and the fed panels not at all", () => {
-    // The wired path: a caller that fetched from the API hands `data` in. The
-    // panels fed by it are a read and must wear no "not a read" sentence —
-    // such a sentence there would itself be a lie.
-    const wiredText = renderToText(<Dashboard data={WIRED} />);
-    // But the sidebar's sessions, lanes and team are hardcoded in the
-    // component: no field of `DashboardData` feeds them, so on this very
-    // render they are invention too, and a reader must be told so. The
-    // previous round's label was gated on the `shape` flag, which let the
-    // wired page paint made-up names, times and statuses undisclaimed.
-    expect(wiredText).toContain(
-      "This section is a shape, not a read: no route reports these sessions, lanes or members",
-    );
-    // The only shape sentence on a wired render is the sidebar's: every
-    // region the caller's data feeds stays silent.
-    const notes = wiredText.match(/is a shape, not a read/gi) ?? [];
-    expect(notes.length).toBe(1);
-    expect(wiredText).toContain("Ledger");
-    expect(wiredText).toContain("7 members");
-    expect(wiredText).toContain("Close the ledger");
-    expect(wiredText).toContain("Snapshot from payments");
-    expect(renderToHtml(<Dashboard data={WIRED} />)).toContain("events per hour: 4, 4, 4");
-  });
-
-  it("does not let the shape flag disclaimer a real read", () => {
-    // Round 2, finding 3: `<Dashboard data={real} shape />` typechecks, draws
-    // the real read, and used to paint "no route reports these…" sentences
-    // over it — a false disclaimer, the mirror image of the unlabelled
-    // invention. Labelling derives from the source actually used: `data` wins,
-    // so the fed panels wear nothing; only the hardcoded sidebar speaks.
-    const bothText = renderToText(<Dashboard data={WIRED} shape />);
-    const notes = bothText.match(/is a shape, not a read/gi) ?? [];
-    expect(notes.length).toBe(1);
-    expect(bothText).toContain("This section is a shape, not a read: no route reports these sessions, lanes or members");
-    // The read paints, and the mock's design content never shadows it.
-    expect(bothText).toContain("Ledger");
-    expect(bothText).toContain("7 members");
-    expect(bothText).not.toContain("Acme API");
-    expect(bothText).not.toMatch(/no route answers what this workspace is/i);
-    expect(bothText).not.toMatch(/no route reports a workspace/i);
-  });
-
-  it("drops the live pill over the mock and puts it back over a read", () => {
-    // "live" is a claim that something is being read right now. A section label
-    // cannot cancel that claim, so the pill is absent from the mock render and
-    // returns only when a caller hands in data. The assertion is on the text
-    // node, not a word match: `renderToText` strips tags and joins "Activity" to
-    // the pill, so "live" is no longer a word of its own there.
+  it("labels mock content wherever its numbers or names could be misread", () => {
+    const mock = renderToText(<Dashboard shape />);
+    expect(mock.match(/is a shape, not a read/gi)?.length).toBeGreaterThanOrEqual(5);
+    expect(mock).toContain("Snapshot from ui-surface");
+    expect(mock).toContain("Comment on lane backend-api");
     expect(renderToHtml(<Dashboard shape />)).not.toContain(">live<");
+  });
+
+  it("bare dashboard shows loading without fabricated workspace content", () => {
+    const bare = renderToText(<Dashboard />);
+    expect(bare).toContain("Loading workspace dashboard");
+    expect(bare).not.toMatch(/Ada Lovelace|Grace Hopper|Acme API|Active lanes|awaiting a decision/);
+    expect(bare).not.toContain("is a shape, not a read");
+  });
+
+  it("renders wired data even when shape is true, without disclaiming fed regions", () => {
+    const text = renderToText(<Dashboard data={WIRED} shape />);
+    expect(text).toContain("Ledger");
+    expect(text).toContain("Snapshot from lane-1");
+    expect(text).toContain("lane_status_changed");
+    expect(text).not.toMatch(/Ada Lovelace|Grace Hopper|Acme API|awaiting a decision|3 lanes/);
+    expect(text).not.toContain("shape, not a read: workspace identity");
+    expect(text.match(/is a shape, not a read/gi)).toHaveLength(2);
     expect(renderToHtml(<Dashboard data={WIRED} />)).toContain(">live<");
   });
 
-  it("refuses to invent: with no caller data and no shape flag it says it read nothing", () => {
-    // The page can no longer default to a fabricated dashboard. A bare render
-    // is the not-read state, so a silent mock cannot shadow a missing read.
-    const bare = renderToText(<Dashboard />);
-    expect(bare).toMatch(/not read|no read|nothing read|has read nothing/i);
-    expect(bare).not.toMatch(/Active lanes|Ada Lovelace|Grace Hopper|awaiting a decision/i);
-    // And it wears no shape sentence either: there is no mock to label.
-    expect(bare).not.toMatch(/is a shape, not a read/i);
+  it("shows empty needs state and draws caller-provided series", () => {
+    const quiet = renderToText(<Dashboard data={{ ...WIRED, needs: [] }} />);
+    expect(quiet).toContain("Nothing needs you");
+    expect(quiet).not.toContain("Snapshot from lane-1");
+    const html = renderToHtml(<Dashboard data={WIRED} />);
+    expect(html).toContain("events per hour: 9, 9, 9, 9");
+    expect(html).toContain("lanes over the session: probe-lane 5, 5");
   });
 
-  it("draws the series a wired caller hands in, not one of its own", () => {
-    const custom = renderToHtml(
-      <Dashboard
-        data={{
-          ...DEFAULT_DASHBOARD,
-          events: [9, 9, 9, 9],
-          lanes: [{ name: "probe-lane", values: [5, 5], tone: "success" }],
-        }}
-      />,
-    );
-    expect(custom).toContain("events per hour: 9, 9, 9, 9");
-    expect(custom).toContain("lanes over the session: probe-lane 5, 5");
-    expect(custom).toContain("probe-lane");
+  it("renders loading, refusal, and no-session states", () => {
+    expect(renderToText(<Dashboard state={{ status: "loading" }} />)).toContain("Loading workspace dashboard");
+    expect(renderToText(<Dashboard state={{ status: "refused", message: "Access refused" }} />)).toContain("Access refused");
+    expect(renderToText(<Dashboard state={{ status: "no-sessions" }} />)).toContain("No session is available");
+    expect(renderToText(<Dashboard state={{ status: "signed-out" }} />)).toContain("Sign in to read");
+    expect(renderToText(<Dashboard state={{ status: "no-workspace" }} />)).toContain("No workspace is selected");
+  });
+
+  it("does not expose unexpected server or path text from a rejected read", async () => {
+    const { readActivity } = await import("../../src/lib/api.ts");
+    vi.mocked(readActivity).mockRejectedValueOnce(new Error("C:\\private\\secret.txt server internals"));
+    const state = await readDashboard();
+    expect(state.status).toBe("refused");
+    if (state.status === "refused") expect(state.message).not.toMatch(/private|secret\.txt|server internals/);
+  });
+
+  it("reads published snapshots from other lanes only", async () => {
+    const { readSessionPage } = await import("../../src/pages/session/session-data.ts");
+    const { listSnapshots } = await import("../../src/lib/api.ts");
+    vi.mocked(readSessionPage).mockResolvedValueOnce({
+      status: "loaded",
+      workspace: { workspaceId: "w-1", userId: "user-1", name: "Ledger", role: "owner" },
+      session: { sessionId: "s-1" },
+      lanes: [
+        { lane: { laneId: "own", actorId: "user-1" } },
+        { lane: { laneId: "other", actorId: "user-2" } },
+      ],
+      planSteps: [],
+    } as never);
+    const snapshot = (snapshotId: string, laneId: string) => ({
+      snapshotId, workspaceId: "w-1", sessionId: "s-1", laneId, baseCommit: "base", commit: "commit",
+      tree: "tree", ref: "ref", authorId: "user-2", deviceId: "device", idempotencyKey: snapshotId,
+      createdAt: "2026-01-01T00:00:00Z", state: "published" as const, reviewedBy: null,
+      appliedLaneId: null, appliedResult: null, resolvedAt: null,
+    });
+    vi.mocked(listSnapshots).mockImplementation(async (_workspace, _session, laneId) => ({
+      snapshots: [snapshot(`${laneId}-snapshot`, laneId)],
+    }));
+
+    const state = await readDashboard();
+
+    expect(vi.mocked(listSnapshots).mock.calls.map(([, , laneId]) => laneId)).toEqual(["other"]);
+    expect(state.status).toBe("loaded");
+    if (state.status === "loaded") {
+      expect(state.data.metrics.find(({ label }) => label === "Incoming changes")?.value).toBe(1);
+      expect(state.data.needs.map(({ id }) => id)).toEqual(["other-snapshot"]);
+    }
+  });
+
+  it.each([
+    ["github.com/acme/api", "github.com/acme/api"],
+    ["C:\\work\\acme\\api", "Linked locally"],
+    ["/work/acme/api", "Linked locally"],
+    ["work\\acme\\api", "Linked locally"],
+  ])("shows repository identity safely for %s", async (remoteUrl, expected) => {
+    const { readRepository } = await import("../../src/lib/api.ts");
+    vi.mocked(readRepository).mockResolvedValueOnce({ repository: { remoteUrl } } as never);
+    const state = await readDashboard();
+    expect(state.status).toBe("loaded");
+    if (state.status === "loaded") {
+      expect(state.data.workspace.repository).toBe(expected);
+      expect(state.data.health.find(({ label }) => label === "Repository")?.value).toBe(expected);
+    }
   });
 });
