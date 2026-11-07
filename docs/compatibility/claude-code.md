@@ -1,12 +1,13 @@
 # Claude Code over `claude --print` — what the interface offers
 
-**Established:** 2026-10-29, Claude Code `2.1.309` (`claude --version`), against the CLI's own
-`--help` on this machine and Anthropic's published documentation, read on the same day.
+**Established:** 2026-10-29 against the CLI's `--help` and Anthropic's documentation; re-probed
+2026-11-07 on installed **Claude Code `2.1.238`**.
 **Why:** CP5.6 must not declare a capability `true` because a roadmap says so. Every row below is
 either a documented envelope with a URL, or it says "not observed".
 **How this document is different from `opencode-acp.md`:** that one is a probe with frames
-reproduced from a live exchange. **No `claude -p` model call has been made in this tree**
-(see §7), so this matrix is documented-only. §8 says exactly what a person must run to change that.
+reproduced from a live exchange. On 2026-11-07 the version probe and the stop path were observed;
+the normal `claude -p` turn timed out and is **not observed**. §8 says what a person must run to
+change that.
 
 ## 1. The interface
 
@@ -93,17 +94,16 @@ input — the call was made, not necessarily the write succeeded.
 - Since `2.1.302`, a `claude -p` run that sets no permission mode starts in **Manual** (headless.md).
   In Manual mode "a call that needs approval is denied unless something approves it, such as a
   `PermissionRequest` hook or a `--permission-prompt-tool`".
-- `--permission-prompts` decides *who* answers when nobody is available: `host` (the SDK host, or the
-  MCP prompt tool named by `--permission-prompt-tool`) or `none` ("anything that would prompt is
-  denied automatically"). Requires v2.1.259+; this CLI is 2.1.309.
+- Installed Claude Code **2.1.238 rejects `--permission-prompts` as an unknown option**, so the
+  adapter does not send it. Its documented default is `host` (the SDK host, or the MCP prompt tool
+  named by `--permission-prompt-tool`); without a host, a call needing approval is denied.
 - The two documented answer paths are an in-process SDK callback (`canUseTool`) and an **MCP prompt
   tool** (`--permission-prompt-tool mcp__server__tool`). Neither exists here: this adapter is a CLI
   launcher, not an SDK host, and it loads no MCP server.
 
 So **`approvals` is `false`**, and `send()` refuses an `approval` message with
-`unsupported_capability`. It does not queue a decision nothing reads. With `--permission-prompts none`
-a denied call surfaces as `permission_denied`, which the adapter reports as `status_changed`; the
-authoritative list is `permission_denials` on the `result`, which this adapter does not forward.
+`unsupported_capability`. It does not queue a decision nothing reads. The documented no-host default
+denies calls requiring approval; the adapter reports a `permission_denied` as `status_changed`.
 
 **The permission mode chosen: `--permission-mode acceptEdits`.** The lane exists to let an agent write
 code in a worktree, and `acceptEdits` is documented as "Claude writes files without prompting" plus
@@ -153,8 +153,18 @@ Choosing a bypass silently would make the manifest's `approvals: false` a lie ab
   allowlist entry in the bridge — never merging the parent environment into an adapter.
 - **`acceptEdits` has not been observed writing a file.** Its documented behaviour is quoted in §5; no
   run here has made one.
-- **`--permission-prompts none` was not run.** Its documented behaviour is quoted; it requires
-  v2.1.259+ and the installed CLI is 2.1.309, but nothing here has exercised the flag.
+- **The installed CLI rejects `--permission-prompts`.** Claude Code 2.1.238 reports `error: unknown
+  option`; the adapter no longer sends the flag, and the documented default (host, with no host ->
+  denied) applies. The 2026-11-07 probe still timed out after the flag was removed, so the normal
+  turn is **not observed**; only the version and stop paths are.
+
+### 7.1 The 2026-11-07 probe
+
+`node --test packages/agent-core/test/claude-live.ts` on Windows 11 / Node `v24.19.0`: **1 of 2
+passed**. The version probe and the stop path ran; the normal stream run timed out after 180 s with
+`Claude Code did not finish the live run`. The adapter no longer sends the unsupported flag, so this
+is no longer the flag refusal. The remaining prerequisite — credentials/model availability in the
+declared environment — is unproven, not a capability claim.
 
 ## 8. Turning "documented" into "observed"
 
@@ -169,7 +179,7 @@ suite — it spends tokens. It starts two short runs and one stopped run, and as
 
 1. `detect()` reports a real `x.y.z` version from `claude --version`;
 2. a run reaches `session_finished(completed)` with `--print --output-format stream-json --verbose
-   --permission-mode acceptEdits --permission-prompts none`, and no event contains the model's answer;
+   --permission-mode acceptEdits`, and no event contains the model's answer;
 3. a second run passes `--resume <the first run's session id>`, which that run's `system/init`
    reported;
 4. `stop()` terminates the process, the stream ends with `session_finished(cancelled)` and

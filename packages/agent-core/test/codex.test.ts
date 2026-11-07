@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import test from "node:test";
 import { type AgentEvent, agentEventSchema } from "@codehaven/contracts";
-import { type CodexAdapterOptions, createCodexAdapter } from "../src/codex.ts";
+import { type CodexAdapterOptions, createCodexAdapter, resolveCodexExecutable } from "../src/codex.ts";
 import type { AgentProcess, AgentProcessLaunch, AgentProcessPort } from "../src/process.ts";
 
 const LANE_ID = "66666666-6666-4666-8666-666666666666" as never;
@@ -130,6 +131,24 @@ const startInput = {
   workspaceRoot: "/workspace",
   instructions: "approved memory instructions",
 };
+
+test("Windows resolver finds the npm package vendor executable after PATH lookup", () => {
+  const pathDirectory = "C:/project";
+  const packageRoot = join(pathDirectory, "node_modules", "@openai", "codex");
+  const entrypoint = join(packageRoot, "bin", "codex.js");
+  const executable = join(packageRoot, "node_modules", "@openai/codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe");
+  const existing = new Set([entrypoint, executable]);
+
+  assert.equal(
+    resolveCodexExecutable({
+      platform: "win32",
+      arch: "x64",
+      env: { PATH: pathDirectory },
+      fileExists: (candidate) => existing.has(candidate),
+    }),
+    executable,
+  );
+});
 
 test("detection runs the version command through the port and never guesses a version", async () => {
   const versioned = fakeProcess();

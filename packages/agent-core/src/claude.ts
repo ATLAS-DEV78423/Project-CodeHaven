@@ -51,8 +51,9 @@ import type { AgentProcess, AgentProcessPort } from "./process.ts";
  *   Inventing a finish from an exit code would erase the difference between "it
  *   did the work" and "it died", which is the one difference the contract
  *   insists on.
- * - **A `-p` run cannot answer an approval.** `--permission-prompts` defaults to
- *   `host`; with no host (which is what a bare `-p` launch is) the documented
+ * - **A `-p` run cannot answer an approval.** Installed Claude Code 2.1.238
+ *   rejects `--permission-prompts` as unknown. Its documented default is `host`;
+ *   with no host (which is what a bare `-p` launch is) the documented
  *   behaviour is that a call needing approval is denied, not parked — "In a
  *   Manual mode `claude -p` run, a call that needs approval is denied unless
  *   something approves it, such as a `PermissionRequest` hook or a
@@ -598,10 +599,6 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
       // need an allow rule, and with nobody to answer they are denied.
       "--permission-mode",
       "acceptEdits",
-      // Nobody can answer a prompt from a bare `-p` run. Saying so explicitly
-      // (documented, v2.1.259+) also tells the agent not to retry a denied call.
-      "--permission-prompts",
-      "none",
       ...(input.model === undefined ? [] : ["--model", input.model]),
       ...(resumeSession === undefined ? [] : ["--resume", resumeSession]),
       // The MCP configuration of this run, in this run's temporary directory.

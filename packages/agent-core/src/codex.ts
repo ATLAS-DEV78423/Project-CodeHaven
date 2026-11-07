@@ -56,6 +56,7 @@ type Platform = "win32" | "linux" | "darwin" | string;
 
 export type CodexExecutableOptions = {
   readonly platform?: Platform;
+  readonly arch?: string;
   /** Consulted for `PATH` only when `executablePath` is absent; never inherited by the child. */
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly executablePath?: string;
@@ -151,6 +152,26 @@ export const resolveCodexExecutable = (
     for (const name of names) {
       const resolved = join(directory, name);
       if (fileExists(resolved)) return resolved;
+    }
+  }
+  if ((options.platform ?? process.platform) === "win32") {
+    const vendor = (options.arch ?? process.arch) === "arm64"
+      ? (["@openai/codex-win32-arm64", "aarch64-pc-windows-msvc"] as const)
+      : (options.arch ?? process.arch) === "x64"
+        ? (["@openai/codex-win32-x64", "x86_64-pc-windows-msvc"] as const)
+        : undefined;
+    if (vendor !== undefined) {
+      for (const directory of pathValue.split(delimiter)) {
+        if (directory === "") continue;
+        for (const packageRoot of [
+          join(directory, "node_modules", "@openai", "codex"),
+          join(directory, "..", "@openai", "codex"),
+        ]) {
+          if (!fileExists(join(packageRoot, "bin", "codex.js"))) continue;
+          const executable = join(packageRoot, "node_modules", vendor[0], "vendor", vendor[1], "bin", "codex.exe");
+          if (fileExists(executable)) return executable;
+        }
+      }
     }
   }
   return undefined;
