@@ -181,6 +181,10 @@ const createFakeClient = (
       ok: true,
       value: [],
     }),
+    publishSnapshot: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
     reviewSnapshot: async () => ({
       ok: false,
       failure: { kind: "invalid", message: "unused" },

@@ -98,6 +98,18 @@ test("the manifest contributes the bridge session file setting", () => {
   assert.equal(property.type, "string");
 });
 
+test("the Git transport setting defaults to origin and accepts remote names", () => {
+  const property = manifest.contributes?.configuration?.properties?.["codehaven.gitRemote"] as
+    | { type?: string; default?: string; pattern?: string }
+    | undefined;
+  assert.deepEqual(property, {
+    type: "string",
+    default: "origin",
+    pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+    description: "Git remote name used to push and fetch snapshots.",
+  });
+});
+
 test("the manifest keeps the extension alive in an untrusted workspace", () => {
   // Without the capability the editor DISABLES the extension in a Restricted
   // Mode workspace: the extension host never loads it, so the whole refusal

@@ -1,6 +1,13 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { AgentStartMemoryPackage, ContextPreview } from "@codehaven/context-core";
-import type { IndexHit, ProviderId } from "@codehaven/contracts";
+import {
+  deviceIdSchema,
+  type IndexHit,
+  type ProviderId,
+  snapshotIdSchema,
+  userIdSchema,
+} from "@codehaven/contracts";
 import {
   collectLocalWorkspaceState,
   type WorkspaceStateFailureReason,
@@ -70,7 +77,7 @@ export interface ShellClient
   extends WorktreeProvisionBridge,
     AgentTransportBridge,
     IncomingBridge,
-    Pick<BridgeClient, "gitIdentity" | "listWorkspaces"> {
+    Pick<BridgeClient, "gitIdentity" | "listWorkspaces" | "createSnapshot" | "pushSnapshot"> {
   close(): void | Promise<void>;
 }
 
@@ -151,6 +158,8 @@ export interface ActivateShellOptions {
    * the default; an id this build cannot run falls back to it as well.
    */
   providerId?: ProviderId;
+  /** Git remote name used by snapshot push/fetch. */
+  transportRemote?: string;
 }
 
 /** What the shell says when the workspace is not trusted. */
@@ -1204,6 +1213,7 @@ export const activateShell = (
         }),
       ),
       commands: INCOMING_CHANGE_COMMANDS,
+      transportRemote: options.transportRemote ?? "origin",
     });
     if (disposed || seq !== incomingSeq) {
       return;
@@ -1220,6 +1230,90 @@ export const activateShell = (
     // owes it an erasure. A refused read paints nothing above, and the flag —
     // like the paint — keeps whatever the last successful read left standing.
     incomingPainted = true;
+  });
+
+  host.registerCommand(COMMAND_IDS.publishSnapshot, async () => {
+    if (disposed) return;
+    const accountOption = options.account;
+    if (accountOption === undefined || account === undefined || accountState?.status !== "signed-in") {
+      host.showInformation("Sign in to publish a snapshot.");
+      return;
+    }
+    if (manager.state.status !== "connected" || client === null) {
+      host.showInformation("Connect the local bridge to publish a snapshot.");
+      return;
+    }
+    const session = await account.currentSession();
+    if (disposed) return;
+    if (session === undefined || session.workspaceId === null) {
+      host.showInformation("There is no loaded session to publish a snapshot in.");
+      return;
+    }
+    await loadMissionControl();
+    if (disposed || loaded?.session === undefined || session.workspaceId === null) {
+      host.showInformation("There is no loaded session to publish a snapshot in.");
+      return;
+    }
+    const lane = loaded.lanes.find((candidate) => (candidate.ownerId ?? candidate.actorId) === session.userId);
+    if (lane === undefined) {
+      host.showInformation("Your lane could not be found, so no snapshot was created.");
+      return;
+    }
+    const bridgeWorkspace = await resolveBridgeWorkspace(client, host.workspaceFolders()[0]);
+    if (!bridgeWorkspace.ok) {
+      host.showInformation("The local bridge has no approved workspace for this folder, so no snapshot was created.");
+      return;
+    }
+    const snapshotId = snapshotIdSchema.parse(randomUUID());
+    const created = await client.createSnapshot({
+      workspaceId: bridgeWorkspace.workspaceId,
+      sessionId: loaded.session.sessionId,
+      laneId: lane.laneId,
+      snapshotId,
+      baseCommit: lane.worktree?.baseCommit ?? loaded.session.baseCommit,
+      authorId: userIdSchema.parse(session.userId),
+      deviceId: deviceIdSchema.parse(session.deviceId),
+      idempotencyKey: `snapshot:${snapshotId}`,
+    }).catch(() => undefined);
+    if (created === undefined) {
+      host.showInformation("The snapshot could not be created on this machine.");
+      return;
+    }
+    const pushed = await client.pushSnapshot({
+      workspaceId: bridgeWorkspace.workspaceId,
+      sessionId: loaded.session.sessionId,
+      laneId: lane.laneId,
+      snapshotId,
+      commit: created.metadata.commit,
+      remote: options.transportRemote ?? "origin",
+    }).catch(() => undefined);
+    if (pushed === undefined) {
+      host.showInformation("The snapshot was created locally, but could not be pushed to the Git remote.");
+      return;
+    }
+    const metadata = created.metadata;
+    const published = await accountOption.client.publishSnapshot(
+      session.accessToken,
+      session.workspaceId,
+      loaded.session.sessionId,
+      lane.laneId,
+      {
+        snapshotId: metadata.snapshotId,
+        baseCommit: metadata.baseCommit,
+        commit: metadata.commit,
+        tree: metadata.tree,
+        ref: metadata.ref,
+        authorId: userIdSchema.parse(session.userId),
+        deviceId: deviceIdSchema.parse(session.deviceId),
+        idempotencyKey: metadata.idempotencyKey,
+        createdAt: metadata.createdAt,
+      },
+    ).catch(() => ({ ok: false as const, failure: { kind: "unavailable" as const, message: "unavailable" } }));
+    if (!published.ok) {
+      host.showInformation("The snapshot was created and pushed, but its metadata could not be published.");
+      return;
+    }
+    host.showInformation(`Published snapshot ${metadata.commit.slice(0, 8)} to ${options.transportRemote ?? "origin"}.`);
   });
 
   /**

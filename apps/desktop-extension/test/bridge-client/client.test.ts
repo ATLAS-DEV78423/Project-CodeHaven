@@ -453,6 +453,28 @@ test("createSnapshot and applySnapshot send contract payloads that carry no path
   }
 });
 
+test("pushSnapshot and fetchSnapshot send ids and remote and refuse malformed results", async (t) => {
+  const frames: { command: string; payload: Record<string, unknown> }[] = [];
+  const workspaceId = workspaceIdSchema.parse("3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const sessionId = sessionIdSchema.parse("4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const laneId = laneIdSchema.parse("5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const snapshotId = snapshotIdSchema.parse("7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55");
+  const commit = gitCommitSchema.parse("b".repeat(40));
+  const bridge = await fakeBridge(t, (frame, socket) => {
+    const payload = (frame as unknown as { payload?: Record<string, unknown> }).payload ?? {};
+    frames.push({ command: frame.command, payload });
+    socket.write(`${JSON.stringify({ id: frame.id, status: "ok", payload: frame.command === "git.push" ? { workspaceId, sessionId, laneId, snapshotId, ref: "refs/cosession/snapshot", commit, remote: "origin", resultCode: "ok" } : { workspaceId } })}\n`);
+  });
+  const client = await connectBridge({ sessionFilePath: bridge.sessionFile });
+  t.after(() => client.close());
+  const request = { workspaceId, sessionId, laneId, snapshotId, commit, remote: "origin" };
+  assert.equal((await client.pushSnapshot(request)).resultCode, "ok");
+  await assert.rejects(client.fetchSnapshot({ workspaceId, sessionId, laneId, snapshotId, remote: "origin" }), isBridgeError("internal"));
+  assert.deepEqual(frames.map((frame) => frame.command), ["git.push", "git.fetch"]);
+  assert.deepEqual(frames.map((frame) => frame.payload.remote), ["origin", "origin"]);
+  assert.equal(frames.some((frame) => "path" in frame.payload || "url" in frame.payload), false);
+});
+
 test("Git/worktree client validates malformed payloads without sending them", async (t) => {
   const root = workspaceRoot(t);
   const bridge = await startBridge(t, [root]);

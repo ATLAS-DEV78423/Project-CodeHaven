@@ -103,6 +103,11 @@
         "command": "codehaven.openIncomingChanges",
         "title": "Open Incoming Changes",
         "icon": "$(inbox)"
+      },
+      {
+        "command": "codehaven.publishSnapshot",
+        "title": "Publish Snapshot to Git Remote",
+        "icon": "$(cloud-upload)"
       }
     ],
     "configuration": {
@@ -127,6 +132,12 @@
             "claude-code"
           ],
           "description": "The agent provider a lane is started for. A lane declares what the selected provider's adapter can do, so its surface offers only the controls that provider performs. A provider that is not installed on this machine fails at launch, not at activation."
+        },
+        "codehaven.gitRemote": {
+          "type": "string",
+          "default": "origin",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "description": "Git remote name used to push and fetch snapshots."
         }
       }
     },

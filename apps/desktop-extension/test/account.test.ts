@@ -110,6 +110,7 @@ const createFakeClient = (script: Script = {}) => {
     // The account flow never reads, reviews or records an apply; the stubs
     // exist so the fake satisfies the client the shell is handed.
     readSnapshots: async () => ok([]),
+    publishSnapshot: async () => refused("invalid"),
     reviewSnapshot: async () => refused("invalid"),
     recordSnapshotApply: async () => refused("invalid"),
     // The account flow never mints a ticket; the stub exists so the fake

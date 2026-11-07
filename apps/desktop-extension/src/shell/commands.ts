@@ -14,6 +14,7 @@ export const COMMAND_IDS = {
   openContextPreview: "codehaven.openContextPreview",
   toggleContextExclusion: "codehaven.toggleContextExclusion",
   startLane: "codehaven.startLane",
+  publishSnapshot: "codehaven.publishSnapshot",
   openIncomingChanges: "codehaven.openIncomingChanges",
 } as const;
 

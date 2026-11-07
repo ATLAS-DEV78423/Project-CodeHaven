@@ -4,7 +4,12 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import test, { type TestContext } from "node:test";
 import { MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
-import type { LaneEventEnvelope } from "@codehaven/contracts";
+import {
+  deviceIdSchema,
+  type LaneEventEnvelope,
+  snapshotIdSchema,
+  userIdSchema,
+} from "@codehaven/contracts";
 import {
   type ApiSession,
   createApiClient,
@@ -45,11 +50,11 @@ const LANE_ID = "77777777-7777-4777-8777-777777777777";
 const EVENT_ID = "88888888-8888-4888-8888-888888888888";
 const RUN_ID = "99999999-9999-4999-8999-999999999999";
 
-const SNAPSHOT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const SNAPSHOT_ID = snapshotIdSchema.parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
 const OTHER_LANE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const REVIEWER = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-const AUTHOR = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-const DEVICE = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const AUTHOR = userIdSchema.parse("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+const DEVICE = deviceIdSchema.parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
 
 const MEMORY_ID = "55555555-5555-4555-8555-555555555555";
 
@@ -902,6 +907,55 @@ test("review and apply are POSTs whose body is the apply record, not a claim", a
   });
   assert.equal(requests[1]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
   assert.equal(requests[1]?.url.includes(SESSION.accessToken), false);
+});
+
+test("publishing a snapshot posts its metadata and parses the stored row", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 201,
+    body: { snapshot: SNAPSHOT },
+  }));
+  const client = createApiClient({ baseUrl });
+  const body = {
+    snapshotId: SNAPSHOT_ID,
+    baseCommit: SNAPSHOT.baseCommit,
+    commit: SNAPSHOT.commit,
+    tree: SNAPSHOT.tree,
+    ref: SNAPSHOT.ref,
+    authorId: AUTHOR,
+    deviceId: DEVICE,
+    idempotencyKey: "idem-1",
+    createdAt: SNAPSHOT.createdAt,
+  };
+  const result = await client.publishSnapshot(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    body,
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.ok ? result.value.snapshotId : undefined, SNAPSHOT_ID);
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(
+    requests[0]?.url,
+    `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_ID}/lanes/${LANE_ID}/snapshots`,
+  );
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.deepEqual(JSON.parse(requests[0]?.body ?? "{}"), body);
+
+  const malformed = await serve(t, () => ({
+    status: 200,
+    body: { snapshot: { ...SNAPSHOT, state: "unknown" } },
+  }));
+  const refused = await createApiClient({ baseUrl: malformed.baseUrl }).publishSnapshot(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    body,
+  );
+  assert.equal(refused.ok, false);
+  assert.equal(refused.ok ? undefined : refused.failure.kind, "malformed");
 });
 
 test("a snapshot body this build cannot read is malformed, never a row without its evidence", async (t) => {

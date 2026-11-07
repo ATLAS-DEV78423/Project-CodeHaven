@@ -45,8 +45,16 @@ import {
   processStopResultSchema,
   type SnapshotCreatePayload,
   type SnapshotCreateResult,
+  type SnapshotFetchPayload,
+  type SnapshotFetchResult,
+  type SnapshotPushPayload,
+  type SnapshotPushResult,
   snapshotCreatePayloadSchema,
   snapshotCreateResultSchema,
+  snapshotFetchPayloadSchema,
+  snapshotFetchResultSchema,
+  snapshotPushPayloadSchema,
+  snapshotPushResultSchema,
   type WorkspaceId,
   type WorktreeCreatePayload,
   type WorktreeCreateResult,
@@ -97,6 +105,8 @@ export interface BridgeClient {
   gitDiff(input: GitDiffPayload): Promise<GitDiffResult>;
   /** Commit a lane worktree into an immutable local snapshot ref. */
   createSnapshot(input: SnapshotCreatePayload): Promise<SnapshotCreateResult>;
+  pushSnapshot(input: SnapshotPushPayload): Promise<SnapshotPushResult>;
+  fetchSnapshot(input: SnapshotFetchPayload): Promise<SnapshotFetchResult>;
   /** Three-way merge a snapshot into another lane's worktree; nothing is committed. */
   applySnapshot(input: ApplyPayload): Promise<ApplyResult>;
   /** Compute that merge without performing it; the lane is left untouched. */
@@ -483,6 +493,18 @@ export const connectBridge = async (options: {
     return parseResult(() => parseContract(snapshotCreateResultSchema, payload));
   };
 
+  const pushSnapshot = async (input: SnapshotPushPayload): Promise<SnapshotPushResult> => {
+    const requestPayload = parseRequest(() => parseContract(snapshotPushPayloadSchema, input));
+    const payload = await request("git.push", requestPayload);
+    return parseResult(() => parseContract(snapshotPushResultSchema, payload));
+  };
+
+  const fetchSnapshot = async (input: SnapshotFetchPayload): Promise<SnapshotFetchResult> => {
+    const requestPayload = parseRequest(() => parseContract(snapshotFetchPayloadSchema, input));
+    const payload = await request("git.fetch", requestPayload);
+    return parseResult(() => parseContract(snapshotFetchResultSchema, payload));
+  };
+
   const applySnapshot = async (input: ApplyPayload): Promise<ApplyResult> => {
     const requestPayload = parseRequest(() => parseContract(applyPayloadSchema, input));
     const payload = await request("git.apply", requestPayload);
@@ -580,6 +602,8 @@ export const connectBridge = async (options: {
     gitIdentity,
     gitDiff,
     createSnapshot,
+    pushSnapshot,
+    fetchSnapshot,
     applySnapshot,
     gitMergePreview,
     gitLaneState,

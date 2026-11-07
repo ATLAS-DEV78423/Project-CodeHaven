@@ -23,7 +23,12 @@ import type {
   LaneId,
   LaneWorktreeMetadata,
   ProviderId,
+  SnapshotCreatePayload,
+  SnapshotCreateResult,
   SnapshotMetadata,
+  SnapshotPublishPayload,
+  SnapshotPushPayload,
+  SnapshotPushResult,
   UserId,
   WorkspaceId,
   WorktreeCreatePayload,
@@ -451,6 +456,36 @@ const createFakeClient = (
           resultCode: "ok",
         };
       },
+      createSnapshot: async (input: SnapshotCreatePayload): Promise<SnapshotCreateResult> => ({
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        laneId: input.laneId,
+        metadata: {
+          snapshotId: input.snapshotId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          laneId: input.laneId,
+          baseCommit: input.baseCommit,
+          commit: "1".repeat(40),
+          tree: "2".repeat(40),
+          ref: `refs/codehaven/snapshots/${input.snapshotId}`,
+          authorId: input.authorId,
+          deviceId: input.deviceId,
+          idempotencyKey: input.idempotencyKey,
+          createdAt: NOW.toISOString(),
+          state: "local",
+          reviewedBy: null,
+          appliedLaneId: null,
+          appliedResult: null,
+          resolvedAt: null,
+        },
+        resultCode: "ok",
+      }),
+      pushSnapshot: async (input: SnapshotPushPayload): Promise<SnapshotPushResult> => ({
+        ...input,
+        ref: `refs/codehaven/snapshots/${input.snapshotId}`,
+        resultCode: "ok",
+      }),
       gitMergePreview: async (input: GitMergePreviewPayload): Promise<GitMergePreviewResult> => {
         previewCalls += 1;
         return {
@@ -770,6 +805,10 @@ const createFakeApi = (
       }
       return script.snapshots ?? { ok: true, value: [] };
     },
+    publishSnapshot: async () => ({
+      ok: false,
+      failure: { kind: "invalid", message: "unused" },
+    }),
     reviewSnapshot: async () => ({ ok: false, failure: { kind: "invalid", message: "unused" } }),
     recordSnapshotApply: async () => ({
       ok: false,
@@ -3206,4 +3245,92 @@ test("a session with no lane has no seat to read incoming changes for", async ()
   assert.equal(callsOf("setIncomingChanges").length, 0);
 
   controller.dispose();
+});
+
+test("publishing a snapshot without an owned lane refuses before the bridge is asked", async () => {
+  const { run, callsOf, transport, controller } = signedIn();
+  await flush();
+  await run(COMMAND_IDS.connectBridge);
+  await run(COMMAND_IDS.publishSnapshot);
+  assert.equal(transport.workspaceListCalls(), 0);
+  assert.match(callsOf("showInformation").at(-1)?.message ?? "", /no snapshot was created/);
+  controller.dispose();
+});
+
+const localSnapshot = (): SnapshotMetadata => ({
+  snapshotId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" as SnapshotMetadata["snapshotId"],
+  workspaceId: BRIDGE_WORKSPACE,
+  sessionId: CONTROL_PLANE_SESSION as SnapshotMetadata["sessionId"],
+  laneId: PREVIEW_LANE as LaneId,
+  baseCommit: "0123456789abcdef0123456789abcdef01234567",
+  commit: "123456789abcdef0123456789abcdef012345678",
+  tree: "223456789abcdef0123456789abcdef012345678",
+  ref: "refs/cosession/session/lane/snapshot",
+  authorId: DEVICE_SESSION.userId as SnapshotMetadata["authorId"],
+  deviceId: DEVICE_SESSION.deviceId as SnapshotMetadata["deviceId"],
+  idempotencyKey: "snapshot:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  createdAt: "2026-10-24T12:30:00.000Z",
+  state: "local",
+  reviewedBy: null,
+  appliedLaneId: null,
+  appliedResult: null,
+  resolvedAt: null,
+});
+
+const snapshotPublishSetup = (publishRefused = false, pushRefused = false) => {
+  const order: string[] = [];
+  const api = createFakeApi({ gets: controlPlaneBodiesWithLane() });
+  const fake = setup({ stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" }, api });
+  const metadata = localSnapshot();
+  Object.assign(fake.transport.client, {
+    createSnapshot: async (input: SnapshotCreatePayload): Promise<SnapshotCreateResult> => {
+      order.push("create");
+      return { workspaceId: input.workspaceId, sessionId: input.sessionId, laneId: input.laneId, metadata: { ...metadata, snapshotId: input.snapshotId, sessionId: input.sessionId, laneId: input.laneId, baseCommit: input.baseCommit, authorId: input.authorId, deviceId: input.deviceId, idempotencyKey: input.idempotencyKey }, resultCode: "ok" };
+    },
+    pushSnapshot: async (input: SnapshotPushPayload): Promise<SnapshotPushResult> => {
+      order.push("push");
+      if (pushRefused) throw new Error("untrusted bridge detail");
+      return { ...input, ref: metadata.ref, resultCode: "ok" };
+    },
+  });
+  Object.assign(api.client, {
+    publishSnapshot: async (_token: string, _workspace: string, _session: string, _lane: string, _payload: SnapshotPublishPayload) => {
+      order.push("publish");
+      return publishRefused
+        ? { ok: false as const, failure: { kind: "unavailable" as const, message: "untrusted API detail" } }
+        : { ok: true as const, value: metadata };
+    },
+  });
+  return { ...fake, api, order };
+};
+
+test("publishing creates, pushes and then publishes snapshot metadata", async () => {
+  const fake = snapshotPublishSetup();
+  await flush();
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.publishSnapshot);
+  assert.deepEqual(fake.order, ["create", "push", "publish"]);
+  assert.match(fake.callsOf("showInformation").at(-1)?.message ?? "", /12345678 to origin/);
+  fake.controller.dispose();
+});
+
+test("a refused push never publishes snapshot metadata", async () => {
+  const fake = snapshotPublishSetup(false, true);
+  await flush();
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.publishSnapshot);
+  assert.deepEqual(fake.order, ["create", "push"]);
+  assert.match(fake.callsOf("showInformation").at(-1)?.message ?? "", /created locally, but could not be pushed/);
+  fake.controller.dispose();
+});
+
+test("a refused metadata publish keeps and names the pushed local snapshot", async () => {
+  const fake = snapshotPublishSetup(true);
+  await flush();
+  await fake.run(COMMAND_IDS.connectBridge);
+  await fake.run(COMMAND_IDS.publishSnapshot);
+  assert.deepEqual(fake.order, ["create", "push", "publish"]);
+  assert.match(fake.callsOf("showInformation").at(-1)?.message ?? "", /created and pushed, but its metadata could not be published/);
+  assert.doesNotMatch(fake.callsOf("showInformation").at(-1)?.message ?? "", /untrusted/);
+  fake.controller.dispose();
 });

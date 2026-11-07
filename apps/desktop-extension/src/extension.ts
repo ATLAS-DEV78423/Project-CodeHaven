@@ -72,6 +72,7 @@ export function activate(context: vscode.ExtensionContext): void {
    * reason to refuse activation.
    */
   const providerId = configuration.get<ProviderId>("provider", DEFAULT_PROVIDER_ID);
+  const transportRemote = configuration.get<string>("gitRemote", "origin");
 
   /**
    * The account, when this build is pointed at a server.
@@ -97,6 +98,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const controller = activateShell(host, {
     sessionFilePath,
     providerId,
+    transportRemote,
     ...(account === undefined ? {} : { account }),
     connect: (filePath) => connectBridge({ sessionFilePath: filePath }),
   });

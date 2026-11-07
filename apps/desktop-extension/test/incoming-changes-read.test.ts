@@ -179,6 +179,49 @@ test("a reviewed snapshot is diffed by commit, and a missing commit blocks apply
   );
 });
 
+test("a missing commit is fetched once by ids and remote, then diffed", async () => {
+  const calls: unknown[] = [];
+  let attempts = 0;
+  const result = await readIncomingChanges({
+    ...base,
+    transportRemote: "upstream",
+    client: reviewedPage,
+    bridge: {
+      gitDiff: async (input) => {
+        calls.push({ kind: "diff", input });
+        if (attempts++ === 0) throw new BridgeError("not_found", "missing", undefined, { gitCode: "git_missing" });
+        return computedDiff(input);
+      },
+      fetchSnapshot: async (input) => {
+        calls.push({ kind: "fetch", input });
+        return {} as never;
+      },
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.ok ? result.value.rows[0]?.verbs : [], ["apply"]);
+  assert.deepEqual(calls[1], { kind: "fetch", input: {
+    workspaceId: base.bridgeWorkspaceId,
+    sessionId: base.sessionId,
+    laneId: OTHER_LANE,
+    snapshotId: "55555555-5555-4555-8555-555555555555",
+    remote: "upstream",
+  } });
+  assert.deepEqual(Object.keys((calls[1] as { input: object }).input).sort(), ["laneId", "remote", "sessionId", "snapshotId", "workspaceId"]);
+});
+
+test("a refused snapshot fetch keeps commit_not_local", async () => {
+  const result = await readIncomingChanges({
+    ...base,
+    client: reviewedPage,
+    bridge: {
+      gitDiff: async () => { throw new BridgeError("not_found", "missing", undefined, { gitCode: "git_missing" }); },
+      fetchSnapshot: async () => { throw new BridgeError("internal", "refused"); },
+    },
+  });
+  assert.equal(result.ok && result.value.rows[0]?.blocked, "Apply is unavailable: this snapshot's commit is not on this machine.");
+});
+
 test("no bridge is said, not guessed", async () => {
   const result = await readIncomingChanges({
     ...base,

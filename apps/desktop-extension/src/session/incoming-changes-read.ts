@@ -25,6 +25,7 @@ import {
  * here, so the two cannot drift the moment this read needs another method.
  */
 export type IncomingBridge = Pick<BridgeClient, "gitDiff"> &
+  Partial<Pick<BridgeClient, "fetchSnapshot">> &
   Partial<Pick<BridgeClient, "gitMergePreview" | "gitLaneState">>;
 
 /**
@@ -86,6 +87,7 @@ export type ReadIncomingChangesInput = {
   readonly viewerId: string;
   readonly lanes: readonly IncomingLane[];
   readonly commands: IncomingChangeCommands;
+  readonly transportRemote?: string;
 } & (
   | {
       /**
@@ -158,8 +160,7 @@ const diffOf = async (
       why: input.bridgeBlocked ?? "bridge_unavailable",
     };
   }
-  try {
-    const diff = await input.bridge.gitDiff({
+  const diffInput = {
       // The bridge's own id for this machine's root, resolved by the caller
       // before this read was asked — a bridge call addressed by the tenant's
       // apiWorkspaceId is refused with `invalid_request`, "the workspace is not
@@ -172,7 +173,30 @@ const diffOf = async (
       // The commit, not the worktree: a snapshot may have outlived the worktree
       // it was taken from, which is exactly the case this surface is for.
       headCommit: snapshot.commit,
-    });
+    };
+  try {
+    let diff: Awaited<ReturnType<IncomingBridge["gitDiff"]>>;
+    try {
+      diff = await input.bridge.gitDiff(diffInput);
+    } catch (error) {
+      if (!(error instanceof BridgeError) || error.details?.gitCode !== "git_missing") throw error;
+      if (input.bridge.fetchSnapshot === undefined) {
+        return { kind: "absent", why: "commit_not_local" };
+      }
+      try {
+        await input.bridge.fetchSnapshot({
+          workspaceId: input.bridgeWorkspaceId,
+          sessionId: input.sessionId as SessionId,
+          laneId: snapshot.laneId,
+          snapshotId: snapshot.snapshotId,
+          remote: input.transportRemote ?? "origin",
+        });
+      } catch (fetchError) {
+        if (!(fetchError instanceof BridgeError)) throw fetchError;
+        return { kind: "absent", why: "commit_not_local" };
+      }
+      diff = await input.bridge.gitDiff(diffInput);
+    }
     return {
       kind: "computed",
       fileCount: diff.fileCount,

@@ -18,6 +18,7 @@ import {
   repositoryBranchSchema,
   type SessionId,
   type SnapshotMetadata,
+  type SnapshotPublishPayload,
   snapshotListResultSchema,
   snapshotResultSchema,
   type WorkspaceRole,
@@ -330,6 +331,13 @@ export type ApiClient = {
     laneId: string,
     limit?: number,
   ) => Promise<ApiResult<readonly SnapshotMetadata[]>>;
+  readonly publishSnapshot: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    laneId: string,
+    snapshot: SnapshotPublishPayload,
+  ) => Promise<ApiResult<SnapshotMetadata>>;
   /**
    * Records that this device reviewed a snapshot.
    *
@@ -998,6 +1006,13 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
           const page = snapshotListResultSchema.safeParse(value);
           return page.success ? page.data.snapshots : undefined;
         },
+      ),
+
+    publishSnapshot: (accessToken, workspaceId, sessionId, laneId, snapshot) =>
+      snapshotVerb(
+        accessToken,
+        `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/snapshots`,
+        snapshot,
       ),
 
     reviewSnapshot: (accessToken, workspaceId, sessionId, laneId, snapshotId) =>
