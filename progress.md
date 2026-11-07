@@ -3549,6 +3549,50 @@ not supply host branch-protection/CAS semantics. No browser-use/Firecrawl/Playwr
 installed, so the browser-activity observation remains unproven. No email-provider key is present,
 so a real delivery is not observed. E.3 remains manual.
 
+### 6.60 The front door in a real browser, the badge observed, Claude diagnosed, a VSIX built
+
+**Written:** 2026-11-07, after §6.59. **Measured on Windows 11, node `v24.19.0`.**
+
+**The front door was driven by a real browser for the first time** — Playwright `1.62.1` (from the
+local npm cache, not a dependency), Chromium `1234`, sign-in through the BFF against the embedded
+Postgres, eight authenticated surfaces (`docs/evidence/2026-11-07-first-front-door-render.md` with
+screenshots). It found three defects and fixed two:
+
+1. **`scripts/dev.mjs` served a stale front-door bundle.** `apps/web/dist` was one commit behind
+   `design/studio/src`, so `/incoming-changes` painted a fixture conflict (`SNAPSHOT · 299FBAAF`) that
+   `design/studio/test/pages/review.test.tsx` explicitly forbids. The script now warns, naming the
+   rebuild command, and never rebuilds behind the operator. Verified both ways (stale: warns; rebuilt:
+   silent).
+2. **`/incoming-changes` never left "Loading…"** in the current source: `IncomingChangesView` did
+   `useState(state)`, capturing the first render's loading state forever. Fixed by removing the copy
+   (the prop is the only source of rows; a reviewed-snapshot map is the overlay). Proven in the browser.
+3. **An empty sparkline drew `d=" L998 64 L2 64 Z"`** — a path with no `moveto`, logged as an error on
+   every dashboard render. Test first (red then green in `dashboard.test.tsx`), then fixed: no series,
+   no path.
+
+Studio gate: `tsc --noEmit` exit 0, vitest **222/222** across 21 files.
+
+**`browser_activity` is observed.** `packages/agent-core/test/browser-live.ts` runs Codex `0.167.0`
+with Playwright MCP `0.0.84` declared through the adapter's own `mcpServers` path; the stream was
+`session_started -> status_changed ×2 -> browser_activity(started|finished) ×2 -> progress_summary ->
+session_finished`, 1/1 in 21.7 s, with the page's marker title never appearing in an event
+(`docs/evidence/2026-11-07-browser-activity-live.md`).
+
+**Claude's timeout is explained.** Not a flag: the machine's Claude Code points at a local gateway
+(`apiKeySource: "none"`) which, once running, answers every route with an upstream `503`/`401`/`400`.
+The adapter now maps `system/api_retry` to `status_changed` — "the provider is retrying (attempt n of
+m)" — so 180 seconds of silence is no longer indistinguishable from a hang (test first; 20/20). Claude
+**remains unobserved** (`docs/evidence/2026-11-07-cp56-claude-diagnosis.md`).
+
+**A VSIX is producible.** `.vscodeignore` ships exactly `package.json` + `dist/extension.cjs` (stale
+`dist/tsc` and `dist/bridge-client` output excluded); `vsce 4.1.0`, installed **outside** the
+workspace because npx dies on the pnpm tree, produced a 195 KB VSIX whose four entries were verified by
+reading the zip directly. Publishing, signing, installing and the two-client check are untouched
+(`docs/evidence/2026-11-07-cp8-vsix-packaging.md`).
+
+**Still open, unchanged:** E.3 (a person watching a product-started run), S3b (a chosen Git host),
+a configured email provider, and CP8's release decisions.
+
 ## 7. Verification
 
 ### 7.1 What has been run

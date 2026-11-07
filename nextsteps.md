@@ -487,8 +487,11 @@ see `progress.md` §6.40)
 
 ### 3.2 Left to test
 
-- [ ] **A human seeing the UI.** No screenshot exists. Four editor-hosted tests run under xvfb; that
-      is a machine looking, not a person.
+- [ ] **A human seeing the UI.** Screenshots now exist, but a machine took them: on 2026-11-07 an agent
+      drove the real front door in Chromium through sign-in and eight surfaces
+      (`docs/evidence/2026-11-07-first-front-door-render.md`, images beside it). That found three defects
+      and fixed two — and it is still a machine looking. No person has yet said the editor or the front
+      door looks right.
 - [ ] **Two desktop clients converging** (CP8.1). The client half is proven; the second client is not.
 - [P] **A real provider through the bridge.** OpenCode (v2.0.32, then v2.1.3 on the 2026-10-27 re-run)
       has completed the explicit live ACP test through `process.launch`. **On 2026-11-04 the same
@@ -628,26 +631,32 @@ into the four seams that actually block it.
    report.** Everything it needs is landed and proven over HTTP: sign-in, the workspace at role
    `owner`, the open session, one lane, and a replay page. The runbook is
    `docs/evidence/2026-10-28-e8.2e-surface.md`.
-2. **A real browser-harness observation.** The classifier and durable path are proven by adapter tests
-   and a live BFF → API → Postgres replay, but no real **browser-use/Firecrawl** run has been observed.
-   That is the evidence step that turns the feature from “tested” into “seen”. It needs a provider whose
-   tool names reach the adapter; an unlisted harness will not light the badge until its pattern is added
-   to `packages/agent-core/src/browser-activity.ts`.
-3. **CP5.6 — finish the Claude probe.** Codex is now **observed 3/3**; Claude is **1/2** because the
-   normal stream run timed out after 180 s. The unsupported `--permission-prompts` flag is gone, so the
-   remaining prerequisite is credentials/model availability in the declared environment, not a flag.
-   Do not mark Claude's rows observed until a completed turn is seen.
+2. ~~**A real browser-harness observation.**~~ **Observed 2026-11-07.**
+   `node --test packages/agent-core/test/browser-live.ts` runs Codex `0.167.0` with **Playwright MCP
+   `0.0.84`** as its declared MCP server; a real harness call lights `browser_activity(started)` →
+   `(finished)` once per tool call and the run completes (1/1, 21.7 s). Firecrawl and browser-use were
+   still not exercised, and the surface painted a *replayed* row rather than a live one — the bundle is
+   `docs/evidence/2026-11-07-browser-activity-live.md`.
+3. **CP5.6 — the Claude probe is diagnosed, and still not observed.** Codex **3/3**. Claude **1/2**: the
+   180 s timeout was not a flag and not a hang — the machine's Claude Code is pointed at a local gateway
+   (`ANTHROPIC_BASE_URL=http://localhost:8082`, `apiKeySource: "none"`), and with that gateway running
+   every route answers an upstream `503`/`401`/`400` in ~43 s. The adapter mapped those retries to
+   `status_changed` so a stalled run is no longer silent. **Do not mark Claude observed until a turn
+   completes.** `docs/evidence/2026-11-07-cp56-claude-diagnosis.md`.
 4. **S3b — one selected Git host adapter.** The bare-remote transport now has a product caller: I10's
    publish command creates → pushes → publishes, and Incoming Changes fetches a missing commit before
    its diff. What is still missing is a **host choice** (GitHub/GitLab) with host auth, branch
    protection and host-specific lease behaviour. The 2026-11-07 audit found this blocked on a human
    choice and credential flow, not on a missing transport; do not implement host endpoints by guessing.
-5. **Email and CP8 are not closable on this machine as-is.** No email-provider key is present, so no
-   real delivery is observed. Packaging lacks `@vscode/vsce`, a `.vscodeignore`, a Marketplace
-   credential and a release decision (`private: true`, `UNLICENSED`); no VSIX exists. The CP8.8 audit
-   found no new route/auth defect, but the documented Windows session-directory ACL limitation (an
-   explicit `--session-dir` outside the restricted root is accepted unchecked) remains. Two desktop
-   clients and a person seeing the UI remain manual.
+5. **Email is still not closable here; packaging is half closed.** No email-provider key is present, so
+   no real delivery is observed (the Resend port's request shape *is* covered by a unit test with an
+   injected `fetch`). Packaging: `apps/desktop-extension/.vscodeignore` now ships exactly
+   `package.json` + `dist/extension.cjs`, and `vsce 4.1.0` (resolved outside the workspace) produces a
+   195 KB VSIX whose contents were verified without vsce — `docs/evidence/2026-11-07-cp8-vsix-packaging.md`.
+   **Still open:** no Marketplace credential, `private: true`/`UNLICENSED`, nothing signed, nothing
+   installed into an editor, no release decision, no two-client check. The CP8.8 audit found no new
+   route/auth defect, but the documented Windows session-directory ACL limitation (an explicit
+   `--session-dir` outside the restricted root is accepted unchecked) remains.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
 every number with its platform), the incoming-changes **Review/Apply** handlers (I11, `1e9dc3c8`), the approval gate at the process port (A.1, A.2, B.1), the API
