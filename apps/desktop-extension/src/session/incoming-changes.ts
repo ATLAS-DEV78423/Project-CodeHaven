@@ -122,6 +122,9 @@ type AbsentDiff = Extract<IncomingChangeDiff, { readonly kind: "absent" }>;
  */
 export interface IncomingChangeRow {
   readonly id: string;
+  readonly laneId: string;
+  readonly baseCommit: string;
+  readonly commit: string;
   readonly label: string;
   readonly description: string;
   readonly tooltip: string;
@@ -481,6 +484,9 @@ const rowOf = (
   const files = diff === undefined || diff.kind !== "computed" ? undefined : diff.fileCount;
   return {
     id: snapshot.snapshotId,
+    laneId: snapshot.laneId,
+    baseCommit: snapshot.baseCommit,
+    commit: snapshot.commit,
     label:
       files === undefined
         ? `${laneLabel} · ${shortId(snapshot.snapshotId)}`

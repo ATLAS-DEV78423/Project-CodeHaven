@@ -421,6 +421,14 @@ const incomingChangesItem = (node: IncomingChangesNode): vscode.TreeItem => {
         details.length === 0
           ? vscode.TreeItemCollapsibleState.None
           : vscode.TreeItemCollapsibleState.Collapsed;
+      const verb = row.verbs[0];
+      if (verb !== undefined) {
+        item.command = {
+          title: verb === "review" ? "Review Snapshot" : "Apply Snapshot",
+          command: verb === "review" ? COMMAND_IDS.reviewSnapshot : COMMAND_IDS.applySnapshot,
+          arguments: [row],
+        };
+      }
       return item;
     }
     case "detail": {

@@ -16,6 +16,8 @@ export const COMMAND_IDS = {
   startLane: "codehaven.startLane",
   publishSnapshot: "codehaven.publishSnapshot",
   openIncomingChanges: "codehaven.openIncomingChanges",
+  reviewSnapshot: "codehaven.reviewSnapshot",
+  applySnapshot: "codehaven.applySnapshot",
 } as const;
 
 /**
@@ -37,6 +39,6 @@ export const COMMAND_IDS = {
  * then holds without being edited.
  */
 export const INCOMING_CHANGE_COMMANDS = {
-  review: "codehaven.reviewSnapshot",
-  apply: "codehaven.applySnapshot",
+  review: COMMAND_IDS.reviewSnapshot,
+  apply: COMMAND_IDS.applySnapshot,
 } as const;

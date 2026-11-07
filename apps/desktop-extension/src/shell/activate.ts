@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { AgentStartMemoryPackage, ContextPreview } from "@codehaven/context-core";
 import {
+  type ApplyResult,
   deviceIdSchema,
   type IndexHit,
   type ProviderId,
@@ -23,7 +24,7 @@ import {
   deriveContextPreview,
   emptyContextPreview,
 } from "../session/context-preview.ts";
-import { type IncomingLane, signedOutIncomingChanges } from "../session/incoming-changes.ts";
+import { type IncomingChangeRow, type IncomingLane, signedOutIncomingChanges } from "../session/incoming-changes.ts";
 import { type IncomingBridge, readIncomingChanges } from "../session/incoming-changes-read.ts";
 import { runLane } from "../session/lane-run.ts";
 import type { LaneStartFailurePhase } from "../session/lane-start.ts";
@@ -77,7 +78,7 @@ export interface ShellClient
   extends WorktreeProvisionBridge,
     AgentTransportBridge,
     IncomingBridge,
-    Pick<BridgeClient, "gitIdentity" | "listWorkspaces" | "createSnapshot" | "pushSnapshot"> {
+  Pick<BridgeClient, "gitIdentity" | "listWorkspaces" | "createSnapshot" | "pushSnapshot" | "applySnapshot"> {
   close(): void | Promise<void>;
 }
 
@@ -1110,14 +1111,12 @@ export const activateShell = (
    * surface to paint at all: no server, no credential, no workspace, no session,
    * no seat.
    */
-  host.registerCommand(COMMAND_IDS.openIncomingChanges, async () => {
+  const refreshIncomingChanges = async (reveal = false): Promise<void> => {
     if (disposed) {
       return;
     }
-    // Revealed first: one request per other lane plus a diff per actionable
-    // snapshot can take seconds, and the view a person asked for should not wait
-    // on the network to appear.
-    host.revealIncomingChanges();
+    // Reveal before reading when this is the open command.
+    if (reveal) host.revealIncomingChanges();
 
     // Captured rather than read from `options` at the point of use: the check
     // below is what proves there is a client, and TypeScript should see it.
@@ -1230,6 +1229,121 @@ export const activateShell = (
     // owes it an erasure. A refused read paints nothing above, and the flag —
     // like the paint — keeps whatever the last successful read left standing.
     incomingPainted = true;
+  };
+
+  host.registerCommand(COMMAND_IDS.openIncomingChanges, async () => {
+    await refreshIncomingChanges(true);
+  });
+
+  host.registerCommand(COMMAND_IDS.reviewSnapshot, async (argument) => {
+    if (disposed) return;
+    const row = argument as IncomingChangeRow | undefined;
+    const accountOption = options.account;
+    if (accountOption === undefined || account === undefined || accountState?.status !== "signed-in") {
+      host.showInformation("Sign in to review this snapshot.");
+      return;
+    }
+    const session = await account.currentSession();
+    if (disposed) return;
+    if (session?.workspaceId == null) {
+      host.showInformation("There is no loaded session to review this snapshot in.");
+      return;
+    }
+    await loadMissionControl();
+    if (disposed || loaded?.session?.sessionId === undefined) {
+      host.showInformation("There is no loaded session to review this snapshot in.");
+      return;
+    }
+    if (row === undefined) return;
+    const result = await accountOption.client.reviewSnapshot(
+      session.accessToken,
+      session.workspaceId,
+      loaded.session.sessionId,
+      row.laneId,
+      row.id,
+    );
+    if (disposed) return;
+    if (!result.ok) {
+      host.showWarning(result.failure.message);
+      return;
+    }
+    await refreshIncomingChanges();
+    host.showInformation("Snapshot reviewed.");
+  });
+
+  host.registerCommand(COMMAND_IDS.applySnapshot, async (argument) => {
+    if (disposed) return;
+    const row = argument as IncomingChangeRow | undefined;
+    const accountOption = options.account;
+    if (accountOption === undefined || account === undefined || accountState?.status !== "signed-in") {
+      host.showInformation("Sign in to apply this snapshot.");
+      return;
+    }
+    if (manager.state.status !== "connected" || client === null) {
+      host.showInformation("Connect the local bridge to apply this snapshot.");
+      return;
+    }
+    const session = await account.currentSession();
+    if (disposed) return;
+    if (session?.workspaceId == null) {
+      host.showInformation("There is no loaded session to apply this snapshot in.");
+      return;
+    }
+    await loadMissionControl();
+    if (disposed || loaded?.session?.sessionId === undefined) {
+      host.showInformation("There is no loaded session to apply this snapshot in.");
+      return;
+    }
+    const ownLaneId = loaded.lanes[0]?.laneId;
+    if (ownLaneId === undefined) {
+      host.showInformation(INCOMING_NO_LANE_MESSAGE);
+      return;
+    }
+    const bridgeWorkspace = await resolveBridgeWorkspace(client, host.workspaceFolders()[0]);
+    if (disposed) return;
+    if (!bridgeWorkspace.ok) {
+      host.showInformation("The local bridge workspace could not be resolved.");
+      return;
+    }
+    if (row === undefined) return;
+    let result: ApplyResult;
+    try {
+      result = await client.applySnapshot({
+        workspaceId: bridgeWorkspace.workspaceId,
+        sessionId: loaded.session.sessionId,
+        sourceLaneId: row.laneId as ApplyResult["sourceLaneId"],
+        targetLaneId: ownLaneId as ApplyResult["targetLaneId"],
+        baseCommit: row.baseCommit,
+        snapshotCommit: row.commit,
+      });
+    } catch {
+      host.showWarning("The local bridge refused to apply the snapshot.");
+      return;
+    }
+    if (disposed) return;
+    const recorded = await accountOption.client.recordSnapshotApply(
+      session.accessToken,
+      session.workspaceId,
+      loaded.session.sessionId,
+      row.laneId,
+      row.id,
+      {
+        targetLaneId: ownLaneId,
+        resultCode: result.resultCode,
+        conflictedPaths: result.conflictedPaths,
+      },
+    );
+    if (disposed) return;
+    if (!recorded.ok) {
+      host.showWarning("The snapshot was merged locally, but the server refused to record it.");
+      return;
+    }
+    await refreshIncomingChanges();
+    if (result.resultCode === "conflicted") {
+      host.showWarning(`Snapshot applied with ${result.conflictedPaths.length} conflict(s).`);
+    } else {
+      host.showInformation("Snapshot applied.");
+    }
   });
 
   host.registerCommand(COMMAND_IDS.publishSnapshot, async () => {

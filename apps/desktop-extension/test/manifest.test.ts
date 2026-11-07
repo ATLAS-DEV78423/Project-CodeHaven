@@ -69,6 +69,24 @@ test("the manifest contributes exactly the shell's commands", () => {
   assert.deepEqual(contributedCommands().slice().sort(), Object.values(COMMAND_IDS).slice().sort());
 });
 
+test("the manifest pins the incoming snapshot verbs", () => {
+  const commands = manifest.contributes?.commands ?? [];
+  const expected = new Set([COMMAND_IDS.reviewSnapshot, COMMAND_IDS.applySnapshot]);
+  assert.deepEqual(
+    commands.filter((entry) =>
+      expected.has(
+        entry.command as
+          | (typeof COMMAND_IDS)["reviewSnapshot"]
+          | (typeof COMMAND_IDS)["applySnapshot"],
+      ),
+    ),
+    [
+      { command: COMMAND_IDS.reviewSnapshot, title: "Review Snapshot", icon: "$(eye)" },
+      { command: COMMAND_IDS.applySnapshot, title: "Apply Snapshot", icon: "$(git-merge)" },
+    ],
+  );
+});
+
 test("the manifest contributes the four surface views", () => {
   const containers = manifest.contributes?.viewsContainers?.activitybar ?? [];
   assert.deepEqual(

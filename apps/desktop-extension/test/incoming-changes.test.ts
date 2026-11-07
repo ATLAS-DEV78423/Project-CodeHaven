@@ -67,6 +67,9 @@ test("a snapshot from the person's own lane is not incoming", () => {
 test("a published snapshot offers review, and names the lane it came from", () => {
   const [row] = derive([{ snapshot: snapshot() }]).rows;
   assert.equal(row?.id, "55555555-5555-4555-8555-555555555555");
+  assert.equal(row?.laneId, OTHER_LANE);
+  assert.equal(row?.baseCommit, "a".repeat(40));
+  assert.equal(row?.commit, "b".repeat(40));
   assert.deepEqual(row?.verbs, ["review"]);
   assert.equal(row?.label.startsWith("theirs"), true);
   assert.equal(row?.blocked, undefined);

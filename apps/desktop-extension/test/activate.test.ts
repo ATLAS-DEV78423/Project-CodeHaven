@@ -11,6 +11,7 @@ import type {
   AgentEvent,
   AgentLaunchResult,
   AgentStopResult,
+  ApplyResult,
   BridgeAgentEvent,
   BridgeWorkspace,
   GitDiffPayload,
@@ -358,6 +359,9 @@ const createFakeClient = (
      * belongs to a different repository, and the run refuses on it.
      */
     readonly identity?: GitIdentityResult;
+    readonly applyFailure?: boolean;
+    readonly applyResult?: { resultCode: "ok" | "conflicted"; conflictedPaths: readonly string[] };
+    readonly operationOrder?: string[];
   } = {},
 ) => {
   let closed = false;
@@ -366,6 +370,7 @@ const createFakeClient = (
   let listCalls = 0;
   let diffCalls = 0;
   let previewCalls = 0;
+  const applyInputs: unknown[] = [];
   let workspaceListCalls = 0;
   const workspaceListGate = script.gateWorkspaceList === true ? defer() : undefined;
   const launched: Array<{ executable: string; args: string[]; cwd: string }> = [];
@@ -501,6 +506,28 @@ const createFakeClient = (
           resultCode: "clean",
         };
       },
+      applySnapshot: async (input: {
+        workspaceId: string;
+        sessionId: string;
+        sourceLaneId: string;
+        targetLaneId: string;
+        baseCommit: string;
+        snapshotCommit: string;
+      }) => {
+        script.operationOrder?.push("bridge");
+        applyInputs.push(input);
+        if (script.applyFailure === true) throw new Error("private bridge details");
+        return {
+          workspaceId: input.workspaceId as WorkspaceId,
+          sessionId: input.sessionId as ApplyResult["sessionId"],
+          sourceLaneId: input.sourceLaneId as ApplyResult["sourceLaneId"],
+          targetLaneId: input.targetLaneId as ApplyResult["targetLaneId"],
+          baseCommit: input.baseCommit,
+          snapshotCommit: input.snapshotCommit,
+          resultCode: script.applyResult?.resultCode ?? "ok",
+          conflictedPaths: [...(script.applyResult?.conflictedPaths ?? [])],
+        };
+      },
       // The agent surface: a launch is the one frame a refused run must never
       // send, so every frame is kept for a test to count.
       launchAgent: async (input: {
@@ -533,6 +560,7 @@ const createFakeClient = (
     listCalls: () => listCalls,
     diffCalls: () => diffCalls,
     previewCalls: () => previewCalls,
+    applyInputs: () => applyInputs,
     workspaceListCalls: () => workspaceListCalls,
     /** Let a gated `listWorkspaces` answer. */
     releaseWorkspaceList: () => {
@@ -682,6 +710,9 @@ const createFakeApi = (
      * the account moves while the read is still owed an answer.
      */
     snapshotsWait?: () => Promise<void>;
+    review?: ApiResult<SnapshotMetadata>;
+    applyRecord?: ApiResult<SnapshotMetadata>;
+    operationOrder?: string[];
     /** The failure `get` answers with, whatever the path. */
     getFailure?: ApiFailure;
     /** What the agent-start route answers. Default: a refusal this suite ignores. */
@@ -711,6 +742,8 @@ const createFakeApi = (
     laneEvents: [] as LaneEventEnvelope[],
     /** The workspace id each lane route was addressed by, in call order. */
     workspaceIds: [] as string[],
+    reviewCalls: [] as unknown[][],
+    applyRecords: [] as unknown[][],
   };
   const client: ApiClient = {
     baseUrl: "https://api.codehaven.test",
@@ -809,11 +842,23 @@ const createFakeApi = (
       ok: false,
       failure: { kind: "invalid", message: "unused" },
     }),
-    reviewSnapshot: async () => ({ ok: false, failure: { kind: "invalid", message: "unused" } }),
-    recordSnapshotApply: async () => ({
-      ok: false,
-      failure: { kind: "invalid", message: "unused" },
-    }),
+    reviewSnapshot: async (...args) => {
+      calls.push("reviewSnapshot");
+      script.operationOrder?.push("review");
+      sent.reviewCalls.push(args);
+      return script.review ?? { ok: true, value: reviewedSnapshot() };
+    },
+    recordSnapshotApply: async (...args) => {
+      calls.push("recordSnapshotApply");
+      script.operationOrder?.push("record");
+      sent.applyRecords.push(args);
+      return (
+        script.applyRecord ?? {
+          ok: true,
+          value: appliedSnapshot(),
+        }
+      );
+    },
     // The realtime channel: a ticket is minted immediately before each connect,
     // and the stream is the deployment's answer, not the client's.
     mintRealtimeTicket: async () => {
@@ -887,6 +932,9 @@ const setup = (
      * sentence, and the fact that nothing was joined, are the run's own answer.
      */
     identity?: GitIdentityResult;
+    applyFailure?: boolean;
+    applyResult?: { resultCode: "ok" | "conflicted"; conflictedPaths: readonly string[] };
+    operationOrder?: string[];
   } = {},
 ) => {
   const fake = createFakeHost(options);
@@ -901,6 +949,9 @@ const setup = (
       ? {}
       : { gateWorkspaceList: options.gateWorkspaceList }),
     ...(options.identity === undefined ? {} : { identity: options.identity }),
+    ...(options.applyFailure === undefined ? {} : { applyFailure: options.applyFailure }),
+    ...(options.applyResult === undefined ? {} : { applyResult: options.applyResult }),
+    ...(options.operationOrder === undefined ? {} : { operationOrder: options.operationOrder }),
   });
   const connectCalls: string[] = [];
   // The machine-facing collaborators, injected: the orchestration is tested
@@ -2939,12 +2990,22 @@ const incomingSnapshot = (over: Partial<SnapshotMetadata> = {}): SnapshotMetadat
     reviewedBy: null,
     appliedLaneId: null,
     appliedResult: null,
+    resolvedAt: null,
     ...over,
   }) as SnapshotMetadata;
 
 /** A reviewed snapshot: the one state whose row depends on this machine. */
 const reviewedSnapshot = (): SnapshotMetadata =>
   incomingSnapshot({ state: "reviewed", reviewedBy: OTHER_INCOMING_ACTOR });
+
+/** An applied snapshot: the result persisted after the bridge merge. */
+const appliedSnapshot = (): SnapshotMetadata =>
+  incomingSnapshot({
+    state: "applied",
+    reviewedBy: OTHER_INCOMING_ACTOR,
+    appliedLaneId: OTHER_INCOMING_LANE,
+    appliedResult: "ok",
+  });
 
 /** A signed-in shell whose session holds the person's lane and one other. */
 const incomingSetup = (
@@ -3090,6 +3151,171 @@ test("a connected bridge reads the diff, and the same snapshot becomes ready to 
   );
   assert.equal(callsOf("showWarning").length, 0);
 
+  controller.dispose();
+});
+
+const incomingCommandRow = {
+  id: INCOMING_SNAPSHOT_ID,
+  laneId: OTHER_INCOMING_LANE,
+  baseCommit: "a".repeat(40),
+  commit: "b".repeat(40),
+} as const;
+
+test("reviewing a row sends its snapshot identifiers and refreshes the list", async () => {
+  const { run, api, callsOf, controller } = incomingSetup();
+  await flush();
+  await run(COMMAND_IDS.openIncomingChanges);
+  await run(COMMAND_IDS.reviewSnapshot, incomingCommandRow);
+
+  assert.deepEqual(api.sent.reviewCalls[0], [
+    DEVICE_SESSION.accessToken,
+    WORKSPACE,
+    CONTROL_PLANE_SESSION,
+    OTHER_INCOMING_LANE,
+    INCOMING_SNAPSHOT_ID,
+  ]);
+  assert.equal(snapshotReads(api.calls).length, 2);
+  assert.equal(callsOf("setIncomingChanges").length, 2);
+  assert.equal(callsOf("showInformation").at(-1)?.message, "Snapshot reviewed.");
+  controller.dispose();
+});
+
+test("a refused review keeps the current rows and shows the client's fixed sentence", async () => {
+  const api = createFakeApi({
+    gets: controlPlaneBodiesWithTwoLanes(),
+    snapshots: { ok: true, value: [incomingSnapshot()] },
+    review: { ok: false, failure: { kind: "unauthorized", message: "Review is unavailable." } },
+  });
+  const { run, callsOf, lastIncomingChanges, controller } = incomingSetup(
+    {
+      gets: controlPlaneBodiesWithTwoLanes(),
+    },
+    { stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" }, api },
+  );
+  await flush();
+  await run(COMMAND_IDS.openIncomingChanges);
+  const previousRows = lastIncomingChanges().rows;
+  await run(COMMAND_IDS.reviewSnapshot, incomingCommandRow);
+  assert.equal(callsOf("setIncomingChanges").length, 1);
+  assert.deepEqual(lastIncomingChanges().rows, previousRows);
+  assert.equal(callsOf("showWarning").at(-1)?.message, "Review is unavailable.");
+  controller.dispose();
+});
+
+test("applying a row merges before recording and sends only identifiers and outcome", async () => {
+  const operationOrder: string[] = [];
+  const api = createFakeApi({
+    gets: controlPlaneBodiesWithTwoLanes(),
+    snapshots: { ok: true, value: [reviewedSnapshot()] },
+    operationOrder,
+  });
+  const { run, transport, controller } = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+    operationOrder,
+  });
+  await flush();
+  await run(COMMAND_IDS.connectBridge);
+  await run(COMMAND_IDS.applySnapshot, incomingCommandRow);
+
+  assert.deepEqual(operationOrder, ["bridge", "record"]);
+  assert.deepEqual(transport.applyInputs(), [
+    {
+      workspaceId: BRIDGE_WORKSPACE,
+      sessionId: CONTROL_PLANE_SESSION,
+      sourceLaneId: OTHER_INCOMING_LANE,
+      targetLaneId: PREVIEW_LANE,
+      baseCommit: "a".repeat(40),
+      snapshotCommit: "b".repeat(40),
+    },
+  ]);
+  assert.deepEqual(api.sent.applyRecords[0], [
+    DEVICE_SESSION.accessToken,
+    WORKSPACE,
+    CONTROL_PLANE_SESSION,
+    OTHER_INCOMING_LANE,
+    INCOMING_SNAPSHOT_ID,
+    { targetLaneId: PREVIEW_LANE, resultCode: "ok", conflictedPaths: [] },
+  ]);
+  assert.equal(api.calls.filter((call) => call.startsWith("snapshots:")).length, 1);
+  controller.dispose();
+});
+
+test("a conflicted apply refreshes and warns with the conflict count", async () => {
+  const api = createFakeApi({
+    gets: controlPlaneBodiesWithTwoLanes(),
+    snapshots: { ok: true, value: [reviewedSnapshot()] },
+  });
+  const { run, transport, callsOf, controller } = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+    applyResult: { resultCode: "conflicted", conflictedPaths: ["secret/path", "other"] },
+  });
+  await flush();
+  await run(COMMAND_IDS.connectBridge);
+  await run(COMMAND_IDS.applySnapshot, incomingCommandRow);
+  assert.equal(transport.applyInputs().length, 1);
+  assert.equal(callsOf("setIncomingChanges").length, 1);
+  assert.equal(callsOf("showWarning").at(-1)?.message, "Snapshot applied with 2 conflict(s).");
+  assert.doesNotMatch(callsOf("showWarning").at(-1)?.message ?? "", /secret\/path/);
+  controller.dispose();
+});
+
+test("a bridge refusal skips the API apply record", async () => {
+  const api = createFakeApi({ gets: controlPlaneBodiesWithTwoLanes() });
+  const { run, transport, callsOf, controller } = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+    applyFailure: true,
+  });
+  await flush();
+  await run(COMMAND_IDS.connectBridge);
+  await run(COMMAND_IDS.applySnapshot, incomingCommandRow);
+  assert.equal(transport.applyInputs().length, 1);
+  assert.equal(api.sent.applyRecords.length, 0);
+  assert.equal(
+    callsOf("showWarning").at(-1)?.message,
+    "The local bridge refused to apply the snapshot.",
+  );
+  controller.dispose();
+});
+
+test("applying without a bridge refuses before the API or merge", async () => {
+  const api = createFakeApi({ gets: controlPlaneBodiesWithTwoLanes() });
+  const { run, transport, callsOf, controller } = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+  });
+  await flush();
+  await run(COMMAND_IDS.applySnapshot, incomingCommandRow);
+  assert.equal(transport.applyInputs().length, 0);
+  assert.equal(api.sent.applyRecords.length, 0);
+  assert.match(callsOf("showInformation").at(-1)?.message ?? "", /Connect the local bridge/);
+  controller.dispose();
+});
+
+test("an API refusal is reported after the local merge", async () => {
+  const operationOrder: string[] = [];
+  const api = createFakeApi({
+    gets: controlPlaneBodiesWithTwoLanes(),
+    applyRecord: { ok: false, failure: { kind: "unauthorized", message: "private server body" } },
+    operationOrder,
+  });
+  const { run, transport, callsOf, controller } = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+    operationOrder,
+  });
+  await flush();
+  await run(COMMAND_IDS.connectBridge);
+  await run(COMMAND_IDS.applySnapshot, incomingCommandRow);
+  assert.deepEqual(operationOrder, ["bridge", "record"]);
+  assert.equal(transport.applyInputs().length, 1);
+  assert.equal(
+    callsOf("showWarning").at(-1)?.message,
+    "The snapshot was merged locally, but the server refused to record it.",
+  );
+  assert.doesNotMatch(callsOf("showWarning").at(-1)?.message ?? "", /private server body/);
   controller.dispose();
 });
 
@@ -3280,12 +3506,30 @@ const localSnapshot = (): SnapshotMetadata => ({
 const snapshotPublishSetup = (publishRefused = false, pushRefused = false) => {
   const order: string[] = [];
   const api = createFakeApi({ gets: controlPlaneBodiesWithLane() });
-  const fake = setup({ stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" }, api });
+  const fake = setup({
+    stored: { ...DEVICE_SESSION, workspaceId: WORKSPACE, role: "editor" },
+    api,
+  });
   const metadata = localSnapshot();
   Object.assign(fake.transport.client, {
     createSnapshot: async (input: SnapshotCreatePayload): Promise<SnapshotCreateResult> => {
       order.push("create");
-      return { workspaceId: input.workspaceId, sessionId: input.sessionId, laneId: input.laneId, metadata: { ...metadata, snapshotId: input.snapshotId, sessionId: input.sessionId, laneId: input.laneId, baseCommit: input.baseCommit, authorId: input.authorId, deviceId: input.deviceId, idempotencyKey: input.idempotencyKey }, resultCode: "ok" };
+      return {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        laneId: input.laneId,
+        metadata: {
+          ...metadata,
+          snapshotId: input.snapshotId,
+          sessionId: input.sessionId,
+          laneId: input.laneId,
+          baseCommit: input.baseCommit,
+          authorId: input.authorId,
+          deviceId: input.deviceId,
+          idempotencyKey: input.idempotencyKey,
+        },
+        resultCode: "ok",
+      };
     },
     pushSnapshot: async (input: SnapshotPushPayload): Promise<SnapshotPushResult> => {
       order.push("push");
@@ -3294,10 +3538,19 @@ const snapshotPublishSetup = (publishRefused = false, pushRefused = false) => {
     },
   });
   Object.assign(api.client, {
-    publishSnapshot: async (_token: string, _workspace: string, _session: string, _lane: string, _payload: SnapshotPublishPayload) => {
+    publishSnapshot: async (
+      _token: string,
+      _workspace: string,
+      _session: string,
+      _lane: string,
+      _payload: SnapshotPublishPayload,
+    ) => {
       order.push("publish");
       return publishRefused
-        ? { ok: false as const, failure: { kind: "unavailable" as const, message: "untrusted API detail" } }
+        ? {
+            ok: false as const,
+            failure: { kind: "unavailable" as const, message: "untrusted API detail" },
+          }
         : { ok: true as const, value: metadata };
     },
   });
@@ -3320,7 +3573,10 @@ test("a refused push never publishes snapshot metadata", async () => {
   await fake.run(COMMAND_IDS.connectBridge);
   await fake.run(COMMAND_IDS.publishSnapshot);
   assert.deepEqual(fake.order, ["create", "push"]);
-  assert.match(fake.callsOf("showInformation").at(-1)?.message ?? "", /created locally, but could not be pushed/);
+  assert.match(
+    fake.callsOf("showInformation").at(-1)?.message ?? "",
+    /created locally, but could not be pushed/,
+  );
   fake.controller.dispose();
 });
 
@@ -3330,7 +3586,10 @@ test("a refused metadata publish keeps and names the pushed local snapshot", asy
   await fake.run(COMMAND_IDS.connectBridge);
   await fake.run(COMMAND_IDS.publishSnapshot);
   assert.deepEqual(fake.order, ["create", "push", "publish"]);
-  assert.match(fake.callsOf("showInformation").at(-1)?.message ?? "", /created and pushed, but its metadata could not be published/);
+  assert.match(
+    fake.callsOf("showInformation").at(-1)?.message ?? "",
+    /created and pushed, but its metadata could not be published/,
+  );
   assert.doesNotMatch(fake.callsOf("showInformation").at(-1)?.message ?? "", /untrusted/);
   fake.controller.dispose();
 });

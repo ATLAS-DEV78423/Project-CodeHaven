@@ -108,6 +108,16 @@
         "command": "codehaven.publishSnapshot",
         "title": "Publish Snapshot to Git Remote",
         "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "codehaven.reviewSnapshot",
+        "title": "Review Snapshot",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "codehaven.applySnapshot",
+        "title": "Apply Snapshot",
+        "icon": "$(git-merge)"
       }
     ],
     "configuration": {
