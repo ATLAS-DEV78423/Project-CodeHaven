@@ -263,6 +263,49 @@ test("a documented stream maps to normalized events and never carries transcript
   assert.equal(started.value.runId.includes("provider-secret-session-id"), false);
 });
 
+test("a retrying provider is a status fact, not silence", async () => {
+  const process = fakeProcess();
+  const { adapter } = harness(process);
+  const started = await adapter.start(startInput);
+  if (!started.ok) throw new Error("the run must start");
+  process.frame(INIT);
+  // A retry is the difference between "waiting" and "hung": the envelope is a
+  // documented status frame, so it is stated and its `error` text is not.
+  process.frame({
+    type: "system",
+    subtype: "api_retry",
+    attempt: 3,
+    max_retries: 10,
+    retry_delay_ms: 2026,
+    error: "private upstream text",
+    session_id: "provider-secret-session-id",
+  });
+  // The counters are optional in the documented envelope; without them the fact
+  // is still stated, and no number is invented.
+  process.frame({ type: "system", subtype: "api_retry" });
+  process.frame(RESULT_SUCCESS);
+
+  const events = await collect(adapter.events(started.value));
+  for (const item of events) agentEventSchema.parse(item);
+  assert.deepEqual(events, [
+    { type: "session_started", agentState: "running", occurredAt: AT },
+    {
+      type: "status_changed",
+      agentState: "running",
+      occurredAt: AT,
+      detail: "the provider is retrying (attempt 3 of 10)",
+    },
+    {
+      type: "status_changed",
+      agentState: "running",
+      occurredAt: AT,
+      detail: "the provider is retrying",
+    },
+    { type: "session_finished", agentState: "completed", occurredAt: AT },
+  ]);
+  assert.equal(JSON.stringify(events).includes("private upstream text"), false);
+});
+
 test("an error result is a provider-reported failure, then a finish", async () => {
   const process = fakeProcess();
   const { adapter } = harness(process);

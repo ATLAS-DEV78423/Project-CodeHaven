@@ -452,9 +452,34 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
         state.queue.push(
           event(now, "status_changed", "running", { detail: "a tool call was denied" }),
         );
+        return;
       }
-      // `api_retry`, plugin install, hook and compact envelopes are not mapped:
-      // no normalized event can state them without inventing a meaning.
+      if (envelope.subtype === "api_retry") {
+        // A retry is the difference between a run that is waiting and a run that
+        // looks hung: an upstream that answers 503 ten times with backoff is five
+        // minutes of silence the stream cannot otherwise explain. The counters
+        // are stated when the envelope carries them and never invented; the
+        // envelope's `error` text is upstream transcript and stays out.
+        const attempt = envelope.attempt;
+        const maxRetries = envelope.max_retries;
+        const counted =
+          typeof attempt === "number" &&
+          Number.isInteger(attempt) &&
+          attempt > 0 &&
+          typeof maxRetries === "number" &&
+          Number.isInteger(maxRetries) &&
+          maxRetries >= attempt;
+        state.queue.push(
+          event(now, "status_changed", "running", {
+            detail: counted
+              ? `the provider is retrying (attempt ${attempt} of ${maxRetries})`
+              : "the provider is retrying",
+          }),
+        );
+        return;
+      }
+      // Plugin install, hook and compact envelopes are not mapped: no normalized
+      // event can state them without inventing a meaning.
       return;
     }
     if (type === "assistant") {

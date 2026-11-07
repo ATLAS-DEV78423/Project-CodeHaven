@@ -45,7 +45,8 @@ CLI's side.
 | `user` | `SDKUserMessage`: the echoed prompt and `tool_result` blocks | ignored — transcript text |
 | `result` | `SDKResultMessage`: `subtype: "success"` or `error_max_turns` / `error_during_execution` / `error_max_budget_usd` / `error_max_structured_output_retries`; `is_error`, `session_id`, `permission_denials` | the only clean finish: `session_finished(completed)` on `success` with `is_error !== true`, else `session_error` then `session_finished(failed)` |
 | `system` / `subtype: "permission_denied"` | `SDKPermissionDeniedMessage`: `tool_name`, `tool_use_id`, `message` | one `status_changed` with the constant detail `"a tool call was denied"`; the `message` is what the model was told and stays out |
-| anything else (`api_retry`, partial `stream_event`, plugin install, hook events) | documented, but not a normalized fact | ignored |
+| `system` / `subtype: "api_retry"` | documented with `attempt`, `max_retries`, `retry_delay_ms`, `error` | one `status_changed`, detail `"the provider is retrying (attempt <n> of <m>)"` when both counters are positive integers, else `"the provider is retrying"`. The `error` text is upstream transcript and stays out. Observed live on 2026-11-07: an upstream 503 is retried ten times with backoff, which is minutes of stream that would otherwise look like a hang |
+| anything else (partial `stream_event`, plugin install, hook events) | documented, but not a normalized fact | ignored |
 
 **A stream that ends without a `result` is a crash**, and the adapter emits `session_error` and **no**
 `session_finished`. That is the contract's rule, and it is why the exit code is never used to invent a
