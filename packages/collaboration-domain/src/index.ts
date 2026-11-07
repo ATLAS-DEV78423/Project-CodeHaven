@@ -61,6 +61,11 @@ export {
   type LaneResult,
 } from "./lanes.ts";
 export {
+  type NotificationKind,
+  type NotificationRecipient,
+  projectEvent,
+} from "./notifications.ts";
+export {
   canonicalResourceKey,
   operationsConflict,
   resourcesConflict,

@@ -15,16 +15,19 @@ import type { MembershipPort } from "./ports.ts";
  * in the hot path is the permissive one. The session and plan services both go
  * through here, and so will the activity and transport work in D4 and D5.
  *
- * WHY LIVE, AND NOT THE AUTHENTICATED ACTOR
+ * WHY LIVE, AND NOT A SNAPSHOT
  *
- * `authenticate` builds its actor from the device row. That row's `role` was
- * written when the device was bound to the workspace, and only `removedAt` is
- * joined live from `memberships`. Authorizing from it means a member demoted
+ * The device row's `role` was written when the device was bound to the
+ * workspace, and it never moves. Authorizing from it means a member demoted
  * from editor to viewer keeps their permissions until they sign in again — and
  * on a long-lived stream they may never sign in again.
  *
  * So every operation resolves the membership row and authorizes against the role
  * it carries now. The cost is one indexed lookup per call.
+ *
+ * `authenticate` resolves it too, for the same reason, so the middleware and
+ * the services read the same row by the same code. A second copy of the rule in
+ * either place is how the two would drift.
  */
 
 /** The caller, as a service takes them: an id and the workspace acted in. Never a role. */

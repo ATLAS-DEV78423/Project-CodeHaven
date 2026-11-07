@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createMemoryMembershipPort, createMemoryTokenPort } from "../src/adapters/memory.ts";
 import {
@@ -8,7 +9,12 @@ import {
 } from "../src/adapters/memory-credentials.ts";
 import { createRecordingEmailPort } from "../src/credentials/email.ts";
 import { identityPortsOf } from "../src/identity.ts";
-import { MissingConfigurationError, startApi } from "../src/main.ts";
+import {
+  assertRoleEnforcesRowLevelSecurity,
+  MissingConfigurationError,
+  PrivilegedDatabaseRoleError,
+  startApi,
+} from "../src/main.ts";
 import { createApiServer } from "../src/server.ts";
 
 /**
@@ -142,4 +148,92 @@ test("a blank realtime secret is absent, not a signing key", {
   } finally {
     await started.close();
   }
+});
+
+test("the composition root wires the snapshot group from the shared ports", async () => {
+  const source = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
+  // The route group is optional, so a missing key is a server that answers 501
+  // for every snapshot. The assertion is on the wiring, not on a sentence, and
+  // it is anchored to the group: bare `sessions:`, `lanes:` and `audit:`
+  // patterns also match the lane-event, invitation and workspace groups, so an
+  // unanchored match would pass on a server that never wires a snapshot.
+  const start = source.indexOf("const server = createApiServer({");
+  assert.ok(start !== -1, "the composition root builds the server");
+  const call = source.slice(start, source.indexOf("});", start));
+  // The group is flat by design: a nested brace would end `[^}]*` early and
+  // read as a missing member.
+  const group = /snapshotPorts:\s*\{([^}]*)\}/.exec(call);
+  assert.ok(group !== null, "the composition root passes a snapshotPorts group");
+  const block = group[1] ?? "";
+  assert.match(block, /snapshots:\s*ports\.snapshots\b/);
+  assert.match(block, /sessions:\s*ports\.collaboration\.sessions\b/);
+  assert.match(block, /lanes:\s*ports\.collaboration\.lanes\b/);
+  assert.match(block, /memberships:\s*ports\.memberships\b/);
+  assert.match(block, /audit:\s*ports\.audit\b/);
+});
+
+test("the composition root builds the consumer over the ports the producer writes through", async () => {
+  const source = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
+  // The consumer is built outside `createApiServer` so its `activity` is the
+  // SAME instance the memory route publishes through. Two instances would drain
+  // a queue nobody fills, and every list would be empty for a reason no test of
+  // the drain could see — so the assertion is on the identity of the ports, not
+  // on the sentence beside them.
+  const start = source.indexOf("const notificationService = createNotificationService({");
+  assert.ok(start !== -1, "the composition root builds the notification consumer");
+  const call = source.slice(start, source.indexOf("});", start));
+  assert.match(call, /notifications:\s*ports\.notifications\b/);
+  assert.match(call, /activity:\s*ports\.activity\b/);
+  assert.match(call, /memberships:\s*ports\.memberships\b/);
+
+  const serverStart = source.indexOf("const server = createApiServer({");
+  assert.ok(serverStart !== -1, "the composition root builds the server");
+  const serverCall = source.slice(serverStart, source.indexOf("});", serverStart));
+  const group = /notificationPorts:\s*\{([^}]*)\}/.exec(serverCall);
+  assert.ok(group !== null, "the composition root passes a notificationPorts group");
+  const block = group[1] ?? "";
+  assert.match(block, /service:\s*notificationService\b/);
+  assert.match(block, /audit:\s*ports\.audit\b/);
+});
+
+test("a production role that ignores row-level security refuses to boot", async () => {
+  // RLS is the entire tenancy model, and every route reuses one pool: a
+  // superuser or BYPASSRLS role makes every "the policy rejected this" test pass
+  // while enforcing nothing. The guard is asserted against a stand-in for the
+  // catalog read so the property — refuse — holds without a live database.
+  const refuse = (superuser: boolean, bypassrls: boolean) =>
+    assertRoleEnforcesRowLevelSecurity(async () => ({ rows: [{ superuser, bypassrls }] }));
+
+  await assert.rejects(refuse(true, false), PrivilegedDatabaseRoleError);
+  await assert.rejects(refuse(false, true), PrivilegedDatabaseRoleError);
+  await assert.rejects(refuse(true, true), PrivilegedDatabaseRoleError);
+});
+
+test("a role that cannot see itself in the catalog is refused, not read as safe", async () => {
+  // Zero rows is the accidental-green path: a query that returned nothing would
+  // `rows[0] === undefined`, and a guard that only checks truthy flags would let
+  // an unknown role boot. It must fail closed.
+  await assert.rejects(
+    assertRoleEnforcesRowLevelSecurity(async () => ({ rows: [] })),
+    PrivilegedDatabaseRoleError,
+  );
+});
+
+test("a non-superuser role with no bypass passes the guard", async () => {
+  // CI provisions exactly this role (`nosuperuser nobypassrls`); the guard must
+  // accept it, or the fix would break the suite it is meant to protect.
+  await assertRoleEnforcesRowLevelSecurity(async () => ({
+    rows: [{ superuser: false, bypassrls: false }],
+  }));
+});
+
+test("the refusal names the property, not the role", async () => {
+  await assert.rejects(
+    assertRoleEnforcesRowLevelSecurity(async () => ({ rows: [{ superuser: true, bypassrls: false }] })),
+    (error: unknown) => {
+      assert.ok(error instanceof PrivilegedDatabaseRoleError);
+      assert.match(error.message, /bypasses row-level security/);
+      return true;
+    },
+  );
 });

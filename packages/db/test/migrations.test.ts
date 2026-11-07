@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -116,6 +117,8 @@ test("the migrations define the expected tables", () => {
   assert.deepEqual(allTables.map(({ name }) => name).sort(), [
     "account_credentials",
     "activity_events",
+    // Migration 0019: the agent-to-agent message plane (I7).
+    "agent_messages",
     "audit_events",
     "comments",
     "devices",
@@ -127,12 +130,14 @@ test("the migrations define the expected tables", () => {
     "memory_anchors",
     "memory_events",
     "memory_items",
+    "notifications",
     "outbox_events",
     "plan_steps",
     "presence",
     "repository_links",
     "session_participants",
     "sessions",
+    "snapshots",
     "step_dependencies",
     "users",
     "workspaces",
@@ -416,6 +421,15 @@ test("lane_events is workspace-scoped and append-only at the policy level", () =
   assert.doesNotMatch(migration, /create policy lane_events[^;]*for (update|delete|all)/);
 });
 
+test("migration 0020 persists browser activity with a matching phase", () => {
+  const migration = migrations.find(({ file }) => file === "0020_browser_activity.sql")?.sql ?? "";
+  assert.match(migration, /alter table lane_events drop constraint if exists lane_events_type_check;/);
+  assert.match(migration, /type in \([^)]*'browser_activity'[^)]*\)/);
+  assert.match(migration, /add column browser_activity text/);
+  assert.match(migration, /browser_activity is null or browser_activity in \('started', 'finished'\)/);
+  assert.match(migration, /\(type = 'browser_activity'\) = \(browser_activity is not null\)/);
+});
+
 test("each migration declares its schema version", () => {
   for (const { file, sql } of migrations) {
     const version = Number(file.slice(0, 4));
@@ -435,14 +449,49 @@ test("each migration file ends with a semicolon", () => {
   }
 });
 
+/**
+ * A throwaway database, for the one test that needs an EMPTY one.
+ *
+ * The shared `DATABASE_URL` database is migrated by the adapter suites, and
+ * `node --test` runs files concurrently — so "an empty database gets the
+ * schema" asserted against it races those suites, and `applied.length` is 0
+ * because they already applied every migration. Owning a database is what makes
+ * the claim true; `apps/api/test/migrate.test.ts` does the same thing for the
+ * same reason. The role needs CREATEDB, which CI grants and which is still not
+ * superuser.
+ */
+const withEmptyDatabase = async (run: (databaseUrl: string) => Promise<void>): Promise<void> => {
+  const base = DATABASE_URL as string;
+  const name = `codehaven_migrations_${randomUUID().replaceAll("-", "")}`;
+  // `create database` cannot run inside a transaction, so this is a bare `-c`
+  // rather than the driver's `--single-transaction` path.
+  const psql = (sql: string): string =>
+    execFileSync("psql", [base, "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", sql], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  psql(`create database ${name}`);
+  try {
+    const url = new URL(base);
+    url.pathname = `/${name}`;
+    await run(url.toString());
+  } finally {
+    // `with (force)` so a connection that is still winding down cannot leave a
+    // database behind to poison the next run.
+    psql(`drop database if exists ${name} with (force)`);
+  }
+};
+
 test("the migrations apply to an empty database", { skip: SKIP_REASON }, async () => {
-  const driver = createPsqlDriver({ databaseUrl: process.env.DATABASE_URL as string });
-  const result = await applyMigrations({
-    migrationsDir: path.join(import.meta.dirname, "../migrations"),
-    execute: driver.execute,
-    readApplied: driver.readApplied,
+  await withEmptyDatabase(async (databaseUrl) => {
+    const driver = createPsqlDriver({ databaseUrl });
+    const result = await applyMigrations({
+      migrationsDir: MIGRATIONS_DIR,
+      execute: driver.execute,
+      readApplied: driver.readApplied,
+    });
+    assert.ok(result.applied.length >= 2);
   });
-  assert.ok(result.applied.length >= 2);
 });
 
 test("duplicate memberships and unknown workspaces are rejected", {
@@ -716,4 +765,40 @@ test("the control plane refuses what it claims to refuse", { skip: SKIP_REASON }
     ),
     /check constraint/i,
   );
+});
+
+test("snapshots stores the state machine with its evidence", () => {
+  const body = migrations.find(({ file }) => file.startsWith("0016"))?.sql ?? "";
+  assert.match(body, /create table snapshots/);
+  assert.match(
+    body,
+    /state text not null check \(state in \('published', 'reviewed', 'applied', 'merged', 'conflicted'\)\)/,
+  );
+  assert.match(body, /unique \(lane_id, idempotency_key\)/);
+  assert.match(body, /check \(char_length\(idempotency_key\) between 1 and 128\)/);
+  assert.match(
+    body,
+    /check \(state <> 'published' or \(reviewed_at is null and applied_at is null and applied_lane_id is null and applied_result is null\)\)/,
+  );
+  assert.match(body, /check \(state <> 'reviewed' or reviewed_at is not null\)/);
+  assert.match(
+    body,
+    /check \(state <> 'applied' or \(applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'ok'\)\)/,
+  );
+  assert.match(
+    body,
+    /check \(state <> 'conflicted' or \(applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'conflicted'\)\)/,
+  );
+  assert.match(
+    body,
+    /check \(state <> 'merged' or \(applied_at is not null and applied_lane_id is not null and applied_result is not null and applied_result = 'ok'\)\)/,
+  );
+  // Evidence of where a snapshot was applied outlives the lane row: the FK
+  // refuses the delete at statement end instead of nulling the target.
+  assert.match(body, /applied_lane_id uuid references lanes\(id\) on delete no action/);
+  assert.match(body, /alter table snapshots enable row level security/);
+  assert.match(body, /alter table snapshots force row level security/);
+  assert.match(body, /create policy snapshots_workspace_read/);
+  assert.match(body, /create policy snapshots_workspace_append/);
+  assert.match(body, /create policy snapshots_workspace_transition/);
 });

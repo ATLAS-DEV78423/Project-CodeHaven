@@ -44,10 +44,10 @@ import type {
  *
  * WHY THE ROLE IS READ FROM THE MEMBERSHIP, NOT FROM THE ACTOR
  *
- * `authenticate` produces an actor from the device row, whose `role` was
- * written when the device was bound to a workspace. That is a snapshot. A
- * member demoted from editor to viewer would keep creating sessions until they
- * signed in again, and on a long-lived stream they might never sign in again.
+ * The actor's role is a snapshot of what the session was bound with, and a
+ * snapshot is not what a member holds now. A member demoted from editor to
+ * viewer would keep creating sessions until they signed in again, and on a
+ * long-lived stream they might never sign in again.
  *
  * The rule this service enforces — "session membership can never exceed
  * workspace permission" — is therefore checked against the LIVE membership on
@@ -55,6 +55,10 @@ import type {
  * call; the benefit is that a revocation or a demotion is effective on the very
  * next mutation, which is the property CP2's exit gate claims for the API and
  * which a session service must not quietly weaken.
+ *
+ * The service resolves that membership for itself rather than trusting a role
+ * the caller brought, so it holds even where the actor is built by a path this
+ * file cannot see.
  *
  * A caller cannot supply a role anywhere in this file. `AddParticipantInput`
  * has no role field, and the participant's `joinedAsRole` is read from their

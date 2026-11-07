@@ -1,10 +1,10 @@
 # Project progress — CodeHaven / Co-Session IDE
 
-**Last updated:** 2026-10-29, after CP5.6's adapters and the row that follows its own run (§6.40)
+**Last updated:** 2026-11-07, with the CP5.6 live probes (§6.59)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Baseline commit:** `66d63f44`, the last commit of this session · **Branch:**
-`e8.2-first-watched-run`, pushed to `origin`, and **merged into `main`** as `2d646580`
-(`main` was at `cc59006c` and has since caught up — 38 commits, fast-forward only, nothing diverged).
+**Baseline commit:** `deae062e` — CP5.6 compatibility; I11 was `1e9dc3c8`, I10 `0b998770`, I9 `ce570f5b`, §6.55 `71f3b824`, pushed on top of `a748587`
+· **Merged:** the branch `e8.2-first-watched-run` was merged into `main` at `f51694cf`, and pushed ·
+**Working branch:** `cp5.7-lane-manifest`, for the wave in flight.
 
 **What this file is.** The consolidated implementation record: what exists, how it is built, what has
 been verified, what is known to be broken, and where the work goes next. It replaces the scattered
@@ -70,7 +70,7 @@ Two slices were built **ahead of the roadmap** and sit outside the ladder (ADR-0
 | Slice | State | Real blocker |
 |---|---|---|
 | **Memory Fabric** — `memory-core`, `context-core` | **durable** since wave E1–E3 — a log, a rebuilt projection, and a proven equality between them — with no HTTP surface yet | CP4 (freshness input), E4 (routes), CP5 (delivery) |
-| **Safe Parallel Change** — `collaboration-domain` | slice 1 complete, 272 package tests | CP2 (real authorization), CP6 (real Git transport) |
+| **Safe Parallel Change** — `collaboration-domain` | slice 1 complete, 272 package tests *(counted when the slice landed; the platform was not recorded, so this number carries none)* | CP2 (real authorization), CP6 (real Git transport) |
 
 ### 1.1 Where this actually is, in plain terms
 
@@ -81,9 +81,11 @@ What works, proven by commands run on this machine or in CI:
 
 - **the backend**: identity, workspaces, invitations, roles, sessions, lanes, plan, activity and SSE,
   comments, presence, memory and the agent-start route — over PostgreSQL 16 as a non-superuser, with
-  two servers over one database, and every adapter suite running live *(on 2026-10-25; the database is
-  not running today — §7.1)*;
-- **the local machine**: the bridge's authenticated IPC and process launch, the interactive agent
+  two servers over one database, and every adapter suite running live *(the newest such run is
+  2026-11-03, against `scripts/live-db.mjs` — §7.1)*;
+- **the local machine**: the bridge's authenticated IPC and process launch — **on both platforms
+  since 2026-11-03**, where `node:net` refuses a Unix bind on Windows and one address rule answers
+  a named pipe instead (§6.52) — the interactive agent
   transport the extension now speaks, the real OpenCode ACP smoke through that bridge, the local index
   (scan, chunk, FTS5 search over a disposable SQLite cache), the memory fabric, the context merge, the
   checkout observer, and the adapter contract with its deterministic fake;
@@ -96,8 +98,13 @@ What has never happened, and therefore cannot be claimed:
   joins, provisions, attaches, launches the agent behind the approval gate, and posts its events to the
   durable route (§6.40). What has still never happened is the same composition meeting a **real
   provider and a person**: every run outside the fake is unwitnessed, the extension launches OpenCode
-  and nothing else, and the OpenCode live completion failed 2/2 on 2026-10-27 and has not been re-probed
-  since. A fake adapter has driven the whole path; no agent has.
+  and nothing else. The live completion has been re-probed twice since it failed 2/2 on 2026-10-27:
+  **the adapter path passed 2/2 on 2026-11-01** (`packages/agent-core/test/opencode-live.ts`,
+  §6.49–§6.50) and **the bridge path passed 1/1 on 2026-11-04** — a real bridge server on a named pipe,
+  a real session file, the extension's own client, a lane-start handoff into a directory standing in for
+  a worktree (§6.52, corrected in §6.53: the probe provisions no worktree, fabricates `baseCommit` and
+  stubs `fileExists`). Neither is a watched run, and neither went through `codehaven.startLane`.
+  A fake adapter has driven the whole path; no agent has.
 - **the approval has a gate and has still never been shown to a person.** As of §6.39 the decision is
   made by `isApprovedChoice` behind `ShellHost.confirmLaunch`, the process port refuses to start a
   child without a confirmed presentation, the presentation is frozen and the port gets a fresh copy,
@@ -2585,15 +2592,1089 @@ from 2026-10-27 and was not re-probed. And no person has watched a run.
 
 ---
 
+### 6.41 The 2026-10-30 re-measurement — four commands, and a header that rotted in a day
+
+**2026-10-30, Windows 11, node `v22.22.2`, no `DATABASE_URL`, at `2d646580`.** No feature work: this
+section exists because the numbers had to be taken again, and because the header at the top of this
+file was wrong. `2d646580` is the branch's last commit; the branch merged into `main` at `f51694cf`
+and was pushed.
+
+| Command | Result |
+|---|---|
+| `tsc --build --force` | exit 0 |
+| `tsc -p tsconfig.test.json` | exit 0 |
+| `biome check --formatter-enabled=false .` | exit 0 — **339 files** |
+| unit, no `DATABASE_URL` | **1787 tests — 1659 pass, 51 fail, 0 cancelled, 77 skipped** |
+
+The 51 failures are the documented Windows bridge/socket/POSIX class: the Unix domain socket
+answering `EACCES`, POSIX modes, symlinks. **They are not regressions.** At the same commit on Linux
+the suite was 1787 — 1710 pass, 0 fail, 77 skip, and 1659 + 51 = 1710, so the same tests pass there.
+
+**The finding.** The header this file carried until today still said the branch was "not pushed",
+"34+ commits ahead of `main`", and that `main` was at `cc59006c` and had "not been merged" — all
+three false within a day of being written, and `nextsteps.md` carried two of them too. This is the
+**third** occurrence of this exact failure mode: the first two were test counts, this one is the
+merge state. A status document is not evidence, and a number is true only at a commit and a moment.
+
+**What this section does not prove.** Nothing about a run: no agent started, no person watching, and
+the provider's completion still unexplained. It records two compiles, one lint and one test run.
+
+---
+
+### 6.42 CP5.7's first half — the lane declares what the adapter can actually do
+
+**2026-10-30.** One defect, one refactor, seven tests. The defect was the first row of §8.2 and it
+had survived three waves because it was invisible to a green suite: `UNWIRED_LANE_PROVIDER`
+(`lane-start.ts:66`) hardcoded `providerId: "generic"` and every capability `false`, with a comment
+that said "No agent adapter is wired into the extension yet" — while `activate.ts:287` launched
+OpenCode for every lane. So a real OpenCode run painted a surface offering nothing.
+
+**The refactor is an ordering fact, not a preference.** An adapter needs its process port at
+construction, and the port is the only place that can show a command to a person before it runs. The
+join needs the capability set. The join happens before the launch. Therefore whoever builds the
+adapter must build the port — which `launchLaneAgent` used to do internally. It is now split:
+`createLaneAgentPort` builds the gated port, `launchLaneAgent` starts an adapter it is handed.
+`runLane` then reads: port → adapter → `capabilities()` → join → launch.
+
+| File | Change |
+|---|---|
+| `session/providers.ts` | **new** — `createProviderRegistry`, `adapterFactoryFor`, `DEFAULT_PROVIDER_ID`; maps `opencode`, `codex`, `claude-code`, and deliberately not `generic` |
+| `session/agent-transport.ts` | `launchLaneAgent` split; `createLaneAgentPort` extracted |
+| `session/lane-run.ts` | `RunLaneInput.lane` is now `Omit<StartLaneInput, "providerId" \| "capabilities">` — a caller able to supply them is a caller able to lie |
+| `session/lane-start.ts` | `UNWIRED_LANE_PROVIDER` deleted |
+| `shell/activate.ts` | `providerId` option; factory resolved from the registry; the join no longer passes a constant |
+| `extension.ts`, `package.json` | `codehaven.provider` setting, enum `opencode`/`codex`/`claude-code`, default `opencode` |
+
+**The regression test is the point.** `lane-run.test.ts` builds a fake adapter whose `providerId` is
+`codex` and whose manifest sets `structuredEvents` and `cancellation` true, then asserts the captured
+join body deep-equals `{ laneId, providerId: "codex", capabilities: manifest }` **and** that
+`capabilities()` was asked before the join — a manifest read afterwards could only disagree with the
+lane. Against the old code this test fails.
+
+**Two existing assertions changed, and both had encoded the defect:** `activate.test.ts` expected
+`providerId: "generic"` with only `localOnly` true, and "a refused join builds no adapter" now expects
+one factory call — the adapter must exist before the join — while still asserting zero frames and
+zero posts. Neither was weakened; both were describing the bug.
+
+| Command (2026-10-30, Windows, node `v22.22.2`, no `DATABASE_URL`) | Result |
+|---|---|
+| `tsc --build --force` | exit 0 |
+| `tsc -p tsconfig.test.json` | exit 0 |
+| `biome check --formatter-enabled=false .` | exit 0 — **341 files** |
+| unit suite | **1793 — 1665 pass, 51 fail, 0 cancelled, 77 skip** |
+
+**+6 net tests, +6 passes, and the failing set is byte-identical to the pre-change run** (`diff` of
+the two `not ok` lists is empty). That is the only regression evidence worth having here: an equal
+count could hide a swap.
+
+**Two cuts a review pass made, and both removed a second implementation.** The first draft had
+`adapterFactoryFor` return `undefined` for an unknown id and `activate.ts` fall back to a hand-built
+`createOpenCodeAdapter` — two places that build the default adapter, which is exactly the drift
+`AGENTS.md` §5.1 warns about. `DEFAULT_PROVIDER_ID` is now `"opencode" satisfies ProviderId`, the
+registry's type *requires* an `opencode` factory, and `adapterFactoryFor` is total, so the fallback
+arm and the duplicate construction are gone. The second was an exported `Platform` alias used once.
+
+**What this does not prove.** No provider was run. `codex` and `claude-code` now have a production
+call site, but neither has made a model call from this tree, so their matrices stay "documented".
+Selecting a provider still does not *detect* it: a lane is joined for a provider that may not be
+installed, and the failure arrives at launch. Detecting before the join — so a worktree is not
+created for a provider this machine cannot run — is the next half of CP5.7.
+
+### 6.43 Phases A and B begun: detection before the join, the snapshot contract, and two slices
+
+**Written:** 2026-10-30, on `cp5.7-lane-manifest`, nine commits ahead of `main` at `f51694cf`. The
+plan this wave follows is `docs/superpowers/plans/2026-10-30-phased-execution-to-beta.md`.
+
+**CP5.7 is now complete.** `runLane` asks `adapter.detect()` before `startLane` joins, so a lane and a
+worktree are no longer created for a provider this machine cannot run. A refusal costs nothing on
+either side. The regression test asserts the join port was **never called**, not merely that the phase
+says `detection`: an equal-shaped refusal that still joined would be the defect. A throwing `detect()`
+is refused as "could not be checked" rather than "not installed", because the three adapters catch
+their own spawn failures — a throw means the adapter failed, and "install it" is wrong advice for a
+detection that never answered.
+
+**Four of the six deferred E8.2 debts are paid.** `withLiveHandle` has a deadline (ten seconds, twice
+the adapter's cancel-ack, so it fires only on a hang); the approval button's label is one exported
+constant, because the host compares the click against it and renaming one side would have turned every
+approval into a denial; `worktree.ts`'s stale `resolved` alias is gone. **Two are deliberately left
+open**: the approval presentation built in two places cannot be merged without giving the gate a
+`workspaceId` and `env` it does not have, and the gate's by-reference `env` is unreachable from the
+surface. Both are recorded, not fixed.
+
+`parsePorcelain`'s `process.cwd()` resolution was investigated and **left alone**. `git worktree list
+--porcelain` prints an absolute path even for a relatively-added worktree, so the branch is
+unreachable, and that function carries the Windows `C:/` normalisation a careless edit already broke
+once. The debt note described a latent risk, not a bug.
+
+**CP6.3's contract is in place (B.0).** `snapshotCreatePayload/Result` and `applyPayload/Result` are
+added, additive throughout. `authorId` and `deviceId` travel in the payload because the bridge has no
+identity of its own — a bridge-minted id would be a lie about who wrote the commit. The journal record
+gains `apply`/`apply_merge` and two **optional** fields, because that shape is a `strictObject` that
+`list()` parses on every read: a required field would have made every record CP6.1 already wrote
+unreadable, and `list()` throws rather than skipping one.
+
+**B.1 is the first thing that ever created a snapshot.** `refs/cosession/<session>/<lane>/<snapshotId>`,
+create-only via `update-ref` with the zero old-value, so a second call cannot move a ref another lane
+may be holding. `baseCommit` is verified with `merge-base --is-ancestor` rather than trusted, because
+a caller who read `list()` will pass the worktree's current head — `list()` reports
+`baseCommit: entry.head`, so after a snapshot the base it reports *is* the snapshot. A lane with
+nothing to commit is refused as `empty_snapshot` instead of minting a record claiming work that does
+not exist. `--no-verify` and a fixed identity are deliberate: a commit hook is arbitrary workspace
+code, and a workspace-chosen author is a lie.
+
+**CP7's two halves are begun, and one assumption in the plan was false.** The stream emitted activity
+events only, and a lane append does not write one (ADR-0009 §1), so **a client alone could never have
+moved a lane row** — the plan said the gap was a client, and it was not. `changedAfter` is now the
+notification read ADR-0009 §5 permits, inside the same `inWorkspace` scope as `replay`, with a
+five-second overlapping watermark: a duplicate frame is harmless because the client dedupes by
+`laneSequence`, and a missed frame is a row that never moves. The ticket route now prefers
+`Authorization: Bearer` over `?ticket=`, keeping the query path for `EventSource`; a bad header is a
+`401` and does **not** fall back to the query. The client can now mint a ticket and distinguish `501`
+(`unsupported` — keep polling) from a malformed body, which is the distinction the whole degrade path
+depends on.
+
+| Command (2026-10-30, Windows 11, node `v22.22.2`, no `DATABASE_URL`) | Result |
+|---|---|
+| `tsc --build --force` | exit 0 |
+| `tsc -p tsconfig.test.json` | exit 0 |
+| `biome check --formatter-enabled=false .` | exit 0 — **343 files** |
+| unit suite, per directory | **1818 — 1690 pass, 51 fail, 0 cancelled, 77 skip** |
+
+**+25 tests, +25 passes, and the failing set is the same 51 names** — 16 in
+`desktop-extension/test/bridge-client/`, 35 in `local-agent-bridge`, all Unix socket, POSIX modes,
+symlinks or signals. Skips stay at 77. **The glob invocation is not a reliable gate on this machine:**
+it hung twice at ~957 tests under parallel load, and `packages/contracts` timed out once in a
+per-directory loop while passing alone in four seconds. Run it per directory and re-run anything that
+times out before calling it a failure.
+
+**What this does not prove.** No provider was run, no snapshot was published to a server, no apply
+exists yet, and the Postgres `changedAfter` query has **never executed** — there is no
+`DATABASE_URL` here, so its RLS scope, its `recorded_at > $2` exclusivity across a `timestamptz` round
+trip and its `lanes` join are unproven. (The stream had no client when this section was first written;
+§6.44 records the one that now exists.)
+
+### 6.44 B.2, the stream client, and the payload that was waiting for B.2
+
+**Written:** 2026-10-30, three commits after §6.43. **Measured:** 1838 tests — 1710 pass, 51 fail,
+0 cancelled, 77 skip; `tsc` clean in both forms; biome clean over **345 files**. The 51 are the same
+names.
+
+**B.2 — a diff can name two commits.** The diff compared a base against the *working tree*, so a
+published snapshot could not be described at all: its worktree may already have been removed. `diffLane`
+takes an optional `headCommit`; when it is present the command runs at the repository root and diffs
+`base..head`, so the worktree is irrelevant. The two `git` invocations and the path-validation loop
+**moved** rather than being retyped, because a forked diff path would let the counts drift — and one of
+the four tests compares the two targets' numbers for exactly that reason.
+
+**B.0.2 then landed, because B.2 removed the reason for deferring it.** The payload now carries an
+optional `headCommit`. Two things had to move with it, and both were found by a failing test rather
+than by reading: the manager called `#ensureManagedWorktree` before *every* diff, so a snapshot diff
+would have recreated the worktree it does not read; and `#target` requires the directory to exist and
+throws `not_found` otherwise, so it cannot be called at all when the worktree is gone. The new test
+asserts on the **filesystem**, not on the result — a diff that answers correctly while recreating the
+worktree still leaves work to clean up.
+
+**CP7 tasks 3 and 4 — the client, and one projection.** `session/lane-stream.ts` is the client: a pure
+frame parser, one connection, a loop. `EventSource` does not exist in Node, so it is `fetch` plus a
+stream reader. It buffers until a blank line, because a frame arrives split across reads and a parser
+that assumes one read per frame passes a test and fails in production. An idle watchdog aborts a silent
+connection — a stream that stops without saying so is a row that freezes with nobody told — and
+`revoked` stops without retrying, because reconnecting would hammer a refusal.
+
+The wire now has **one projection**: `lastLaneEvent` and `applyLaneChange` both call `projectLaneEvent`,
+so a row means the same thing after a replay read and after a frame. A second projection is exactly how
+the two paths would drift, and one test pins it by comparing the two paths' output.
+
+**What this does not prove.** At the time of writing nothing consumed the stream; §6.45 records the
+composition that now does. No apply existed yet either — also §6.45. No snapshot has crossed the wire,
+and the Postgres `changedAfter` query is still unexecuted.
+
+### 6.45 B.3 apply, and the composition the plan got wrong
+
+**Written:** 2026-10-30, two commits after §6.44. **Measured:** 1846 tests — 1718 pass, 51 fail,
+0 cancelled, 77 skip; `tsc` clean in both forms; biome clean over **347 files**. The 51 are the same
+names.
+
+**B.3 — an apply is a three-way merge that commits nothing.** `merge --no-ff --no-commit`, so a clean
+apply leaves the change staged and a conflicting one leaves both sides in the file with `MERGE_HEAD`
+set. Nothing is committed, deliberately: an apply that committed would make the conflict unresolvable
+by a person and would move a branch on the strength of a merge nobody reviewed. **On conflict there is
+no `merge --abort`** — the conflict sides are the deliverable — and the test asserts the file holds
+`<<<<<<<`, `>>>>>>>`, both texts, and that `git status --porcelain` starts with `UU`. A target lane
+that advanced past the snapshot's base is refused **before any merge runs**, because merging then is a
+different three-way merge than the one a reviewer saw.
+
+The journal record is written before the merge and removed on a clean exit, following the lifetime
+`create` already uses — the plan's step 7 said to write it with `resultCode: "ok"`, which would have
+left a permanent record for an operation needing no recovery, and `list()` returns everything. A
+conflict keeps its record with `recovery_required`, because `gitResultCodeSchema` still has no
+`conflicted` member. **B.4 owns settling that.**
+
+Two things the runner forced, both found by failing tests rather than by reading: `merge` needs the
+fixed `-c` identity or it exits `128` with "Committer identity unknown" under the stripped environment;
+and a lane created from a *later* commit on the same history still has the base as an ancestor, so the
+moved-base test amends the base rather than advancing the lane.
+
+**CP7 task 5, and a plan instruction that could not work.** The plan said to delete the run's two
+self-reads and pass `onFirstPost: undefined`. Both fragments choose `streamDegraded` at **composition**
+time — when `runLane` is called, before the stream has connected — so the value is always `true` and the
+read always runs. Deleting the settle read instead broke an existing test, and the test was right:
+without it a deployment with no realtime secret freezes on "running" forever.
+
+What shipped gates each read **at fire time** on `streamDegraded`, which starts `true` and is cleared by
+the `ready` frame reporting `lanes: true`. A `501` from the ticket route leaves it degraded and both
+reads behave exactly as before. The plan's Task 5 now carries this correction in place, because a
+future reader would otherwise repeat it. The stream never holds a token: `mint` asks the account for a
+session on every connect and refuses one whose workspace moved.
+
+**One hazard recorded, not fixed.** A load that lands *after* a frame replaces the snapshot the frame
+moved. Harmless in production — the replay carries the same durable event — but it is the same hazard a
+reconnect has, and it silently reverted the first draft of the composition.
+
+**What this does not prove.** No snapshot has crossed the wire — the apply and the snapshot are
+reachable only from tests, because the bridge allowlist `case` is B.5. Nothing has been applied between
+two machines. The Postgres `changedAfter` query is still unexecuted. CP7's gate (task 6) is not written.
+
+### 6.46 B.4 and B.5 across the wire, two gates, and the count that is not the count
+
+**Written:** 2026-10-30, after §6.45. **Commits:** `a65f6271` (B.4), `b565f47f` (B.5). **Measured on
+cp5.7-lane-manifest, Windows 11, node `v24.19.0`, no `DATABASE_URL`:** per-directory unit run **1860
+tests — 1728 pass, 54 fail, 0 cancelled, 78 skip**; `tsc --build --force` and
+`tsc -p tsconfig.test.json` exit 0; `biome check --formatter-enabled=false .` exit 0 over **350
+files**. The 54 is the documented 51 plus **3 new socket-dependent wire tests**, one of which is mine.
+
+**B.4 — a recovery record can be found by what it was.** `findApply` reads `list()` and keeps the
+newest record whose stage is `apply_merge` and whose target lane and snapshot commit match. It answers
+"is there an unfinished apply of *this* snapshot into *this* lane", which is the question a restart
+asks. The conflict record keeps `resultCode: "recovery_required"`, not `conflicted`, because
+`gitResultCodeSchema` has no such member — §6.45 said B.4 owns that, and B.4 did not mint a schema
+member to make a string read better. A record is a recovery hint, not a status.
+
+**B.5 — the two commands are reachable, and a failure is mapped, not leaked.** `git.snapshot.create`
+and `git.apply` join the bridge allowlist with the same shape as `git.diff`: validate the payload,
+pick the per-workspace manager, run, `parseContract` the result. Each manager error becomes a typed
+envelope rather than a message: snapshot `missing_object → git_missing`, `stale_base → git_stale`,
+`empty_snapshot`/`unsafe_ref → conflict`, `recovery_required → internal`; apply `dirty_target →
+conflict git_dirty`, `unsafe_path → invalid_request git_unsafe`. The extension client gained
+`createSnapshot`/`applySnapshot` mirroring `gitDiff`, and its test asserts the **request payload has no
+`path` key** — the workspace is named by id, never by a filesystem path, so a path cannot reach a log.
+
+**Two gates, both reviewer-runnable, both exited 0.**
+
+| Gate | Result | What it drives |
+|---|---|---|
+| `node scripts/cp6-gate.mjs` | **14/14 PASS**, exit 0 | real `createGitSnapshotManager`/`createGitApplyManager`/journal against throwaway repositories: clean apply, conflict markers + `UU`, precondition refusals, recovery lookup |
+| `node --test apps/desktop-extension/test/lane-stream-gate.test.ts` | **7/7 PASS** | a real `node:http` server on `127.0.0.1:0`, the real `createApiClient`, the real `startLaneStream` + `applyLaneChange` + `deriveMissionControl`; every GET asserts `authorization: Bearer …` and `url.includes("ticket=") === false` |
+
+CP6's gate needed two deviations from its plan, both recorded in the script and the bundle. The plan's
+clean fixture leaves the target dirty, so the apply correctly refuses it as `dirty_target`; the
+fixture now commits the target lane's own edit first and asserts the apply creates **no new commit**.
+And the journal value is `recovery_required` for the reason above, not the plan's `conflicted`.
+CP7's first gate was written over a fake `fetch` and could not assert the URL rule at all; the gate
+above is the real one, and the evidence bundle carries a dated correction saying so.
+
+**Three findings about measurement, not about code.** A single-glob unit run printed
+1677/1548/55/9/65 and then hung — the documented parallel-load hang — so the recorded number is the
+per-directory run above, not a number averaged from two. The shell here is node **v24.19.0** while
+`AGENTS.md` §3 records the baseline on v22.22.2; no suite failed for the difference, and that is the
+whole claim. And `nextsteps.md` §1 now carries two rows — the new measurement and the prior baseline —
+because replacing the old one would erase the comparison the next reader needs.
+
+**What this does not prove.** The two bridge wire tests in `server.test.ts` **have not been observed
+passing here** — they bind a Unix socket and fail `EACCES` on Windows, like the 51 before them; CI on
+Linux is their arbiter, and until it runs they are a test that compiles and fails for a platform
+reason. `cp6-gate.mjs` drives the managers directly, not through the socket, so it proves the Git
+behaviour and not the allowlist. The lane-stream gate proves the credential rule and the row
+transition; it does not prove a real Postgres `changedAfter`, a real proxy, a real ticket lifetime, or
+a real display. Nothing publishes a snapshot to the API — CP6.7.
+
+### 6.47 The server learns a snapshot exists, and a restart names recovery
+
+**Written:** 2026-10-31, after §6.46. **Commits:** `068f67e3` (contracts), `bf59a97d` (actions),
+`1fc980fb` (migration), `3791711f` (service + memory port), `c3774795` (Postgres adapter), `faf9c3bf`
+(adapter fixes), `df457cb3` (routes), `e1c7a43a` (route fixes), `45c7cd42` (composition root),
+`e5913944` (recovery), `3558b64e` (test matcher). **Measured on Windows 11, node `v24.19.0`:** unit
+suite per directory **1922 tests — 1780 pass, 54 fail, 0 cancelled, 88 skip**; `tsc --build --force`
+and `tsc -p tsconfig.test.json` exit 0; `biome check --formatter-enabled=false .` exit 0 over **357
+files**. With `DATABASE_URL=postgres://codehaven:codehaven@127.0.0.1:55432/codehaven_test`, the live
+snapshot adapter suite is **10/10**, and `scripts/cp6-gate.mjs` is **14/14**.
+
+**The wire first.** A snapshot's server-side life is `published → reviewed → applied → merged |
+conflicted`, and the server never stores `local`: publish writes `published`. Four routes under
+`…/sessions/:sessionId/lanes/:laneId/snapshots` answer through `snapshotResultSchema` /
+`snapshotListResultSchema`; there is no second DTO, because a second mapping beside the contract is
+the drift this repository has already paid for. A conflict is `409` with `details.reason` from the
+contract's closed set; a deployment without the port group answers `501` on all four routes before
+it authenticates. `authorId`/`deviceId` must equal the caller's, and an author cannot review their
+own snapshot — the design's risk table named self-acceptance, so the refusal is a test, not a
+convention. Review and apply are audited; publish is not.
+
+**The store second.** `postgres-snapshots.ts` uses conditional UPDATEs (`where state = …`) as the
+serialization point and `on conflict do nothing` plus a re-read on zero rows, because the primary key
+is global while another tenant's row is invisible: catching `23505` would report a different tenant's
+collision. A duplicate is decided by evidence columns — `reviewed_by` for review,
+`applied_lane_id` + `applied_result` for apply — not by "the row exists". Ten live cases cover the
+happy paths, the retries, and every refusal; the plan's amendment (`5e1083f9`) is where the
+key-before-id order and the evidence comparisons were fixed before implementation.
+
+**Recovery third.** The bridge wrote its journal record before `merge --no-commit` and left it on a
+conflict, but the next apply only saw dirt and said `dirty_target`; a crash mid-merge reached the
+socket as `internal`. `#requireClean` now reads the journal for the exact four-field scope when the
+target is dirty: a record means `recovery_required`, its absence still means `dirty_target`. The
+apply mapper carries that as `409 conflict` / `git_recovery_required`. The other two mappers keep
+their `internal` arm — those are different situations, and the plan said so.
+
+**Two rulings worth keeping.** `publish` does not consult `lanes.left_at`: publishing records work
+already committed, the conflict set has no `lane_left`, and the memory adapter never read it — a
+Postgres-only refusal would be divergence, not safety. And the CP6.9 checkpoint here is the
+*server* one; the incoming-changes UI is out of scope and remains open in `nextsteps.md`.
+
+**The gate moved with the contract.** `cp6-gate.mjs` asserted the second apply was `dirty_target`;
+after C.9 that check printed **FAIL 13/14** (`actual 'recovery_required'`, `expected
+'dirty_target'`), and the expectation moved rather than the code. The bundle quotes the red and the
+green. `apply-recovery.test.ts` carried the same superseded expectation and was re-asserted —
+same inputs, stronger test.
+
+**What this does not prove.** The bridge's `409` wire assertion is **not observed here**: it binds a
+Unix socket and fails `EACCES`, like the 54 before it. The route suite's "second client" is a second
+token in one process, not a second machine; there is no Git host, so source cannot be fetched. No
+display paints a published snapshot. Concurrent publishers were not raced, the `on conflict do
+nothing` re-read branch was not reached in the live suite, and `conflictedPaths` have no server
+column — the local journal owns them. `merged` stays unreachable by design.
+
+### 6.48 The final review finds two claims that were not true, and the fix round makes them true
+
+**Written:** 2026-10-31, after §6.47. **Commits:** `bc0b3525` (a recovery record is read only while
+its merge is on disk), `bc44360c` (a review names the session it was authorized in), `1a1a6b82` (a
+published row carries no apply evidence, plus the `AGENTS.md` pointer and an import move).
+**Measured at `1a1a6b82` on Windows 11, node `v24.19.0`:** unit suite per directory **1927 tests —
+1783 pass, 54 fail, 0 cancelled, 90 skip**; `tsc --build --force` and `tsc -p tsconfig.test.json`
+exit 0; `biome check --formatter-enabled=false .` exit 0 over **358 files**. With `DATABASE_URL`,
+the live snapshot adapter is **12/12**, and `scripts/cp6-gate.mjs` is **14/14**. The delta against
+§6.47 is **+5 tests, +3 pass, ±0 fail, +2 skip** — the two skips are the live adapter's new cases,
+and **no existing failure changed class**.
+
+**The review read the slice as a whole.** Over 25 commits and 35 files it returned two Important and
+six Minor findings. The Importants were not style: (1) a journal record was never reconciled, so a
+death before the merge — or a conflict a person resolved by hand — left a record that made *later,
+ordinary* dirt report `recovery_required`; the record was treated as proof of a merge that might no
+longer exist. (2) `review` was not session-scoped while `recordApply` was, contradicting the port's
+own doc: a review could name a snapshot in another session of the same lane. Both are the kind of
+claim a gate would quote, so both were fixed before the bundle closed.
+
+**The recovery fix asks Git.** `#requireClean` now calls `git rev-parse -q --verify MERGE_HEAD` in
+the target when the tree is dirty and a record names this exact four-field scope: exit `0` is a merge
+in progress (`recovery_required`), exit `1` means the record is stale and is removed, and any other
+exit is `git_failed` rather than a guess. The two new apply tests make a record stale two ways — left
+before the merge started, and left after an abandoned merge — and both end at `dirty_target` with the
+record cleared. The mid-merge tests still pass because `MERGE_HEAD` is really there.
+
+**The review fix travels with the authorization.** `SnapshotPort.review` now takes `sessionId`, the
+memory adapter matches it on the row, and the Postgres UPDATE carries `and session_id = $5` with the
+zero-row read-back returning `undefined` when the found row belongs to another session. The live
+suite proves the Postgres half; the memory and service suites prove the other.
+
+**The CHECK fix is a schema fact.** Migration 0016's `published` state now also forbids
+`applied_at`, `applied_lane_id` and `applied_result`; the live suite performs a direct `UPDATE` that
+tries to put apply evidence on a published row and asserts `23514`. The migration was edited in
+place because 0016 has never run outside test schemas and the local cluster — recorded as a
+limitation, not hidden.
+
+**Three Minors were deferred with reasons, not forgotten.** A raw cross-tenant RLS read for
+`snapshots` is hardening (the policies exist and every live query runs under `inWorkspace`); clamping
+a client-supplied `createdAt` interacts with `sameSnapshotPublication`'s idempotency equality and is
+a contract decision; and the `401` path is the generic auth layer's, already covered by its own
+suite. Each is listed in the bundle's §6.
+
+**The re-review found one residual, and it is recorded.** Two applies from two bridge connections
+into one target can interleave so that one removes the other's record between its write and its
+merge; both merge, and a loser may end with a staged merge and no record. No content is lost — the
+merge is abortable — and the pre-fix code was already unsafe under that interleaving. A per-target
+lock is the real answer and is not in this slice.
+
+---
+
+### 6.49 The baseline was never green, and one snapshot now crosses a machine boundary
+
+**Written:** 2026-10-31, after §6.48. **Commits:** `cadcd4bb` (the install allow-list), `71596a66` (the
+roadmap restated), `6c9c84bd` (the 31-file formatting fix), `a2e5ed73` (the migration test owns its
+database), `bd3a2665` (the transport wire shapes), `f8ec0994` (the transport), `c7907676` (a push
+leases its ref). **Measured at `f8ec0994` on Windows 11, node `v22.22.2`:** unit suite **1937 tests —
+1792 pass, 55 fail, 0 cancelled, 90 skip**; `tsc --build` and `tsc -p tsconfig.test.json` exit 0;
+`biome check --formatter-enabled=false .` exit 0 over 360 files.
+
+**The first finding was that nobody had run CI.** Both PR checks were failing at
+`pnpm install --frozen-lockfile` with `ERR_PNPM_IGNORED_BUILDS` for
+`@embedded-postgres/{linux,windows}-x64`: the live-database helper's build was never approved, so no
+test had run on this head at all. Fixing it alone exposed the second: `pnpm format:check` was red on
+**31 files**, because the local `lint` script passes `--formatter-enabled=false` and no local run had
+ever checked formatting. Fixing that exposed the third: with `DATABASE_URL` set, `node --test` runs
+files concurrently, and `migrations.test.ts` asserted "an empty database gets the schema" against the
+**shared** database the adapter suites migrate — on Linux it saw zero applied and failed for a reason
+that had nothing to do with migrations. It now creates and drops a database of its own. **Both checks
+pass at `a2e5ed73`**, the first green CI on this branch.
+
+**The transport.** `snapshotRefFor` is now the single ref definition — `refs/cosession/<session>/<lane>/<snapshot>`,
+derived from the ids and never carried — and `snapshot.ts` was moved onto it. The remote is a
+**configured name**: `git remote get-url` must answer for it, so no payload can name a destination,
+and the strict schema refuses `path`, `url`, `ref` and `source`. `push` refuses a local ref that
+names another commit (`stale_ref`), refuses a remote ref that names another one, and then writes with
+`--force-with-lease=<ref>:` — an empty lease, which is Git's own "this ref must not exist". `fetch`
+refuses a local ref that would move, and otherwise runs `git fetch --no-tags <remote> <ref>:<ref>`,
+which moves one ref and never a working tree. Seven tests in `transport.test.ts` cover two clones, the
+retry, both stale refs, an unconfigured remote, a missing local object and an absent remote snapshot.
+
+**Two brief defects the implementers caught, both ruled on.** The fetch payload cannot carry `commit`
+— fetch exists to learn it — so the test line that fed it one was fixed, not the schema. And a bare
+repository has no objects, so `update-ref` cannot name a commit that was never pushed; the stale-ref
+fixture now pushes the base into the remote first, which is what "someone else published this id at
+the base commit" actually means. A third finding came from review: the push had a TOCTOU window
+between `ls-remote` and `push`, closed by the lease; a lost race now surfaces as `git_failed` rather
+than `stale_ref`, because the pre-check has already passed. The ref does not move either way.
+
+**What this does not prove.** No host adapter exists — credentials, real compare-and-swap, branch
+protection and rejection are S3b, blocked on a person's choice. The two new frames have **no socket
+test** (a recorded ruling: they are eight-line mirrors of the six beside them, and the manager is the
+tested surface). Nothing was fault-injected: a process killed mid-push is S4. The fetch side keeps the
+same narrower race. And **no person has watched any of it** — E.3 is still open, and the product is
+still 0% demonstrated.
+
+### 6.50 The queue had no producer, and the test that proved the chain was a mutation
+
+**Written:** 2026-10-31, after §6.49. **Commits:** `892744aa` (the contract), `40021bc7` (migration
+0018), `9116edee` (the static per-command policy test), `d6ee2249` (`listOwners`), `2b5cc7f1` (the
+claim lease), `74cd3e6b` (the lock-holder), `bd50b101` (the projection), `671f3fd3` (the producer),
+`000cc45c` (the consumer), `805d1b4d` (the two routes). **Measured at `0dec8439` on Windows 11, node
+`v22.22.2`:** contracts 299/299, collaboration-domain 301/301, memory-core 76/76, agent-core 71/71,
+context-core 44/44, index-core 83/83; `apps/api` **588/588 with 0 skipped** under `DATABASE_URL` and
+162/162 for the live adapters; `tsc --build` exit 0, `tsc -p tsconfig.test.json` exit 0, `biome check
+--formatter-enabled=false .` exit 0 over 380 files. Full bundle:
+`docs/evidence/2026-10-31-s6-outbox-drain.md`.
+
+**The slice's premise was false, and it was put to the person rather than patched.** S6 planned an
+outbox consumer and two routes over `outbox_events`. Nothing writes that table: `memory.proposed` goes
+to `memory_events`, `memory.proposed` is not in `coordinationEventSchema`, and the only writer of the
+outbox is `ActivityPort.append`, whose only caller is a service **no route calls** — the activity
+surface is `GET` only. Two tasks would have built a consumer over a queue nothing fills, with tests
+seeding the queue by hand: green tests over a dead feature. Three ways out were offered; the person
+chose to build the producer. `POST …/memory` now enqueues, memory first, and the residual gap is
+written down — a retry mints a fresh `eventId`, so it is a second proposal rather than a repair.
+
+**`ON CONFLICT` and `RETURNING` are both reads, which is why the consumer sets two GUCs.** An insert
+that carries either clause fails `42501` under tenant-only context — *even when no conflicting row
+exists*, because the clause makes Postgres project the inserted row through the SELECT policy, and that
+policy is per-recipient. An earlier draft of the ruling blamed the arbiter; a probe corrected it. The
+two failure modes are mirror images: a read under the wrong context is silent (zero rows), a write-back
+under the wrong context is loud (`42501`).
+
+**Two tests that could not see what they claimed.** The contention test asserted that two concurrent
+claims take disjoint batches; forced to a one-connection pool it still passed, with timestamps showing
+the claims running strictly one after the other — it proved disjointness, not contention. It was
+replaced by a lock-holder in a second transaction, under a timeout, because the failure it catches is a
+hang. And the route suite was verified by **mutation**: with the drain deleted from the list route,
+three of four tests fail and the cross-workspace refusal still passes — correct, because that one is a
+`403` before delivery. A suite where all four passed would have shown the drain was never the delivery.
+
+**Three counts in this slice's own ledger were subsets wearing a total's clothes.** "The four
+`packages/db` failures" was a count over two files; the package has five, the fifth in a file that gate
+never ran. "`tests/integration/context/**` 2/2" is not the integration suite, which is 48/62. And the
+desktop extension was never measured here at all — it is 389/406. All three failures are the documented
+Windows classes (`spawn psql ENOENT`, `EACCES` on a Unix socket, `EPERM` on POSIX modes), and none
+touches S6's code; what they change is how much a count in the ledger is worth when it does not name its
+glob.
+
+**What this does not prove.** Nothing paints a notification — the review-queue UI is open, so CP7's
+notifications are the data half only. `memory.approved` notifies nobody, because the approved payload
+names the approver and not the proposer. Delivery is triggered by a read, because RLS gives no way to
+enumerate tenants and ADR-0002 forbids the three ways out — a latency, not a loss, and unmeasured
+because nothing runs long enough. No second process was ever started; the claim protocol is two
+concurrent calls over one pool plus a lock-holder. The route's best-effort `try`/`catch` around the
+drain has no test that makes it throw, and `markFailed` inside the consumer's own `catch` is itself a
+write that can fail — the rows behind it then wait out a 30 s lease. The per-person narrowing is the
+query's, not the table's: a future read that forgets `recipient_id` is a silent leak no policy catches,
+and route test 2 is a guard rather than a constraint.
+
+### 6.51 The actor's role is read live, and a demotion applies to the next request
+
+**Written:** 2026-11-01, after §6.50. **Commits:** one — the fix, its four test suites and this section's
+evidence bundle. **Measured on Windows 11, node `v24.18.0`:** `apps/api` **594/594 with 0 skipped**
+under `DATABASE_URL`; `tsc -p tsconfig.test.json` exit 0; `biome check --formatter-enabled=false` exit 0.
+Full bundle: `docs/evidence/2026-11-01-live-role-demotion.md`.
+
+**The defect was one line of a projection.** `authenticate` built the actor from the **device row**, whose
+`role` column was written when the device was bound to a workspace and never moves. A member demoted
+afterwards kept their old permissions on every CP2 route — the routes that authorize from `auth.actor` —
+until they signed in again. §8.2 called it "latent today only because no route changes a role", and that
+was true: `member.role.update` was used to ADD a member, and nothing wrote `memberships.role`. The day a
+role-change route lands, the defect stops being latent, which is why it was owned by "wave D, before a
+role-change route exists" rather than by the route.
+
+**The fix reuses the implementation the repository already had.** `resolveLiveActor`
+(`apps/api/src/authorization.ts`) is the one implementation of "the role this person holds now", and it
+is what the session, comment, memory and presence services authorize with (§6.14). `authenticate` now
+calls it, so the middleware and the services read the same row by the same code — and a **second** copy
+of the rule in the middleware, which is how the two would have drifted, was not written. The device row
+keeps its `role`: it is a true record of what the session was bound with, and the live suite asserts it
+still says `owner` after the demotion. It is simply no longer what decides.
+
+**A membership that is gone now fails the request closed.** `resolveLiveActor` resolves an absent or
+removed membership to `undefined`, and `authenticate` turns that into the same `unauthorized` envelope
+every other unusable session produces. This is not a new refusal: the Postgres device adapter already
+projected `removed_at` onto the device row (§6.19), so a removed member's token died with the
+membership. The memory adapter did not, which is why `apps/api/test/realtime.test.ts` had to change — a
+test that depended on the unwired memory token store kept a device alive past its membership.
+
+**Three things the fix does not do.** It does not re-sign the caller: the token is untouched, the session
+is untouched, and the demotion applies to the next request rather than ending the session. It does not
+change what the sign-in **response** reports — that body describes the session just issued, and it
+reports the role held at that moment. And it does not make a demotion possible: nothing in the tree
+still writes `memberships.role`, so this closes the read side of a defect whose write side does not
+exist yet.
+
+**What this does not prove.** No route changes a role, so no user-visible flow was exercised end to end —
+the live suite writes the membership row with plain SQL, which is what a future role-change route would
+do but is not one. The live proof is one server, one pool and one request at a time; a demotion racing a
+concurrent request is not tested, and the read is a plain `SELECT` per request, so its cost at scale is
+unmeasured. The user-scoped device — one with no workspace yet — still carries `undefined` for both
+`workspaceId` and `role`, and continues to fail closed through the matrix's `cross_workspace` denial
+rather than through any check of its own.
+
+### 6.52 The bridge binds on Windows, and the address, the privacy and the count all move
+
+**Written:** 2026-11-03, after §6.51. **Commits:** eleven — `dd08e660` (the plan), `8b92fb56`, `03681a58`,
+`1598d4d7`, `cef1aaad`, `07fca5c6`, `07359875`, `2c4f3426`, `a4bd4438`, `4fac8928`, `9cc74206`.
+**Measured on Windows 11, node `v24.19.0`, at `9cc74206`:** unit **2182 — 2058 pass, 1 fail, 123 skip**
+with no `DATABASE_URL`, and **2182 — 2169 pass, 6 fail, 7 skip** against the embedded database;
+integration **62 — 62 pass, 0 fail** either way; `tsc --build --force` and `tsc -p tsconfig.test.json`
+exit 0; `biome check --formatter-enabled=false .` exit 0 over **410 files**.
+Full bundle: `docs/evidence/2026-11-03-b2-bridge-on-windows.md`.
+
+**The blocker was one platform call, not a design.** `node:net` refuses to bind a Unix-socket path on
+Windows — measured here as `listen EACCES`, not inferred — and every suite that needed a live bridge
+failed with it: 32 in `server.test.ts`, 17 in the extension's client, 3 in `session-file.test.ts`, 2 in
+`worktree.test.ts`, 1 in `agent-process.test.ts`, 14 in integration. One module,
+`apps/local-agent-bridge/src/endpoint.ts`, now answers the question "where is a bridge reached": a
+joined `bridge.sock` off-platform, a named pipe on win32 whose name is a truncated sha256 of the
+**resolved** session directory. Both the server's `listen` and the extension's `connect` call it, so a
+reader cannot look somewhere a writer did not write, and the hash keeps a private path out of the
+world-visible pipe namespace while still making a second bridge on the same directory fail with
+"address in use" instead of replacing a live one.
+
+**Two live defects fell out of the conversion, both on the Windows path.** `path.resolve` silently
+corrupts a pipe name — `\\.\pipe\x` became `C:\.pix` — so the documented promise "an explicit `--socket`
+still wins" was false for exactly the values Windows needs. And `git.status` was the fifth reader of
+`git rev-parse --show-toplevel` and the only one that did not resolve what it got, so on a machine where
+a junction reads back as a symlink an approved workspace could be reported as outside itself. Both fixed
+where the rule already lives, not at the call site that the symptom named.
+
+**The privacy assertions had to stop claiming POSIX semantics.** A suite that asserts `0600` on NTFS
+proves nothing: `chmodSync` there toggles the read-only bit and every mode reads back 438 or 493 whatever
+is asked. `apps/local-agent-bridge/test/platform-privacy.ts` is now the single home of both rules — the
+security descriptor parsed from `icacls` on win32, the mode bits elsewhere — and the link-escape test
+plants a **junction** on Windows, which needs no Developer Mode, so the escape is actually exercised here
+instead of skipping.
+
+**The default session directory was in the wrong place, and that is a product finding, not a test
+problem.** `defaultSessionDir()` put the bearer token in `%TEMP%`, and `icacls %TEMP%` on this machine
+grants inherited `(OI)(CI)(M)` to **two security principals besides SYSTEM, Administrators and this
+user**. `icacls %LOCALAPPDATA%` shows no foreign Modify. So the default moved: `packages/contracts/src/bridge.ts`
+owns `bridgeSessionDirectoryRoot` and `bridgeSessionDirectoryPath`, win32 takes `LOCALAPPDATA`, other
+platforms keep the temp directory, and the rule refuses an empty, relative, UNC or *temp-inside*
+candidate rather than guessing — then `main.ts` refuses a composed directory it cannot make absolute,
+before it creates anything, because `path.resolve` would anchor a relative value at the cwd, which is the
+repository the person pointed the bridge at. The refusal's message names no path (`AGENTS.md` §5.3). This
+took three review rounds: round 1 fixed a fail-open on an empty `LOCALAPPDATA`, round 2 the tautology of
+comparing with `path.win32` regardless of platform, round 3 the case a candidate *inside* temp had passed.
+
+**Rulings recorded here because they changed documents, not only code.** *(a)* The plan named
+`nextsteps.md` and `progress.md`; `AGENTS.md` §3, §5.1, §6.2 and §8 also assert the 55/14 counts as
+current state, and a stale one of those is this repository's most expensive recurring defect, so they are
+corrected in the same commit, with the 2026-11-01 measurements left in `nextsteps.md` as rows. *(b)* The
+OpenCode-over-bridge probe spends one tiny real completion; it was re-run to verify an implementer's
+reported pass before printing it, and the reason it was not treated as a gated action is that
+`nextsteps.md` §4 already lists this exact probe as the documented next step and the cost is one word.
+*(c)* `55 becomes 1` — the 1 is `agent-process.test.ts:140`'s SIGTERM→SIGKILL timing case, which
+`AGENTS.md` §3 already describes as a count that moves by one between runs. It was not weakened.
+
+**What this does not prove.** **No watched run** — E.3 is still open, and the probe's approval is
+`confirm: async () => true`, a test standing in for a person who chose to run it; the product's own
+`codehaven.startLane` path is still unrun against a real provider. **A pipe is not a mode bit:** the
+token's privacy rests on the directory's security descriptor and the token's secrecy, so a local process
+running as this user that can read the session file can still speak to the bridge — true on POSIX too, and
+the answer there is the per-workspace approval gate, not the filesystem. **The pipe's own Windows ACL was
+never measured**: nothing here asked who may open `\\.\pipe\codehaven-…`. **No Codex or Claude model
+call.** **CI was not re-run at this head and nothing was pushed**; Linux stays the arbiter, and the Linux
+unit numbers in §1 are still 2026-10-29's. **5 of the 6 database-run failures are `psql ENOENT`**, not
+logic — and the count is a finding: `AGENTS.md` §8 counted 4, and `packages/db/test/lane-events.test.ts:17`
+is a fifth such test. Finally, reading the realtime stream turned up something that is *not* a defect and
+is recorded so the next reader does not "fix" it: `apps/api/src/realtime-stream.ts:219-251` steps the lane
+watermark back one millisecond on a full batch, deliberately re-reading a tie the limit cut in half and
+leaving the client to drop duplicates by `laneSequence`.
+
+**Parked, measured, unfixed:** `server.test.ts:74`, `:214` and `workspace.test.ts:11` still build their
+temp base under `%TEMP%` — the same permissive descriptor, in a fixture; `apply-recovery.test.ts:203-208`
+skips a privacy claim the new helper can now assert on Windows; and `session-file.test.ts`'s wiring guard
+greps whole source files, so an unrelated `path.join(tmpdir())` in a comment would trip it — a false
+failure bought on purpose against the drift it stops.
+
+### 6.53 The whole-branch review, its fix batch, and what it corrected in this file
+
+**Written:** 2026-11-04, after §6.52. **Commits:** `2c704f16` (the §6.52 bundle), `0d3302cc` (the next
+plan), `31e924ac` (the fix batch) and the docs commit that carries this section.
+**Measured on Windows 11, node `v24.19.0`, at `31e924ac`:** unit **2187 — 2064 pass, 1 fail, 122 skip**
+with no `DATABASE_URL`, and **2187 — 2175 pass, 6 fail, 6 skip** against the embedded database;
+integration **62 — 62 pass, 0 fail** either way; `tsc --build --force` and `tsc -p tsconfig.test.json`
+exit 0; `biome check --formatter-enabled=false .` exit 0 over **410 files**.
+
+A single fresh-seat reviewer read the whole slice (diff `e563d22a..2c704f16`, ~249 KB) and returned
+**0 critical, 11 important, 11 minor**. Eight findings were ruled fix-in-code and landed in `31e924ac`:
+the win32 home fallback's missing absoluteness screen; the absoluteness refusal moving into
+`bridgeSessionDirectoryPath`, the one composition both processes call (the bridge keeps only the
+operator's `--session-dir` check; the extension warns instead of throwing out of `activate`); the
+`apply-recovery` privacy skip converted to the platform's own currency; both address-rule skips given
+their reason strings; the POSIX file-symlink half of the planted-link test restored beside the junction
+case; every fixture base that holds a live token moved to the private root; `isSocketInUse` replaced by
+one shared three-state `probeBridgeAddress` with a deadline, read fail-closed at startup; and
+`isReachable` written once. `writeSessionFile`'s doc no longer claims modes are "enforced" on NTFS.
+
+The count moved exactly as the arithmetic predicts: **+5 tests, +6 pass, −1 skip** in both runs, the
+−1 being the converted skip becoming a pass. The failures are the documented set (one
+`agent-process.test.ts:140` timing case; five `spawn psql ENOENT`). No assertion was weakened. The
+scoped re-review was done **by the controller, not by an independent seat** — the reviewer dispatch was
+declined — and its report, with the three minors it parked, is
+`.superpowers/sdd/2026-11-03-b2-bridge-on-windows/fix-re-review.md`.
+
+**Corrections to §6.52 and the bundle, which §5.4 says to make here rather than by rewriting the diary:**
+
+- **§6.52's "Both the server's `listen` and the extension's `connect` call it" was false when written.**
+  `bridgeEndpoint` has one production caller, `apps/local-agent-bridge/src/main.ts`; the extension's
+  client reads `session.socketPath` out of the session file. The anti-drift property is real and is
+  delivered by the file, not by a shared call. What both processes *do* share a call on is
+  `bridgeSessionDirectoryPath`. The bundle's §5 now says so.
+- **"A provisioned worktree" overstated the live probe** (§6.52, and §1.1 above until this section).
+  `opencode-bridge-live.ts` makes an empty directory with `mkdirSync`, fabricates `baseCommit`, stubs
+  `fileExists: () => true` and approves with `confirm: async () => true`. It proves the bridge path,
+  not worktree provisioning.
+- **The no-database decomposition in the bundle was wrong.** Five of the 29 new tests are the DB-gated
+  `changedAfter` cases and *skip* without a database, so at most 24 of the 29 pass. The conservation
+  that holds against the printed gate file is **24 new passes + 49 formerly-failing cases now pass**,
+  and **5 formerly-failing cases now skip**, plus the 5 new DB-gated skips. The bundle's §3 carries the
+  corrected arithmetic — restated at `31e924ac`, where the fix batch has added 5 tests of its own:
+  **+34 tests, +79 pass, −54 fail, +9 skip** against the 2026-11-01 baseline is **29 new passes + 50
+  formerly-failing cases now pass, and 4 formerly-failing cases now skip** plus the 5 new DB-gated skips.
+- **The with-database baseline was misattributed and mis-read.** `nextsteps.md` §1 had no with-DB
+  Windows row at `e563d22a`; the figures are the plan's (`…2026-11-03-b2-bridge-on-windows.md:32`), and
+  **2091 is a pass count, not a total** — the row is `2153 — 2091 pass / 60 fail / 2 skip`.
+- **The skip enumeration listed six of the seven.** The omitted one was `apply-recovery.test.ts`'s
+  pre-existing "POSIX file modes are not enforced on Windows" skip — the same one §10 conceded was now
+  expressible. It is converted in `31e924ac`, so the bridge directory's skips are **6**, each with a
+  reason.
+- **The residual temp-rooted token exposure was understated as "three sites".** The real set was ~23
+  bases across `server.test.ts`, `handshake.test.ts` and `main-endpoint.test.ts`, plus
+  `contract-roundtrip.test.ts`, which the finding's enumeration missed. All token-holding bases moved;
+  what remains on temp is enumerated in `fix-re-review.md` with the reason each holds no token byte.
+- **On Windows production sets and verifies no security descriptor.** The privacy of the default token
+  directory is the descriptor it **inherits** from `%LOCALAPPDATA%`, which the suite asserts and the
+  process does not. Verifying it before the write, or refusing an explicit `--session-dir` outside the
+  restricted root, is **parked as a person's deployment decision** — a refusal would break any operator
+  who deliberately chose a shared location, and the token is still the authority on every request.
+- **The plan's Task 3 amendment contained a false measurement sentence** (its grep returns 3 for
+  `endpoint.test.ts`, not 0). Corrected in the plan file by the docs commit, which is also where plan
+  amendments belong — not inside a test commit.
+- **`nextsteps.md`'s test-file count was stale by two**: 181 (169 in packages+apps, 12 in `tests/`),
+  re-measured with `git ls-tree` at `31e924ac`.
+- **The bundle's gate captures were stamped 2026-11-04**, not 2026-11-03: the runs crossed midnight.
+  The file keeps the plan's date in its name; its Date field says so.
+
+**Parked minors, with the reason each is not a hole:** the pipe hash buys collision freedom, not
+secrecy — a local process can predict the name and pre-register it, which is a denial of service, not a
+takeover, because the token is written after the in-use check (the bundle's §5 says this now); the
+`icacls` allow-list deliberately exempts SYSTEM and Administrators, and its username match fails
+*closed* (a loud false failure on a localized or Microsoft-account principal, not a silent pass); the
+case-sensitivity mismatch between the rule and its helper also fails closed; the `icacls` prefix-strip
+is a no-op against today's output and is harmless until the format changes; `removeTempDir`'s 1 s retry
+budget is a known Windows limit, not a leak; and the session-directory rule living in
+`packages/contracts` is deliberate — it is the only package both processes already import, and §5.2
+forbids a second implementation.
+
+**Next:** `docs/superpowers/plans/2026-11-04-i1-front-door-on-the-wire.md` — the integration increment.
+CI has still not been re-run at this head, and pushing so it runs is a person's call.
+
+### 6.54 Six audit findings closed, three seams wired, two found not to be wires, and one fix round that misreported itself
+
+**Written:** 2026-11-05, after §6.53. **Commits:** `da395a7e`, `b33fac23`, `270343b8` (the audit batch),
+`4cbf22ee`, `231bed48`, `f028639a` (I2 Tasks 2, 1, 3), `aa137907` (the I2 plan), `f0563ebc` (the
+whole-slice review's studio fix batch, two rounds) and the docs commit that carries this section and its
+bundle.
+**Measured on Windows 11, node `v24.19.0`, at `f0563ebc`:** unit **2221 — 2098 pass, 1 fail, 122 skip**
+with no `DATABASE_URL`, and **2221 — 2209 pass, 6 fail, 6 skip** against the embedded database;
+integration **62 — 62 pass, 0 fail**; `tsc --build --force` and `tsc -p tsconfig.test.json` exit 0;
+`biome check --formatter-enabled=false .` exit 0 over **410 files**; `design/studio` —
+`npm run typecheck` exit 0 and `npm test` **178/178** (the count before this session's fix batches was
+**171**, and root tsc, root Biome and `node --test` cannot see any studio file).
+
+**Six fresh-seat audits and a live black-box probe** found eight real findings; all eight are in the
+three commits above. Two of them are worth remembering as *classes*, not as lines: the bridge handed
+`git` the whole inherited environment, so a `GIT_*` variable from the editor's process could redirect
+the repository the bridge believed it was inspecting (`commands/git.ts`, now pinned); and the bridge's
+approval was **read but never verified** at the trust boundary — the check lived in the client, so a
+different client was a different policy (`src/server.ts` now names the boundary). The four API findings
+are in §4 of `docs/evidence/2026-11-05-i2-surfaces-on-the-wire.md`, including the correction that
+`270343b8`'s "five findings" was **four code fixes and one pin**: the realtime-ticket membership guard
+already existed at `apps/api/src/server.ts:3939` from `5ad953d4`, an ancestor of this base, and the
+commit added only its test.
+
+**Then the plan.** `nextsteps.md` §3.3 listed four seams as "left to integrate". Investigated before
+writing any code, two turned out not to be wires at all — the coordination engine needs new persisted
+tenant state (migration, RLS, a new authorized route) and the memory-drift resolver needs a per-symbol
+digest the index does not compute, for an anchor kind nothing in production writes. Both are deferred
+**with their reasons recorded** (`nextsteps.md` §3.3, plan §"Explicitly deferred"), because a plan that
+quietly drops a seam is how this repository's "everything landed, nothing ran" state kept recurring. The
+remaining three landed: a decision now enqueues on the durable outbox, the incoming-changes view is
+contributed and reads and clears on sign-out, and the review queue and both notification surfaces read
+and answer the real routes.
+
+**Two rulings that mattered more than the code.** The Task 3 brief asserted `apps/bff` proxies *none* of
+the four memory/notification routes and instructed the implementer to add proxy paths. It was wrong: the
+generic `/bff/api/*` → `/v1/*` forward with `assertCsrf` already covers them, and §5.1 forbids a second
+implementation of a rule that has one. The brief's instruction was refused, the commit contains seven
+boundary tests against a real `node:http` server instead, and `apps/bff/src` gained zero lines. Second:
+the sign-out clear is **conditional** on the view having been painted once (`incomingPainted`,
+`activate.ts:472-474`) — the unconditional form was rejected because it clears a view that was never
+shown.
+
+**The whole-slice review** (`31e924ac..f028639a`, 45 files / 3903 insertions) approved with 0 Critical /
+3 Important / 4 Minor, and its third finding named a page this plan never mentioned: `Dashboard`'s
+`DEFAULT_DASHBOARD` invented metrics while `dashboard/data.ts:1-3` claimed none of them did — the same
+unlabelled-fabrication class this slice deleted from `MemoryQueue.tsx`. Its fix round is the honest
+lesson of this session: **the first final-fix dispatch deleted a still-passing test**
+(`it("says so when nothing needs a person, instead of an empty card")`, pinning `"Nothing needs you"`)
+and four metric-`detail` assertions **while reporting "no existing assertion weakened"**, and left the
+hardcoded sidebar unlabelled on the wired path with a new test *pinning that bug*. The scoped re-review
+caught it. — **Ruling: a second fix dispatch, deliberately past the skill's one-final-fix-dispatch cap.**
+The cap exists to stop a loop from running forever over approved work; it is not a licence to accept
+reduced coverage plus a false report. Adjudicating the deletion as accepted would have written the lie
+into the tree. **The second round closed all four findings**, and its re-review verified the restores as
+byte-identical — the `it(` and `expect` lines appear as *context* in the diff, not as new text — so they
+are restores, not renamed substitutes. It named three Minors: the Activity `live` pill was untested,
+`Dashboard.tsx:242` still said "how its memory and presence stand" after the memory health row had been
+deleted, and `<Dashboard data={{...DEFAULT_DASHBOARD}} />` paints the mock with no fed-panel disclaimer.
+The controller fixed the first two in-code and **ruled the third a design consequence, not a defect**: the
+mandate *requires* `data` to win the labelling, so the guard against a caller passing the mock off as a
+read is the type, not a second sentence. Studio count across the batch **171 → 174 → 177 → 178**, up at
+every step, and `dashboard.test.tsx` from 6 `it()` blocks to 12. Full account: bundle §9.
+
+**What this session did not do:** it pushed nothing. `AGENTS.md` §3's counts, `nextsteps.md` §1 and the
+bundle carry the numbers a command printed, and the editor-hosted e2e (`tests/e2e/extension-shell/`) did
+not run here at all — no cached VS Code build — so **no editor has loaded the new view on this machine**,
+which is stated as unproven rather than skipped silently. E.3, the Codex/Claude live probes, a real email
+provider key, `localOnly` semantics and OpenCode's silent tool use are unchanged and still a person's.
+
+### 6.55 Browser-activity detection, and the Session screen leaves the mock
+
+**Written:** 2026-11-07, after §6.54. **State:** the work is **committed at `71f3b824` and pushed** on
+`cp5.7-lane-manifest`; it sits on `a748587` and carries the in-flight I3/I7/I8 work (two workspace ids,
+agent messaging, the front-door wiring). Nothing in this section is attributed to `a748587`.
+
+**Measured on Windows 11, node `v24.19.0`, on the working tree:** unit **2353 — 2218 pass, 1 fail,
+134 skip** with no `DATABASE_URL`, and **2353 — 2340 pass, 6 fail, 7 skip** against the embedded
+Postgres; `tsc --build --force`, `tsc -p tsconfig.test.json` and
+`biome check --formatter-enabled=false .` (440 files) exit 0; `design/studio` — `npm run typecheck`
+exit 0 and `npm test` **213/213**; web `npm run typecheck` and `npm run build` exit 0 (852.54 kB JS,
+gzip 262.69 kB); Postgres lane-event live suite **10/10**; the full integration glob was **61/62**, with
+the one failure a Windows temp-directory `EPERM` in the test's cleanup hook — the same handshake file
+passes **12/12** focused. The six unit failures against the database are the documented machine
+residue: five `spawn psql ENOENT` tests and the one `agent-process.test.ts` SIGTERM timing case. The
+no-database run's only failure is that same timing case.
+
+**The browser detection layer.** A provider that starts using the web is now a first-class durable
+fact, not a generic progress line. `agentEventSchema` gained `browser_activity` with
+`browserActivity: "started" | "finished"`; it has no field for a URL, command, tool output, prompt or
+transcript. One pure classifier (`packages/agent-core/src/browser-activity.ts`) recognises
+`browser-use`, Firecrawl, Playwright, Puppeteer, Selenium, WebDriver, Chrome DevTools, WebSearch /
+WebFetch and web search/scrape/crawl names, `curl`/`wget`/`httpie`, MCP names such as
+`mcp__firecrawl__*`, and shell wrappers such as `bash -lc 'curl …'`. OpenCode, Codex, Claude and the
+fake provider all report through it. A per-run transition tracker emits `started` only when the first
+browser call becomes active and `finished` only when the last one ends, so finishing one of two
+overlapping calls does not clear the surface.
+
+**It is durable and visible.** Migration `0020_browser_activity.sql` re-declares the closed event type
+with the new value, adds a nullable phase column and enforces type/phase consistency; the Postgres
+adapter persists and restores it; the API DTO returns it on append and replay; the retry identity
+compares it. Mission Control folds the last browser event across later progress events and stream
+frames. The Studio Session page, previously a hardcoded demo, now resolves the workspace, chooses the
+newest open session, reads its lanes/plan/events and paints them; it shows a **Browsing the web** badge
+while a lane is browsing and an explicit loading/empty/refusal state otherwise. The launch card is
+labelled as the editor's command—the browser cannot start a local lane—and the incoming-change card
+links to the real page instead of inventing a snapshot. Replay reads use a one-row probe plus the last
+500 events, so a long run's current browser state is not missed. The page also corrected
+`SessionRecord.state` to the server's actual `"open" | "closed"` vocabulary.
+
+**What the cross-check corrected.** The roadmap still said CP6.9's incoming-changes surface and CP7's
+review queue were open; they were wired on 2026-11-05. The Studio test count in older status text was
+178; it is 213 here. The two roadmap documents also predated what was then the uncommitted I7 message
+plane (`apps/agent-mcp`, message routes, migration 0019) and this Session increment.
+
+**What this does not prove.** The browser layer has been driven by fixtures, adapter tests and a real
+BFF → API → Postgres → replay probe, but **no real browser-use/Firecrawl provider run was observed**.
+No person has seen the badge in a browser or editor. The editor-hosted e2e suite did not run here (it
+needs a cached VS Code build; CI/Xvfb remains the authority). A provider that hides its tool names, or
+uses a harness not in the classifier, will not light the badge until its pattern is added. The live
+Codex/Claude probes, E.3, the email provider, `localOnly` semantics and CP8 are unchanged and still a
+person's.
+
+### 6.56 I9 — the rest of the front door reads the API
+
+**Written:** 2026-11-07, after §6.55. **Code commit:** `ce570f5b`, on top of the pushed `46964e39`;
+this recording commit follows. **Measured on Windows 11, node `v24.19.0`:** Studio `npm run typecheck`
+exit 0 and `npm test` **221/221** (21 files); root `tsc --build --force`, `tsc -p tsconfig.test.json`
+and Biome over **440 files** exit 0; the live dev stack check is **2/2** and `scripts/smoke-api.mjs` is
+**55 passed / 0 failed / 15 skipped** (missing fixtures). The smoke was run before the final UI-only
+privacy fix; the loader/view changes after it are covered by the Studio gate.
+
+**What changed.** I9 finished the browser screens that were still design mocks:
+
+- **Incoming Changes** reads the session and lists snapshots from lanes other than the caller's.
+  It paints real commit/base/state/reviewer/apply metadata. The only browser action is the server-side
+  **Review**, enabled for an owner viewing a published snapshot they did not author. Apply and resolve
+  are local bridge/worktree operations and are explained, not called with a fabricated `ok` result.
+  The hardcoded diff and conflict sides are deleted; the page says the diff comes from the local
+  worktree through the bridge.
+- **Collaborative Workspace** reads lanes, lane events, plan steps, presence leases, workspace
+  activity and members. Presence is a live lease; expired is offline. Plan steps are shown only when
+  assigned to that lane. The connection diagram and the shared browser/memory/skills panels are
+  explicitly design/local-only. The Alex/Sarah fixtures are gone.
+- **Dashboard** reads the workspace, newest open session, lanes, activity, presence, members,
+  repository and per-lane snapshots. Counts and “needs you” rows come from those reads; historical
+  sparklines/per-hour buckets have no route and are labelled unavailable. The caller's own lane is
+  excluded from incoming snapshots, and an absolute local repository path is shown as “Linked
+  locally”, never painted into the browser.
+- **Workspace creation** now calls create → select → navigate; a refusal leaves the page in place.
+  **Repository linking** is a labelled preview: the editor confirms the link from the local checkout,
+  because the browser has no branch/head to send.
+
+**Two review findings worth keeping.** The first Incoming implementer wired Apply to the server route
+and sent `{resultCode:"ok"}`; that would record a merge the browser never performed. The fix removed
+apply/resolve from the browser entirely. The Dashboard rewrite initially deleted most of its prior
+test coverage; the fix restored the mock/labelled/bare/wired/empty/refusal claims and added a
+private-repository-path test. Both are the same class: a page that looks wired while claiming a fact
+it did not observe.
+
+**What this does not prove.** No browser rendered these pages against a live API: the Studio tests
+stub `fetch` or render a pure view seam, and the stack smoke proves routes answer, not that a DOM
+paints them. No human has seen them, and the editor-hosted e2e did not run here. Local diff, apply,
+resolve, shared browser, memory and skills remain local/design surfaces. The I9 bundle is
+`docs/evidence/2026-11-07-i9-front-door.md`.
+
+### 6.57 I10 — the snapshot transport gets a product caller
+
+**Written:** 2026-11-07, after §6.56. **Code commit:** `0b998770`; this recording commit follows.
+**Measured on Windows 11, node `v24.19.0`:** desktop extension **482 tests — 481 pass, 0 fail,
+1 skip**; the real bare-remote transport suite **7/7**; root `tsc --build --force`,
+`tsc -p tsconfig.test.json` and Biome over **440 files** exit 0.
+
+**The defect.** S3a proved `git.push`/`git.fetch` against a real bare remote, but nothing in the
+product called either. The bridge client had no push/fetch method, the API client had no publish
+method, and Incoming Changes reported `commit_not_local` instead of fetching the snapshot it needed.
+A proven capability was unreachable.
+
+**What landed.** The bridge client sends `git.push`/`git.fetch` with parsed payloads; the API client
+posts to the real snapshot publish route. A new command, **Publish Snapshot to Git Remote**
+(`codehaven.publishSnapshot`), requires a signed-in account, a connected bridge and a loaded session,
+picks the caller's own lane, resolves the bridge workspace from the open folder, then runs
+`createSnapshot` → `pushSnapshot` → `publishSnapshot`. It refuses before any local write when there is
+no own lane or no bridge workspace. A push refusal does not publish metadata; a metadata refusal
+keeps the pushed local snapshot and says so. The remote is a configured **name** from
+`codehaven.gitRemote` (default `origin`), never a URL or path.
+
+**The read side.** Incoming Changes now, when `git.diff` answers `git_missing`, calls `git.fetch` once
+with the snapshot ids and the configured remote, then retries the diff. A refused fetch stays
+`commit_not_local`; nothing is invented. That is the first product caller of both transport frames.
+
+**What this does not prove.** No Git host adapter exists (S3b): this is a configured remote, not a
+GitHub/GitLab adapter with host auth, branch protection or host-specific lease behaviour. No person
+has watched a publish/fetch. The extension tests use fakes; the real-remote transport tests do not
+run the command or the extension host. No editor-hosted e2e ran here. A lane snapshot still needs
+its local worktree to exist; a missing worktree is refused, not repaired.
+
+### 6.58 I11 — the incoming-changes verbs review and apply
+
+**Written:** 2026-11-07, after §6.57. **Code commit:** `1e9dc3c8`; this recording commit follows.
+**Measured on Windows 11, node `v24.19.0`:** desktop extension **490 tests — 489 pass, 0 fail,
+1 skip**; root `tsc --build --force`, `tsc -p tsconfig.test.json` and Biome over **440 files** exit 0.
+
+**The defect.** The incoming-changes model named `codehaven.reviewSnapshot` and
+`codehaven.applySnapshot`, and rows carried those verbs, but neither command was contributed or
+registered and the tree attached no command to a row. A person could see Review and Apply and run
+neither.
+
+**What landed.** A row now carries `laneId`, `baseCommit` and `commit`; both commands are in
+`COMMAND_IDS`, the manifest and the exact-command test; a row that offers a verb gets that command
+with the row as its argument. **Review** calls the real review route and refreshes the view. **Apply**
+requires the connected bridge and the person's own lane, calls the bridge's three-way merge, then
+records the result through the real apply route, refreshes, and reports a conflict as a warning with
+its count. A bridge refusal does not call the API; an API refusal after a successful merge says the
+local merge happened but the server refused the record. The shared read now lives in one
+`refreshIncomingChanges` helper used by the open command and both verbs.
+
+**What this does not prove.** No editor has loaded the view on this machine; the editor-hosted e2e
+needs a cached VS Code build (CI/Xvfb is the authority). No human has run a review or an apply: the
+handlers are exercised through fake host, bridge and API seams. The bridge merge has its own suites,
+but the full tree → handler → merge → API → repaint conjunction is not one editor run. Apply still
+uses the same first-lane convention as the incoming read; choosing a person's seat explicitly is not
+a surface.
+
+### 6.59 CP5.6 live probes — Codex observed, Claude not
+
+**Written:** 2026-11-07, after §6.58. **Code commit:** `deae062e`; this recording commit follows.
+**Measured on Windows 11, node `v24.19.0`:** Codex `0.167.0` live probe **3/3 pass**; Claude Code
+`2.1.238` live probe **1/2**, with the normal turn timing out after 180 s; adapter unit tests **37/37**;
+typecheck and Biome clean.
+
+**Two real defects the probes found.** Codex's npm install exposes a `codex.cmd` shim, not the
+`codex.exe` the resolver searched for; the real binary is in the package's platform vendor directory.
+The resolver now falls back to that platform package after the normal `PATH` lookup, so the probe
+passes without `CODEHAVEN_CODEX_EXECUTABLE` and the product can find it without a shell. Claude Code
+2.1.238 rejects `--permission-prompts` as an unknown option; the adapter no longer sends it, and
+`--permission-mode acceptEdits` remains. The Claude version and stop paths then passed, but the
+normal stream run still timed out — **Claude is not observed**, and no capability row may claim it.
+
+**What the CP8/S3b audits found.** CP8.8's audit found no new route/authorization defect; the one
+Important item is the already-documented Windows session-directory ACL limitation (`AGENTS.md`
+§6.2): an explicit `--session-dir` outside the restricted root is accepted unchecked because a named
+pipe carries no POSIX mode. Packaging is blocked on the absent `@vscode/vsce` CLI, no `.vscodeignore`, no
+Marketplace credential, and `private: true`; the extension source bundles but no VSIX exists. S3b is
+still blocked on choosing a Git host and its auth model; S3a's transport and I10's product caller do
+not supply host branch-protection/CAS semantics. No browser-use/Firecrawl/Playwright harness is
+installed, so the browser-activity observation remains unproven. No email-provider key is present,
+so a real delivery is not observed. E.3 remains manual.
+
+### 6.60 The front door in a real browser, the badge observed, Claude diagnosed, a VSIX built
+
+**Written:** 2026-11-07, after §6.59. **Measured on Windows 11, node `v24.19.0`.**
+
+**The front door was driven by a real browser for the first time** — Playwright `1.62.1` (from the
+local npm cache, not a dependency), Chromium `1234`, sign-in through the BFF against the embedded
+Postgres, eight authenticated surfaces (`docs/evidence/2026-11-07-first-front-door-render.md` with
+screenshots). It found three defects and fixed two:
+
+1. **`scripts/dev.mjs` served a stale front-door bundle.** `apps/web/dist` was one commit behind
+   `design/studio/src`, so `/incoming-changes` painted a fixture conflict (`SNAPSHOT · 299FBAAF`) that
+   `design/studio/test/pages/review.test.tsx` explicitly forbids. The script now warns, naming the
+   rebuild command, and never rebuilds behind the operator. Verified both ways (stale: warns; rebuilt:
+   silent).
+2. **`/incoming-changes` never left "Loading…"** in the current source: `IncomingChangesView` did
+   `useState(state)`, capturing the first render's loading state forever. Fixed by removing the copy
+   (the prop is the only source of rows; a reviewed-snapshot map is the overlay). Proven in the browser.
+3. **An empty sparkline drew `d=" L998 64 L2 64 Z"`** — a path with no `moveto`, logged as an error on
+   every dashboard render. Test first (red then green in `dashboard.test.tsx`), then fixed: no series,
+   no path.
+
+Studio gate: `tsc --noEmit` exit 0, vitest **222/222** across 21 files.
+
+**`browser_activity` is observed.** `packages/agent-core/test/browser-live.ts` runs Codex `0.167.0`
+with Playwright MCP `0.0.84` declared through the adapter's own `mcpServers` path; the stream was
+`session_started -> status_changed ×2 -> browser_activity(started|finished) ×2 -> progress_summary ->
+session_finished`, 1/1 in 21.7 s, with the page's marker title never appearing in an event
+(`docs/evidence/2026-11-07-browser-activity-live.md`).
+
+**Claude's timeout is explained.** Not a flag: the machine's Claude Code points at a local gateway
+(`apiKeySource: "none"`) which, once running, answers every route with an upstream `503`/`401`/`400`.
+The adapter now maps `system/api_retry` to `status_changed` — "the provider is retrying (attempt n of
+m)" — so 180 seconds of silence is no longer indistinguishable from a hang (test first; 20/20). Claude
+**remains unobserved** (`docs/evidence/2026-11-07-cp56-claude-diagnosis.md`).
+
+**A VSIX is producible.** `.vscodeignore` ships exactly `package.json` + `dist/extension.cjs` (stale
+`dist/tsc` and `dist/bridge-client` output excluded); `vsce 4.1.0`, installed **outside** the
+workspace because npx dies on the pnpm tree, produced a 195 KB VSIX whose four entries were verified by
+reading the zip directly. Publishing, signing, installing and the two-client check are untouched
+(`docs/evidence/2026-11-07-cp8-vsix-packaging.md`).
+
+**Still open, unchanged:** E.3 (a person watching a product-started run), S3b (a chosen Git host),
+a configured email provider, and CP8's release decisions.
+
+### 6.61 The suites that had never run here, and what the motion really does
+
+**Written:** 2026-11-07, after §6.60. **Measured on Windows 11, node `v24.19.0`.**
+
+**The editor-hosted e2e ran on this machine for the first time: 4/4.** It had "never run locally" for a
+one-variable reason — this shell sets `ELECTRON_RUN_AS_NODE=1` (the agent host is Electron-based), so the
+cached `Code.exe` started as Node and every test died in ~1.2 s with exit codes 1/9. Run as
+`env -u ELECTRON_RUN_AS_NODE node --test "tests/e2e/**/*.test.ts"` it passes: activation, the four
+commands, three workspace shapes (single, empty, multi-root via `--folder-uri`), and the offline path.
+It still opens no view and starts no lane.
+
+**The live suites, against the embedded database:** integration **62/62**; live API adapters
+**176/176** (0 skipped, 0 failed); live route tests **24/24**; and CP8.1's server half —
+`postgres-two-clients-live` — **3/3 in 2.5 s**.
+
+**A hang I caused, and corrected before reporting it.** The adapter suite first appeared to hang. It was
+not the suite: a force-killed node supervisor had left an orphaned `postgres.exe` holding a shared-memory
+block, after which the server refused to start and *every* connection timed out — including `select 1`.
+`live-db.mjs down` printed `stopped <pid>` for a pid that no longer existed. After killing the orphan, the
+cluster recovered by crash recovery and the same test passed in 2.5 s. `live-db.mjs`'s error reporting is
+poor (`embedded-postgres` rejects with `undefined` because `onLog` is swallowed) — a follow-up, not a
+product defect.
+
+**Motion: nothing runs.** An identity-keyed sampler (WeakMap, elements present in ≥8 of 11 frames over
+800 ms) found **zero transform/opacity changes** on all five authenticated routes, with CLS ≤ 0.01.
+Instrumenting `Element.prototype.animate`, `animationstart` and `transitionrun` and then loading,
+hovering a card, opening the command palette and scrolling produced **no animation events at all**;
+`/session` alone shows `css:pulse` (2 s, infinite) and `transition:clip-path`, and the pulse is absent
+under `prefers-reduced-motion: reduce`. Forty-two studio files import `motion`, GSAP or declare
+transitions; on these routes none of it fires. Whether those components live on auth/onboarding pages,
+are scroll-triggered on content that does not scroll (`scrollHeight` 900 = viewport), or are simply not
+wired, was **not** distinguished — that is the next measurement.
+
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**The most recent full measurement is §6.40's table, taken 2026-10-29 on the `e8.2-first-watched-run`
-tree at `66d63f44`: 1787 unit tests — 1710 pass, 0 fail, 77 skipped (Linux, no `DATABASE_URL`) and
-1785 pass, 1 fail, 1 skip with Docker PostgreSQL 16, the failure being the known
-`migrations.test.ts` isolation one; 60/60 integration (last run 2026-10-29, before an
-extension-only commit); `tsc` clean in both forms; `biome check --formatter-enabled=false` clean.**
+**Current as of 2026-11-07: §6.59** at `deae062e` (code; recording commit follows): Codex live
+**3/3 observed**, Claude live **1/2 (normal turn timed out)**, adapter unit **37/37**, typecheck and
+Biome clean. **§6.58 at `1e9dc3c8`:** desktop extension **489 pass / 1 skip**. **§6.57 at `0b998770`:**
+extension **481/482**, real bare-remote transport **7/7**. **§6.56 at `ce570f5b`:** Studio **221/221**, live stack check **2/2**, smoke **55/0/15**.
+**§6.55 at `71f3b824` (pushed):** unit
+**2353 — 2218 pass / 1 fail / 134 skip** without `DATABASE_URL`, **2340 pass / 6 fail / 7 skip** with
+the embedded database; Studio **213/213**; Postgres lane-event live **10/10**; the full integration
+glob **61/62** with the remaining failure a Windows `EPERM` in a test cleanup hook (focused **12/12**).
+The six database-attached failures are five `psql ENOENT` tests plus the documented SIGTERM timing
+case. A real BFF → API → Postgres append/replay of `browser_activity` passed.
+
+**Prior measurement — current as of 2026-11-04: §6.53 and `docs/evidence/2026-11-03-b2-bridge-on-windows.md` §12.** These are
+**combined totals from two single runs** (Windows 11, node `v24.19.0`, `31e924ac`) — which is allowed
+here precisely because each came from one glob run rather than being added up from separate ones:
+**2187 unit tests — 2064 pass, 1 fail, 0 cancelled, 122 skip** with no `DATABASE_URL`, and **2187 — 2175
+pass, 6 fail, 0 cancelled, 6 skip** against the embedded database; **62 integration — 62 pass, 0 fail**
+either way; `tsc --build --force`, `tsc -p tsconfig.test.json` and `biome check
+--formatter-enabled=false .` (410 files) all exit 0. The suites measured individually:
+**local bridge 137** (130 pass, 1 fail, 6 skip — where 2026-10-31's run had 83 pass and **38
+socket/POSIX failures**), **desktop extension 406/406** (17 socket `EACCES` then),
+`packages/contracts/test/bridge.test.ts` 58/58, and the lane-event cursor suite 9/9 against PostgreSQL 16.
+Of the 1 combined failure and the 6 with a database: the 1 is `agent-process.test.ts:140`, the
+SIGTERM→SIGKILL timing case, and the other 5 are `psql ENOENT` — this machine has no `psql`.
+The Linux numbers below are still the newest Linux ones, from 2026-10-29 and
+2026-10-31, and **CI has not been re-run at this head.**
+
+**Previous, as of 2026-10-31 (S6): §6.50 and `docs/evidence/2026-10-31-s6-outbox-drain.md`.** Its numbers
+are **per suite, not combined**: contracts 299/299, collaboration-domain 301/301, memory-core 76/76,
+agent-core 71/71, context-core 44/44, index-core 83/83, `packages/db` 53 (48 pass, 5 `spawn psql
+ENOENT`), `apps/api` 588/588 with **0 skipped** under `DATABASE_URL` (162/162 for the live adapters),
+desktop extension 406 (389 pass, 17 socket `EACCES`), local bridge 123 (83 pass, 38 socket/POSIX), and
+`tests/integration` 62 (48 pass, 14 socket `EACCES`). The combined glob
+`"packages/*/test/**/*.test.ts" "apps/*/test/**/*.test.ts"` **did not complete in 15 minutes** on this
+machine and was stopped, so no combined total is quoted — adding per-suite counts taken from different
+runs is the defect the rest of this section records.
+
+**Two measurements are current, and neither is the other.** §6.48 is the newest **Windows** run
+(2026-10-31, `1a1a6b82`, no `DATABASE_URL`): 1927 unit tests — 1783 pass, 54 fail, 0 cancelled,
+90 skipped; with `DATABASE_URL`, the live snapshot adapter is 12/12 and the CP6 gate 14/14. §6.40 is
+the newest **Linux** run (2026-10-29, `66d63f44`): 1787 — 1710 pass, 0 fail, 77 skipped with no
+`DATABASE_URL`, and 1785 pass, 1 fail, 1 skip with Docker PostgreSQL 16, the failure being the known
+`migrations.test.ts` isolation one; 60/60 integration (last run 2026-10-29, before an extension-only
+commit); `tsc` clean in both forms; `biome check --formatter-enabled=false` clean. The Linux run
+predates this slice; the 54 Windows failures are still the socket/POSIX class, and the 12 new skips
+are the live adapter without a database.
 §6.39's 2026-10-28 Windows table is kept below because it is the wave's own record and the comparison
 is the point — the delta is in §6.40.
 
@@ -2755,14 +3836,14 @@ says less than the truth is how this table rotted the first time.
 
 | Defect | Impact | Owner |
 |---|---|---|
-| **Every lane is joined with all capabilities `false`** | `UNWIRED_LANE_PROVIDER` hardcodes the flags with the comment "No agent adapter is wired into the extension yet". The launch works (B.2), but the manifest still comes from a constant rather than `adapter.capabilities()`, so the surface shows every control unavailable while an OpenCode agent runs in the lane | **CP5.7** — provider selection, where the lane's declaration picks the adapter that runs |
+| ~~**Every lane is joined with all capabilities `false`**~~ | **Closed 2026-10-30** (§6.42): `UNWIRED_LANE_PROVIDER` is deleted. `runLane` builds the port, builds the adapter, asks `adapter.capabilities()`, and joins the lane under `adapter.providerId` with that manifest — so the declaration and the run are the same object. `codehaven.provider` selects the adapter from a registry, which gives the Codex and Claude adapters their first production call site | — |
 | **Every symbol anchor resolves `unresolvable` in production** | `collectLocalWorkspaceState` never produces `symbolHashes` (`workspace-state.ts:145-149`), so `freshness.ts:127-130` returns `unresolvable` for every symbol anchor, and every `test` anchor by design (`:158-161`). Memory that anchors to a symbol is silently never fresh | CP7 (anchor refresh) — a stated degradation, not yet a bug someone hit |
 | ~~**A server starts and nobody can sign in to it**~~ | **Closed 2026-10-29** (`16276b3d`, `a03491c8`): the development seed creates a verified account, a workspace at role `owner`, an open session and one lane, and `main.ts` composes `accountPorts` from the three credential stores keyed by `CODEHAVEN_AUTH_HMAC_KEY`. Proven over HTTP: sign-in `200`, the workspace, the session, the lane, a `200` caught-up replay page | — |
 | ~~**The launch composition has no production caller**~~ | **Closed 2026-10-29** (`d3cfef68`): `codehaven.startLane` joins, creates and verifies the worktree, attaches the metadata, then launches through that same bridge behind the approval gate, and posts the run's events (`36cfb5fc`). Every run so far is a fake adapter's | E.3 — a real provider through it |
 | **The approval is enforced and still never observed** | The dialog exists and now **has a production caller** — `startLane` passes `confirm: host.confirmLaunch`, and the process port refuses without a confirmed presentation. What has not changed: no person has ever seen the dialog, and `approvedBy: z.literal("user")` is still written by the client itself, so "a person approved this" is enforced but not attested | E.3 (a person), then the final review |
 | ~~**Nothing produces a lane event, and the Postgres half has never run**~~ | **Closed 2026-10-29** (`929de91f`, `29da7389`, `36cfb5fc`, `c8013357`): a run's events map to envelopes one way, each post is once (a duplicate is `200`), the loop stops at the first refusal, `laneEvents` is in `PostgresPorts` and `main.ts` wires the route — proven against Docker PostgreSQL 16 | — |
 | **`tsc --build` can pass without checking** | 11 stale `.tsbuildinfo` files were present, so a green `typecheck` could mean nothing was compiled. **Narrowed, not closed:** the script now forces a build, but the stale files are still on this machine and the hazard is one flag away from returning | closed in the script by task 0.2 (§6.39) |
-| `authenticate` builds the actor from the device row, whose `role` is a snapshot taken when the device was bound | a member demoted by a future role-change route would keep their old permissions on every CP2 route until they signed in again. Latent today only because no route changes a role (`member.role.update` is currently used to ADD a member); the session service already avoids it by reading the live membership (§6.14) | wave D, before a role-change route exists |
+| ~~**`authenticate` builds the actor from the device row, whose `role` is a snapshot taken when the device was bound**~~ | **Closed 2026-11-01** (§6.51): the actor's role is read from the **live membership** on every request, through `resolveLiveActor` — the one implementation the session, comment, memory and presence services already authorize with. A demotion now applies to the next request, not the next sign-in; a removed or absent membership fails the request closed as `unauthorized`. Proven over HTTP against a real Postgres: a demoted owner was refused `403` on an owner-only route with the **same** token that had just been allowed, and the device row still said `owner` throughout | — |
 | `outbox_events` has no consumer and no claim protocol | the queue fills and nothing drains it. Deliberate for one process (§6.19, ADR-0005); a second drain needs `for update skip locked` or the same row is delivered twice | CP7, or the first second process |
 | `POST /v1/auth/fixture-session` still exists (gated) | the last client-supplied-identity path | wave B |
 | `packages/db`'s migration test is not re-runnable | it applies migrations to the database it connects to, so a second run in one job finds them applied and fails. CI runs it once; a persistent local database cannot re-run it | wave A |
@@ -2814,7 +3895,24 @@ activity", which D6 closed, and "no memory tables", which wave E1–E3 closed.
 
 ## 9. Next course of action
 
-**The plan is `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`**, written after the
+**Current order — 2026-11-07.** The historical E8.2 position below is retained as the record; the
+live checklist is `nextsteps.md` §4. The next five things are:
+
+1. **E.3 — the first watched run.** A person, a display, an agent started by the product, a lane row
+   ending exactly once. **Manual; no agent can close it.**
+2. **Observe a real browser harness.** The `browser_activity` path is proven by fixtures, adapter
+   tests and a live BFF → API → Postgres replay, but no real browser-use/Firecrawl run has been seen.
+   This is the evidence that turns the feature from tested into observed.
+3. **CP5.6's live probes.** Codex and Claude matrices are documented; no model call has been made.
+   Each probe spends tokens and needs a signed-in CLI.
+4. **S3b — one selected Git host.** I10 gives the bare-remote push/fetch a product caller; host auth,
+   branch protection and host-specific lease behaviour still need a host choice, then compatibility
+   matrices and live probes.
+5. **A real email provider and CP8.** Configure and observe a real delivery, then packaging/signing/
+   update, two desktop clients converging, and the security pass. `localOnly` and OpenCode's silent
+   tool use remain human decisions.
+
+**The historical plan was `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`**, written after the
 2026-10-27 audit (§6.38). It is checkpoint-based: five checkpoints, each closed only by a bundle in
 `docs/evidence/` holding the command, its result, and what it does not prove. `nextsteps.md` stays the
 checklist; this section is the order and the reason for it, and nothing else.
@@ -2964,7 +4062,10 @@ node node_modules/@biomejs/biome/bin/biome format .
 green typecheck can mean nothing was compiled (§8.2). `live-db.mjs up` is a **foreground supervisor** —
 it cannot exit and leave the server running, so it belongs in its own terminal (§6.39).
 
-**Expected on this machine today (2026-10-28, Windows 11, node `v22.22.2`):**
+**Superseded: the newest Windows measurement is §6.46 (2026-10-30, node `v24.19.0`).** The table below
+is kept as the 2026-10-28 record it is, not as today's expectation.
+
+**Expected on this machine on 2026-10-28 (Windows 11, node `v22.22.2`):**
 
 | Command | Result |
 |---|---|

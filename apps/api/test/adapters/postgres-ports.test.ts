@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { UserId, WorkspaceId, WorkspaceRole } from "@codehaven/contracts";
-import type { Pool, QueryResult } from "pg";
+import { Pool, type QueryResult } from "pg";
 import { createPostgresPorts, type PostgresPorts } from "../../src/adapters/postgres.ts";
 import { otpCodeHmac } from "../../src/credentials/otp.ts";
 import type { StoredAuditEvent, StoredInvitation } from "../../src/ports.ts";
@@ -946,11 +946,16 @@ test("one entry point exposes every port, sharing one pool", async () => {
     "membershipWrites",
     "memberships",
     "memory",
+    // I7: the message plane's port is part of the one composition, so a new
+    // store cannot be wired to a different pool than the rest of the surface.
+    "messages",
+    "notifications",
     "plan",
     "presence",
     "presencePorts",
     "repositoryLinks",
     "sessions",
+    "snapshots",
     "workspaces",
   ]);
 });
@@ -984,4 +989,17 @@ test("the collaboration group is the same instances, not a second set", async ()
   assert.equal(ports.presencePorts.presence, ports.presence);
   assert.equal(ports.presencePorts.sessions, ports.sessions);
   assert.equal(ports.presencePorts.memberships, ports.memberships);
+});
+
+// ---------------------------------------------------------------------------
+// SnapshotPort
+// ---------------------------------------------------------------------------
+
+test("the Postgres port group carries the snapshot port", () => {
+  const ports = createPostgresPorts({ pool: new Pool({ connectionString: "postgres://unused" }) });
+  assert.equal(typeof ports.snapshots.publish, "function");
+  assert.equal(typeof ports.snapshots.review, "function");
+  assert.equal(typeof ports.snapshots.recordApply, "function");
+  assert.equal(typeof ports.snapshots.list, "function");
+  assert.equal(typeof ports.snapshots.find, "function");
 });

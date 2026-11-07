@@ -160,6 +160,7 @@ export interface MissionControlLaneEvent {
   readonly agentState: MissionControlAgentState;
   readonly occurredAt: string;
   readonly laneSequence: number;
+  readonly browserActivity?: "started" | "finished";
 }
 
 /** One lane: a person's local agent, as the registry records it. */
@@ -178,6 +179,8 @@ export interface MissionControlLane {
   readonly termination?: MissionControlTermination;
   /** What this lane last reported durably, when a replay has been read. */
   readonly lastEvent?: MissionControlLaneEvent;
+  /** Last folded browser activity from a complete replay or newer stream frame. */
+  readonly browserActivity?: "started" | "finished";
   readonly worktree?: MissionControlWorktree;
   readonly snapshotStatus?: MissionControlSnapshotStatus;
   readonly capabilities?: AgentCapabilities;
@@ -793,9 +796,10 @@ const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
         ...(ending === undefined ? [] : [`Ending: ${ending}`]),
         ...(lastEvent === undefined
           ? []
-          : [
-              `Last event: #${lastEvent.laneSequence} ${lastEvent.type} · ${lastEvent.agentState}`,
-            ]),
+          : [`Last event: #${lastEvent.laneSequence} ${lastEvent.type} · ${lastEvent.agentState}`]),
+        ...(lane.browserActivity === undefined
+          ? []
+          : [`Browser: ${lane.browserActivity === "started" ? "browsing" : "idle"}`]),
         `Coordination state: ${lane.coordinationState}`,
         `Worktree: ${worktreeText}`,
         `Snapshot: ${lane.snapshotStatus ?? "none"}`,
@@ -806,7 +810,7 @@ const laneRows = (snapshot: MissionControlSnapshot): MissionControlRow[] => {
         // Two states, reported separately: the agent's status is what the process
         // is doing, the coordination state is what the record permits.
         description: details.join("; "),
-        tooltip: `Lane ${lane.laneId} runs ${lane.providerId} for actor ${lane.actorId}: agent ${statusDescription(lane)}${ending === undefined ? "" : `, ending ${ending}`}, coordination ${lane.coordinationState}.${lastEvent === undefined ? "" : ` Last durable event #${lastEvent.laneSequence} ${lastEvent.type} at ${lastEvent.occurredAt}.`}`,
+        tooltip: `Lane ${lane.laneId} runs ${lane.providerId} for actor ${lane.actorId}: agent ${statusDescription(lane)}${ending === undefined ? "" : `, ending ${ending}`}, coordination ${lane.coordinationState}.${lastEvent === undefined ? "" : ` Last durable event #${lastEvent.laneSequence} ${lastEvent.type} at ${lastEvent.occurredAt}.`}${lane.browserActivity === undefined ? "" : ` Browser: ${lane.browserActivity === "started" ? "browsing" : "idle"}.`}`,
         severity: interrupted.has(lane.laneId) ? "attention" : "info",
         iconId: lane.agentStatus === "working" ? "pulse" : "hubot",
         ...(ending === undefined ? {} : { ending }),

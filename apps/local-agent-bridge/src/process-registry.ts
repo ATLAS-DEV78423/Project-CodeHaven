@@ -188,6 +188,8 @@ export class ProcessRegistry {
       tracked.complete({ processId, exitCode: code, signal: signal ?? null });
       // The child is gone: the registry does not keep it.
       this.#processes.delete(processId);
+      // The spawn promise is spent once the child closed, so its record goes too.
+      this.#spawned.delete(processId);
     });
     const spawned = new Promise<void>((resolve, reject) => {
       child.once("spawn", () => {
@@ -246,17 +248,23 @@ export class ProcessRegistry {
       throw new ProcessSpawnError("not_found");
     }
     if (!tracked.exited) {
+      let settled = false;
       let settle: (result: { code: number | null; signal: NodeJS.Signals | null }) => void = () => {
         // The promise executor replaces this before the promise is awaited.
       };
       const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
         (resolve) => {
-          settle = resolve;
-          tracked.child.once("close", (code, signal) => resolve({ code, signal }));
+          settle = (result) => {
+            if (settled) return;
+            settled = true;
+            resolve(result);
+          };
+          tracked.child.once("close", (code, signal) => settle({ code, signal }));
         },
       );
       tracked.child.kill("SIGTERM");
       const timer = setTimeout(() => {
+        if (settled) return;
         tracked.child.kill("SIGKILL");
         settle({ code: null, signal: "SIGKILL" });
       }, timeoutMs);

@@ -3,6 +3,7 @@ import type {
   LaneId,
   ProviderId,
   SessionId,
+  WorkspaceId,
   WorktreeCreatePayload,
 } from "@codehaven/contracts";
 import type { ApiClient } from "./api-client.ts";
@@ -45,39 +46,23 @@ export type StartLaneInput = {
   readonly bridge: WorktreeProvisionBridge;
   readonly client: Pick<ApiClient, "joinLane" | "attachLaneWorktree">;
   readonly accessToken: string;
-  readonly workspaceId: WorktreeCreatePayload["workspaceId"];
+  /**
+   * The tenant's workspace id: the address of every control-plane route this
+   * start calls. The server's own UUID, and nothing the bridge recognises.
+   */
+  readonly apiWorkspaceId: string;
+  /**
+   * The bridge's id for the root this lane is created in. The bridge mints a
+   * UUID per approved `--workspace` root and refuses one it did not mint, so
+   * this arrives resolved from the bridge's own workspace list — never derived
+   * from the tenant's id, which is what made the first bridge call of every
+   * lane start fail.
+   */
+  readonly bridgeWorkspaceId: WorkspaceId;
   readonly sessionId: SessionId;
   /** The id the caller asks for; the server's echo is what the worktree is built for. */
   readonly laneId: LaneId;
-  readonly label: WorktreeCreatePayload["label"];
   readonly baseCommit: WorktreeCreatePayload["baseCommit"];
-  readonly providerId: ProviderId;
-  readonly capabilities: AgentCapabilities;
-};
-
-/**
- * What this build declares for a lane it joins.
- *
- * No agent adapter is wired into the extension yet — that is CP5.5 and E8.2 — so
- * every capability is `false`. A flag may only be `true` when a real provider was
- * observed doing it, and declaring one here would make the lane surface offer a
- * control nothing can perform. `localOnly` is the contract's required literal.
- */
-export const UNWIRED_LANE_PROVIDER = {
-  providerId: "generic",
-  capabilities: {
-    structuredEvents: false,
-    approvals: false,
-    cancellation: false,
-    resume: false,
-    hooks: false,
-    modelSelection: false,
-    transcriptExport: false,
-    localOnly: true,
-    memoryContext: false,
-    structuredMemoryProposals: false,
-  },
-} as const satisfies {
   readonly providerId: ProviderId;
   readonly capabilities: AgentCapabilities;
 };
@@ -85,13 +70,14 @@ export const UNWIRED_LANE_PROVIDER = {
 /**
  * Join one lane and prepare its local worktree.
  *
- * On success the handoff is the launch input a future adapter uses — E8.2 owns
- * that launch, not this function.
+ * The provider and the capability set are the caller's, and the caller is the
+ * adapter that will run in the lane: this function sends them, it does not
+ * decide them. On success the handoff is the launch input the adapter uses.
  */
 export const startLane = async (input: StartLaneInput): Promise<LaneStartResult> => {
   const joined = await input.client.joinLane(
     input.accessToken,
-    input.workspaceId,
+    input.apiWorkspaceId,
     input.sessionId,
     {
       laneId: input.laneId,
@@ -106,10 +92,10 @@ export const startLane = async (input: StartLaneInput): Promise<LaneStartResult>
   }
 
   const provision = await prepareLaneStart({
-    workspaceId: input.workspaceId,
+    apiWorkspaceId: input.apiWorkspaceId,
+    bridgeWorkspaceId: input.bridgeWorkspaceId,
     sessionId: input.sessionId,
     laneId: joined.value.laneId,
-    label: input.label,
     baseCommit: input.baseCommit,
     bridge: input.bridge,
     client: input.client,

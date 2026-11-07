@@ -16,10 +16,13 @@ import type {
   MemoryScope,
   MemorySourceRef,
   SessionId,
+  UserId,
+  WorkspaceId,
 } from "@codehaven/contracts";
 import { createMemoryProjection, type FreshnessResult } from "@codehaven/memory-core";
 import { resolveLiveActor, type ServiceActor } from "./authorization.ts";
 import type {
+  ActivityPort,
   MembershipPort,
   MemoryEventDraft,
   MemoryPort,
@@ -148,6 +151,11 @@ export type CollaborationMemoryService = {
 export type CollaborationMemoryServiceOptions = {
   readonly memory: MemoryPort;
   readonly memberships: MembershipPort;
+  /**
+   * The log a proposal is published to. Its `append` also writes the outbox
+   * row, so this is the queue the notification drain reads — see `enqueue`.
+   */
+  readonly activity: ActivityPort;
 };
 
 const ok = <T>(value: T): MemoryOutcome<T> => ({ ok: true, value });
@@ -215,10 +223,67 @@ const afterAppend = async (
   return item === undefined ? refuse("not_found") : ok(item);
 };
 
+/**
+ * Publish a memory event to the durable log, which is what enqueues it.
+ *
+ * Used by `propose` and `settle`; the type it carries is the draft's own, so a
+ * decision is queued exactly as a proposal is. Nothing else calls the activity
+ * log from this service, and nothing else may — the queue and the event are one
+ * write, which is what `ActivityPort.append` is for.
+ *
+ * WHY SESSION-LESS
+ *
+ * `activity_events` carries `check ((session_id is null) = (session_sequence is
+ * null))`, and a session-bound event must carry the engine's next number for
+ * that session. Reading that number here and writing it back is a race the port
+ * would have to resolve, and the cursor belongs to the engine that owns the
+ * session — not to the memory route. A proposal is a workspace-level fact, so
+ * it travels without a session and takes only a `workspace_sequence`. A
+ * decision does too, and it does so even when the memory itself is
+ * session-scoped: the memory store keeps the session-bound copy, but the queue
+ * row is the workspace's announcement, and `enqueue` cannot supply the session
+ * number the table would demand for a session-bound row.
+ *
+ * WHY THE MEMORY EVENT'S ID
+ *
+ * The two rows describe one event, and the same id makes the linkage obvious
+ * rather than a join. `activity_events.id` is its own primary key in its own
+ * table, so nothing collides, and a repeated append of the same id is the
+ * port's `duplicate` — which is exactly the answer a retry wants.
+ */
+const enqueue = async (
+  activity: ActivityPort,
+  workspaceId: WorkspaceId,
+  actorId: UserId,
+  draft: MemoryEventDraft,
+): Promise<void> => {
+  const queued = await activity.append({
+    outboxId: randomUUID(),
+    eventId: draft.eventId,
+    workspaceId,
+    actorId,
+    type: draft.type,
+    schemaVersion: 1,
+    // The memory log's own payload, not a reconstruction: the queue and the log
+    // describe one event, so a second copy could disagree with the first and
+    // only `memoryContentPayloadSchema` would notice.
+    payload: draft.payload,
+    occurredAt: draft.occurredAt,
+  });
+  // `appended` and `duplicate` are both success: a duplicate means the row is
+  // already there and the queue already has its work.
+  if (queued.status === "event-id-reused" || queued.status === "session-sequence") {
+    // Neither is reachable from a freshly minted id with no session, so one of
+    // them means this code is wrong. Throwing is better than an event that
+    // reports success and notifies nobody.
+    throw new Error(`${draft.type} could not be queued: ${queued.status}`);
+  }
+};
+
 export const createCollaborationMemoryService = (
   options: CollaborationMemoryServiceOptions,
 ): CollaborationMemoryService => {
-  const { memory, memberships } = options;
+  const { memory, memberships, activity } = options;
 
   /** The caller and the policy built for them, or nothing when there is no membership. */
   const callerOf = async (
@@ -283,6 +348,30 @@ export const createCollaborationMemoryService = (
     };
 
     const result = await memory.append(draft);
+    // MEMORY FIRST, THEN THE QUEUE, and the order is the decision.
+    //
+    // The two writes cannot share a transaction: `MemoryPort.append` and
+    // `ActivityPort.append` each own theirs. So one of them can succeed alone,
+    // and the order decides which failure is possible.
+    //
+    // Memory first (chosen): if the enqueue fails, the proposal is stored and
+    // nobody is told — but the request throws, so the caller sees a failure
+    // rather than a false success.
+    //
+    // Enqueue first (rejected): if the memory write then fails, the queue holds
+    // an event whose proposal does not exist, and the drain notifies the owners
+    // about a memory that is not there. A notification for nothing is worse
+    // than a missing notification, because the owner will act on it.
+    //
+    // THE RESIDUAL GAP, stated rather than papered over: a failed enqueue is
+    // NOT repaired by retrying the request. `propose` mints a fresh `eventId`
+    // per call, so a retry is a second proposal rather than a replay of the
+    // first. Closing that means deriving `eventId` from the `idempotencyKey`
+    // (`propose:${memoryId}:1`), which the log does not dedupe on today. That is
+    // the follow-up, not this slice.
+    if (result.status !== "rejected") {
+      await enqueue(activity, input.workspaceId, input.actorUserId, draft);
+    }
     return afterAppend(memory, input.workspaceId, input.memoryId, result);
   };
 
@@ -368,6 +457,25 @@ export const createCollaborationMemoryService = (
           };
 
     const result = await memory.append(draft);
+    // MEMORY FIRST, THEN THE QUEUE — the decision argued at the `propose`
+    // call site applies here unchanged, and is not re-litigated: the two
+    // writes cannot share a transaction, and a queue row for a decision the
+    // memory store refused would tell owners about a settlement that does not
+    // exist. A store rejection therefore enqueues nothing.
+    //
+    // THE RESIDUAL GAP, extended rather than repeated: as in `propose`, a
+    // failed enqueue is not repaired by retrying the request, because a fresh
+    // `eventId` is minted per call. For `settle` the gap is wider and stated
+    // plainly: the memory store does not refuse a second decision on the same
+    // memory (unlike a second proposal, which `memory_id_reuse` blocks), so a
+    // retried or repeated decision lands as a new event at the next revision —
+    // and now queues a second pending row with it. `settle`'s
+    // `idempotencyKey` names the revision it targets, not the request, so the
+    // log does not dedupe the retry either. Same follow-up as `propose`'s —
+    // derive `eventId` from the idempotencyKey — not this slice's fix.
+    if (result.status !== "rejected") {
+      await enqueue(activity, input.workspaceId, input.actorUserId, draft);
+    }
     return afterAppend(memory, input.workspaceId, input.memoryId, result);
   };
 

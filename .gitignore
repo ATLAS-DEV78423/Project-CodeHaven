@@ -20,6 +20,12 @@ dist/
 .superpowers/
 .local/
 
+# Design studio screenshots: review artefacts, regenerated on demand.
+design/studio/.shots/
+
+# Vendored library sources: cloned on demand, never committed.
+design/studio/.vendor-src/
+
 # Agent workspace state (memory, task scratch). `progress.md` is the record that
 # travels with the repository; this is the tooling's own working directory.
 .workbuddy-ai/
@@ -32,3 +38,15 @@ dist/
 # node_modules/foo/package.json); it is already in the index, so this rule does
 # not affect it.
 node_modules/
+
+# Local environment. The Supabase publishable key is public by design, but this
+# file also holds whatever else a developer puts in it, so it is not committed.
+.env
+.env.local
+.env.*.local
+
+# Runtime artifacts of the local mail recorder and page probes (2026-11-01).
+apps/api/.mail/
+.shots/
+apps/api/.probe-setup.mjs
+apps/web/.probe-drive.mjs

@@ -32,7 +32,10 @@ export type LaunchGateRefusal = { readonly ok: false; readonly reason: "approval
 export const createConfirmedProcessPort = (input: {
   readonly port: AgentProcessPort;
   readonly confirm: (presentation: LaunchApprovalPresentation) => Promise<boolean>;
-}): { readonly port: AgentProcessPort; readonly lastRefusal: () => LaunchGateRefusal | undefined } => {
+}): {
+  readonly port: AgentProcessPort;
+  readonly lastRefusal: () => LaunchGateRefusal | undefined;
+} => {
   let refusal: LaunchGateRefusal | undefined;
   return {
     lastRefusal: () => refusal,

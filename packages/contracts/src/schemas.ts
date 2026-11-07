@@ -83,6 +83,32 @@ export const snapshotMetadataSchema = z.strictObject({
   idempotencyKey: z.string().min(1).max(128),
   createdAt: isoTimestampSchema,
   state: z.enum(["local", "published", "reviewed", "applied", "merged", "conflicted"]),
+  /**
+   * The evidence each transition leaves behind.
+   *
+   * All three are null until the transition that sets them, and they are
+   * required-nullable rather than optional on purpose: the server always knows
+   * the answer, so an adapter that forgets one is a compile error rather than a
+   * row that silently reads as "no reviewer". `0016_snapshots.sql` is the
+   * authority on which states may carry which: `published` carries none,
+   * `applied`/`conflicted`/`merged` carry all of them, and `reviewed_by` can
+   * still be null on a reviewed row because a deleted user sets it to null —
+   * the `state` is the fact, the id is the attribution.
+   */
+  reviewedBy: userIdSchema.nullable(),
+  appliedLaneId: laneIdSchema.nullable(),
+  appliedResult: z.enum(["ok", "conflicted"]).nullable(),
+  /**
+   * When the person settled the conflict this snapshot left in the target lane.
+   *
+   * Null on every row that never conflicted, and null on a conflicted row until
+   * someone says it is settled. A resolution is a record, not a state: `merged`
+   * already means a *clean* apply in `0016`, and the state answers "what can be
+   * done next" — after a resolution the answer is "nothing", which `conflicted`
+   * already says. This field answers the different question "was it settled, and
+   * when", so the surface can stop asking a person to resolve what they resolved.
+   */
+  resolvedAt: isoTimestampSchema.nullable(),
 });
 
 export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>;

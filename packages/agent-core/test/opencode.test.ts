@@ -161,13 +161,27 @@ const waitFor = async (condition: () => boolean, what: string): Promise<void> =>
  * event loop drains before the deadline and the test is cancelled instead of
  * observing the timeout it asserts. The handle is released when `work` settles:
  * this is a live loop, not a sleep, and it changes nothing the test asserts.
+ *
+ * The deadline is the upper bound: a live handle with no bound turns a
+ * regression into a wedged file that reports nothing. Ten seconds is twice the
+ * adapter's own five-second cancel-ack deadline, so it can only fire on a hang.
  */
 const withLiveHandle = async <T>(work: Promise<T>): Promise<T> => {
   const handle = setInterval(() => undefined, 1_000);
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await work;
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(
+          () => reject(new Error("withLiveHandle: work did not settle within 10000ms")),
+          10_000,
+        );
+      }),
+    ]);
   } finally {
     clearInterval(handle);
+    clearTimeout(deadline);
   }
 };
 
@@ -524,4 +538,151 @@ test("a lost ACP connection emits an error without falsely emitting completion",
     events.map((item) => item.type),
     ["session_started", "session_error"],
   );
+});
+
+const MCP_SERVERS = [
+  {
+    name: "codehaven",
+    command: "node",
+    args: ["/srv/mcp/server.js", "--config", "/srv/mcp/config.json"],
+  },
+];
+
+test("browser ACP tool calls emit structured start and finish without metadata", async () => {
+  const process = fakeProcess();
+  const adapter = createOpenCodeAdapter({
+    process: { launch: async () => process }, platform: "linux",
+    executablePath: "/usr/bin/opencode", fileExists: () => true,
+  });
+  const started = await adapter.start(startInput);
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  process.feed({ jsonrpc: "2.0", method: "session/update", params: { update: {
+    sessionUpdate: "tool_call", title: "browser-use", kind: "execute", toolName: "browser-use", rawInput: { url: "https://secret.test" },
+  } } });
+  process.feed({ jsonrpc: "2.0", method: "session/update", params: { update: {
+    sessionUpdate: "tool_call_update", title: "browser-use", kind: "execute", toolName: "browser-use", status: "completed", rawInput: { url: "https://secret.test" },
+  } } });
+  responds(process, { stopReason: "end_turn" });
+  const events: AgentEvent[] = [];
+  for await (const item of adapter.events(started.value)) events.push(item);
+  assert.deepEqual(events.filter((item) => item.type === "browser_activity").map((item) => item.browserActivity), ["started", "finished"]);
+  assert.equal(JSON.stringify(events).includes("secret.test"), false);
+});
+
+test("overlapping ACP browser calls keep activity until the last call finishes", async () => {
+  const process = fakeProcess();
+  const adapter = createOpenCodeAdapter({
+    process: { launch: async () => process }, platform: "linux",
+    executablePath: "/usr/bin/opencode", fileExists: () => true,
+  });
+  const started = await adapter.start(startInput);
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  const update = (sessionUpdate: string, toolCallId: string, status?: string) => process.feed({
+    jsonrpc: "2.0", method: "session/update", params: { update: {
+      sessionUpdate, toolCallId, title: "browser-use", kind: "execute",
+      ...(status === undefined ? {} : { status }),
+    } },
+  });
+  update("tool_call", "A");
+  update("tool_call", "B");
+  update("tool_call_update", "A", "completed");
+  update("tool_call_update", "B", "completed");
+  responds(process, { stopReason: "end_turn" });
+  const events: AgentEvent[] = [];
+  for await (const item of adapter.events(started.value)) events.push(item);
+  assert.deepEqual(events.filter((item) => item.type === "browser_activity").map((item) => item.browserActivity), ["started", "finished"]);
+});
+
+test("session/new carries the run's MCP servers with a closed environment allowlist", async () => {
+  const process = fakeProcess();
+  const adapter = createOpenCodeAdapter({
+    process: { launch: async () => process },
+    platform: "linux",
+    executablePath: "/usr/bin/opencode",
+    fileExists: () => true,
+    now: () => new Date("2026-10-26T00:00:00.000Z"),
+  });
+  const started = await adapter.start({ ...startInput, mcpServers: MCP_SERVERS });
+  assert.equal(started.ok, true);
+  const newFrame = written(process).find((frame) => frame.method === "session/new");
+  assert.ok(newFrame, "session/new was written");
+  assert.deepEqual((newFrame.params as { mcpServers?: unknown }).mcpServers, [
+    {
+      name: "codehaven",
+      command: "node",
+      args: ["/srv/mcp/server.js", "--config", "/srv/mcp/config.json"],
+      env: [],
+    },
+  ]);
+  if (!started.ok) return;
+  responds(process, { stopReason: "end_turn" });
+  const events: AgentEvent[] = [];
+  for await (const event of adapter.events(started.value)) events.push(event);
+  assert.equal(events.at(-1)?.type, "session_finished");
+});
+
+test("resume carries the run's MCP servers in session/load", async () => {
+  const firstProcess = fakeProcess();
+  const secondProcess = fakeProcess();
+  let launches = 0;
+  const adapter = createOpenCodeAdapter({
+    process: {
+      launch: async () => {
+        launches += 1;
+        return launches === 1 ? firstProcess : secondProcess;
+      },
+    },
+    platform: "linux",
+    executablePath: "/usr/bin/opencode",
+    fileExists: () => true,
+  });
+  const first = await adapter.start(startInput);
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  const resumed = await adapter.start({
+    ...startInput,
+    resume: { fromRunId: first.value.runId },
+    mcpServers: MCP_SERVERS,
+  });
+  assert.equal(resumed.ok, true);
+  const loadFrame = written(secondProcess).find((frame) => frame.method === "session/load");
+  assert.ok(loadFrame, "session/load was written");
+  assert.deepEqual((loadFrame.params as { mcpServers?: unknown }).mcpServers, [
+    {
+      name: "codehaven",
+      command: "node",
+      args: ["/srv/mcp/server.js", "--config", "/srv/mcp/config.json"],
+      env: [],
+    },
+  ]);
+  if (!resumed.ok) return;
+  responds(secondProcess, { stopReason: "end_turn" });
+  const events: AgentEvent[] = [];
+  for await (const event of adapter.events(resumed.value)) events.push(event);
+  assert.equal(events.at(-1)?.type, "session_finished");
+});
+
+test("an invalid MCP server name refuses the start and launches nothing", async () => {
+  const process = fakeProcess();
+  let launches = 0;
+  const adapter = createOpenCodeAdapter({
+    process: {
+      launch: async () => {
+        launches += 1;
+        return process;
+      },
+    },
+    platform: "linux",
+    executablePath: "/usr/bin/opencode",
+    fileExists: () => true,
+  });
+  const result = await adapter.start({
+    ...startInput,
+    mcpServers: [{ name: "a.b", command: "node", args: [] }],
+  });
+  assert.deepEqual(result, { ok: false, reason: "invalid_input" });
+  assert.equal(launches, 0, "no provider process is launched");
+  assert.equal(process.writes.length, 0, "no ACP request is written");
 });

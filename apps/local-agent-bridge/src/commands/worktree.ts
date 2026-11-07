@@ -10,7 +10,6 @@ import {
   laneIdSchema,
   laneWorktreeMetadataSchema,
   parseContract,
-  repoRelativePathSchema,
   sessionIdSchema,
   type WorktreeCreatePayload,
   type WorktreeCreateResult,
@@ -22,6 +21,7 @@ import {
   worktreeRemovePayloadSchema,
 } from "@codehaven/contracts";
 import { GitRecoveryJournal } from "../git-recovery-journal.ts";
+import { diffLane, GitDiffError } from "./git.ts";
 
 export interface GitCommandResult {
   readonly code: number | null;
@@ -92,9 +92,18 @@ const isInside = (root: string, candidate: string): boolean => {
   return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
 };
 
+/**
+ * The one label one lane is known by, and the only place that spelling exists.
+ *
+ * `create` answers with this and `list` reconstructs it from the worktree's
+ * directory name, which is the lane id — so it is the only form that survives a
+ * bridge restart, and it is not caller data. Nothing else may derive a label.
+ */
 const managedLabel = (laneId: string): string => `lane-${laneId.slice(0, 12)}`;
 
 const branchFor = (sessionId: string, laneId: string): string => `codehaven/${sessionId}/${laneId}`;
+
+const DEFAULT_MANAGED_DIRECTORY = path.join(".git", "codehaven", "worktrees");
 
 const parsePorcelain = (
   stdout: string,
@@ -126,6 +135,33 @@ const parsePorcelain = (
   return result;
 };
 
+/**
+ * The managed worktree for one lane, or a refusal.
+ *
+ * Exported so the snapshot manager performs the same lookup `diff` and `remove`
+ * use: one branch check and one copy of `parsePorcelain`'s path normalisation.
+ * A second copy would be the copy that drifts.
+ */
+export const resolveLaneWorktree = async (
+  runner: GitRunner,
+  root: string,
+  sessionId: string,
+  laneId: string,
+  managedDirectoryName: string = DEFAULT_MANAGED_DIRECTORY,
+): Promise<string> => {
+  const managedRoot = path.resolve(root, managedDirectoryName);
+  const target = path.resolve(managedRoot, sessionId, laneId);
+  if (!isInside(root, target) || !isInside(managedRoot, target)) {
+    throw new GitWorktreeError("unsafe_path");
+  }
+  const listed = await runner(["worktree", "list", "--porcelain"], root);
+  if (listed.code !== 0) throw new GitWorktreeError("git_failed");
+  if (parsePorcelain(listed.stdout).get(target)?.branch !== branchFor(sessionId, laneId)) {
+    throw new GitWorktreeError("not_found");
+  }
+  return target;
+};
+
 export class GitWorktreeManager {
   readonly #root: string;
   readonly #runner: GitRunner;
@@ -138,8 +174,7 @@ export class GitWorktreeManager {
     this.#journal =
       options.journal ??
       new GitRecoveryJournal(path.join(this.#root, ".git", "codehaven", "recovery"));
-    this.#managedDirectoryName =
-      options.managedDirectoryName ?? path.join(".git", "codehaven", "worktrees");
+    this.#managedDirectoryName = options.managedDirectoryName ?? DEFAULT_MANAGED_DIRECTORY;
   }
 
   async create(input: WorktreeCreatePayload): Promise<WorktreeCreateResult> {
@@ -201,9 +236,8 @@ export class GitWorktreeManager {
     if (result.code !== 0) throw new GitWorktreeError("git_failed");
     const worktrees: LocalWorktree[] = [];
     for (const entry of parsePorcelain(result.stdout).values()) {
-      const resolved = entry.path;
-      if (!isInside(managedRoot, resolved)) continue;
-      const relative = path.relative(managedRoot, resolved).split(path.sep);
+      if (!isInside(managedRoot, entry.path)) continue;
+      const relative = path.relative(managedRoot, entry.path).split(path.sep);
       const sessionId = relative[0];
       const laneId = relative[1];
       if (relative.length !== 2 || sessionId === undefined || laneId === undefined) continue;
@@ -212,7 +246,7 @@ export class GitWorktreeManager {
       const expectedBranch = branchFor(sessionId, laneId);
       if (entry.branch !== expectedBranch || !gitCommitSchema.safeParse(entry.head).success)
         continue;
-      if (await this.#hasSymlinkBetween(root, resolved)) continue;
+      if (await this.#hasSymlinkBetween(root, entry.path)) continue;
       const metadata = parseContract(laneWorktreeMetadataSchema, {
         label: managedLabel(laneId),
         branch: expectedBranch,
@@ -223,7 +257,7 @@ export class GitWorktreeManager {
         sessionId: sessionId as LocalWorktree["sessionId"],
         laneId: laneId as LocalWorktree["laneId"],
         metadata,
-        path: resolved,
+        path: entry.path,
       });
     }
     return { workspaceId: payload.workspaceId, worktrees };
@@ -280,51 +314,43 @@ export class GitWorktreeManager {
     readonly sessionId: string;
     readonly laneId: string;
     readonly baseCommit: string;
+    readonly headCommit?: string | undefined;
   }): Promise<GitDiffResult> {
     const payload = parseContract(gitDiffPayloadSchema, input);
     const root = await this.#repositoryRoot();
-    await this.#ensureManagedWorktree(root, payload.sessionId, payload.laneId);
-    const target = await this.#target(root, payload.sessionId, payload.laneId, false);
-    const object = await this.#runner(["cat-file", "-e", `${payload.baseCommit}^{commit}`], target);
-    if (object.code !== 0) throw new GitWorktreeError("missing_object");
-    const names = await this.#runner(
-      ["diff", "--name-only", "-z", "--no-renames", payload.baseCommit, "--"],
-      target,
-    );
-    const stats = await this.#runner(
-      ["diff", "--numstat", "--no-renames", payload.baseCommit, "--"],
-      target,
-    );
-    if (names.code !== 0 || stats.code !== 0) throw new GitWorktreeError("git_failed");
-    const changedPaths = names.stdout.split("\0").filter((name) => name !== "");
-    for (const changedPath of changedPaths) {
-      if (!parseContractSafePath(changedPath)) throw new GitWorktreeError("git_failed");
+    // A commit-to-commit diff reads no local state, so nothing is provisioned
+    // and nothing is resolved: `#target` requires the directory to exist, which
+    // is exactly what a snapshot may no longer have.
+    const target =
+      payload.headCommit === undefined
+        ? await this.#ensureManagedWorktree(root, payload.sessionId, payload.laneId).then(() =>
+            this.#target(root, payload.sessionId, payload.laneId, false),
+          )
+        : undefined;
+    try {
+      const lane = await diffLane({
+        runner: this.#runner,
+        root,
+        ...(target === undefined ? {} : { worktree: target }),
+        baseCommit: payload.baseCommit,
+        ...(payload.headCommit === undefined ? {} : { headCommit: payload.headCommit }),
+      });
+      return {
+        workspaceId: payload.workspaceId,
+        sessionId: payload.sessionId,
+        laneId: payload.laneId,
+        baseCommit: payload.baseCommit,
+        changedPaths: lane.changedPaths,
+        fileCount: lane.fileCount,
+        insertions: lane.insertions,
+        deletions: lane.deletions,
+        binaryFiles: lane.binaryFiles,
+        resultCode: "ok",
+      };
+    } catch (error) {
+      if (error instanceof GitDiffError) throw new GitWorktreeError(error.code);
+      throw error;
     }
-    let insertions = 0;
-    let deletions = 0;
-    let binaryFiles = 0;
-    for (const line of stats.stdout.split("\n").filter((value) => value !== "")) {
-      const fields = line.split("\t");
-      if (fields.length < 3) throw new GitWorktreeError("git_failed");
-      if (fields[0] === "-" || fields[1] === "-") {
-        binaryFiles += 1;
-      } else {
-        insertions += Number.parseInt(fields[0] ?? "", 10);
-        deletions += Number.parseInt(fields[1] ?? "", 10);
-      }
-    }
-    return {
-      workspaceId: payload.workspaceId,
-      sessionId: payload.sessionId,
-      laneId: payload.laneId,
-      baseCommit: payload.baseCommit,
-      changedPaths: changedPaths as GitDiffResult["changedPaths"],
-      fileCount: changedPaths.length,
-      insertions,
-      deletions,
-      binaryFiles,
-      resultCode: "ok",
-    };
   }
 
   async #repositoryRoot(): Promise<string> {
@@ -427,9 +453,7 @@ export class GitWorktreeManager {
   }
 
   async #ensureManagedWorktree(root: string, sessionId: string, laneId: string): Promise<void> {
-    const target = await this.#target(root, sessionId, laneId, false);
-    const entry = await this.#findWorktree(root, target);
-    if (entry?.branch !== branchFor(sessionId, laneId)) throw new GitWorktreeError("not_found");
+    await resolveLaneWorktree(this.#runner, root, sessionId, laneId, this.#managedDirectoryName);
   }
 
   async #record(
@@ -456,8 +480,11 @@ export class GitWorktreeManager {
     target: string,
     branch: string,
   ): WorktreeCreateResult {
+    // Derived, never echoed: this is the same `managedLabel` the post-hoc
+    // `list` answers with, so the two ends of one lane agree without anyone
+    // keeping them in agreement.
     const metadata: LaneWorktreeMetadata = parseContract(laneWorktreeMetadataSchema, {
-      label: input.label,
+      label: managedLabel(input.laneId),
       branch,
       baseCommit: input.baseCommit,
       state: "ready",
@@ -472,10 +499,6 @@ export class GitWorktreeManager {
     };
   }
 }
-
-const parseContractSafePath = (value: string): boolean => {
-  return repoRelativePathSchema.safeParse(value).success;
-};
 
 export const createGitWorktreeManager = (options: WorktreeManagerOptions): GitWorktreeManager =>
   new GitWorktreeManager(options);

@@ -1,47 +1,70 @@
-# Frontend Style in the VS Code Workbench
+# Frontend Style System
 
-This repository is primarily the Visual Studio Code source tree (with a small `apps/` and `packages/` backend). The frontend styling system lives entirely under `vscode/src/vs` and follows VS Code's established workbench conventions.
+## What is used
 
-## Approach and Tools
+The Codehaven frontend (the `design/studio` app and the `apps/web` wrapper) is styled with **Tailwind CSS v4** (`tailwindcss@4.3.3`, `@tailwindcss/vite@4.3.3`) running under Vite, plus `clsx` + `tailwind-merge` for class composition. The visual language is a **dark-only IDE-style theme** built on CSS custom properties (tokens) declared in `design/studio/src/styles.css` inside a Tailwind `@theme` block. A small set of shadcn/ui primitives lives under `design/studio/src/components/shadcn/`.
 
-- **Plain CSS** — all UI styles are written as `.css` files; no Tailwind, PostCSS, Sass/SCSS preprocessing for the app itself (the repo only ships SCSS syntax support as an extension).
-- **No component library or design-system framework** — components are hand-written DOM widgets under `src/vs/base/browser/ui`, `src/vs/editor/browser`, and `src/vs/workbench/contrib`; each owns its own stylesheet colocated next to its JS module.
-- **Design tokens via CSS custom properties** — the workbench exposes theme variables such as `--monaco-monospace-font`, `--vs-*`, `--workbench-*`, and `--monaco-*` which components consume rather than hard-coding colors, fonts, spacing, radii, stroke widths, etc.
-- **Stylelint-based lint pipeline** (`vscode/build/stylelint.ts`) replaces plain stylelint with a custom Node stream that enforces VS Code-specific rules.
+There is no light theme, no CSS-in-JS library, no Sass/Less pipeline, and no responsive breakpoint framework — breakpoints are expressed directly through Tailwind utilities.
 
-## Key Files
+## Key files
 
-| File | Role |
-|---|---|
-| `vscode/src/vs/platform/theme/common/theme.ts` | Defines `ColorScheme` (`dark`, `light`, `hcDark`, `hcLight`) and `ThemeTypeSelector` (`vs`, `vs-dark`, `hc-black`, `hc-light`) — the four selector classes applied to the document root |
-| `vscode/src/vs/workbench/services/themes/common/themeExtensionPoints.ts` | Registers the `themes`, `iconThemes`, `productIconThemes` extension points and their JSON schemas for color/icon/product-icon themes |
-| `vscode/build/stylelint.ts` | Custom Gulp-stylelint task enforcing variable-name, layer-scoping, selector-performance, and design-token rules |
-| `vscode/src/vs/sessions/browser/parts/media/titlebarpart.css` | Representative of the new `sessions` design-system area under `src/vs/sessions` |
-| `vscode/src/vs/base/browser/ui/*/style.css` | Core widget styles (buttons, dialogs, lists, dropdowns, etc.) |
+- `docs/design/design-system.md` — the authoritative design contract: every colour, radius, spacing value, type scale, component spec and contrast rationale.
+- `design/studio/src/styles.css` — root stylesheet; declares all `@theme` tokens (`--color-ink-*`, `--color-fg*`, `--color-line*`, `--color-danger/success/warning`, `--radius-*`, fonts), imports the compatibility layer, and defines global chrome (brand gradient panel, focus rings, scrollbars, reduced-motion).
+- `design/studio/src/system/compat.css` — loaded before any Tailwind rules so unlayered CSS outranks Tailwind utilities (documented in the file's comment).
+- `design/studio/src/lib/cn.ts` — single `cn(...)` helper that wraps `clsx` + `tailwind-merge`; this is the only place components compose className props.
+- `design/studio/vite.config.ts` — registers `@tailwindcss/vite` plugin; also aliases `"@studio"` to the sibling `design/studio/src` so `apps/web` can import the studio source directly.
+- `apps/web/vite.config.ts` — re-enables `tailwindcss()` for the product entry, dedupes `react`/`react-dom` against the studio's own copy, and allows serving files from outside its root.
+- `design/studio/src/components/shadcn/` — shadcn/ui primitives (e.g. `tooltip.tsx`) adapted to the token system via `cn`.
 
-## Architecture and Conventions
+## Architecture and conventions
 
-1. **Four root selectors drive themes.** `theme.ts` exports `ThemeTypeSelector.VS = 'vs'`, `VS_DARK = 'vs-dark'`, `HC_BLACK = 'hc-black'`, `HC_LIGHT = 'hc-light'`. Themes register against these via the `uiTheme` property in `themeExtensionPoints.ts`.
-2. **Layer scoping via `.monaco-workbench`.** The class `.monaco-workbench` is intentionally scoped: it may only appear in selectors under `src/vs/workbench`; files under `src/vs/{base,platform,editor}` are forbidden from using it (enforced by the stylelint layer checker).
-3. **Design-system area `src/vs/sessions`.** Styles under this path are where new cross-cutting visual tokens live. The stylelint runs design-token suggestion checks on this subtree by default and can be widened via the `designTokensEverywhere` flag.
-4. **Component-owned stylesheets.** Each browser widget directory (`actionbar`, `button`, `dialog`, `dropdown`, `list`, `tree`, …) ships a sibling `.css` file consumed by the corresponding TS module.
-5. **CSS custom properties over magic values.** Components reference `var(--monaco-*/*, --vs-*/*, --workbench-*)` tokens instead of literal hex values; token names are validated against `build/lib/stylelint/vscode-known-variables.json`.
-6. **Performance guards baked into the linter:**
-   - Root-anchored `:has()` selectors on `body/html/:root/.monaco-workbench` are rejected because they cause workbench-wide style invalidation on every DOM mutation (see microsoft/vscode#324985); the rule says "Toggle a class from code instead".
-   - Class attribute substring selectors (e.g. `[class*="foo"]`) in production CSS are rejected for the same reason — use a stable marker class.
-7. **Extension-scoped isolation.** CSS under `extensions/` is treated differently: unknown-variable checks are skipped there since extensions define their own tokens.
+### Token-first, no inline hex
 
-## Enforced Rules (from `vscode/build/stylelint.ts`)
+The design system document states explicitly: *"Every colour, size and radius below is a token that exists in `apps/web/src/styles/app.css`. If a page needs a value that is not here, the value is wrong or the token is missing — do not inline a hex."* The same rule is enforced at the code level by declaring every token in `@theme` in `styles.css`: colors are exposed as `--color-ink-*`, `--color-fg*`, `--color-line*`, `--color-danger/success/warning`, `--color-violet-*`, and radii as `--radius-xs/sm/md/lg/xl`. Components use them as Tailwind utilities like `bg-ink-850`, `text-fg-4`, `border-line`, `rounded-[16px]`.
 
-- Unknown CSS custom-property variables in `src/vs/**` are reported as errors; valid names must be added to `build/lib/stylelint/vscode-known-variables.json`.
-- `.monaco-workbench` may not be used in `src/vs/{base,platform,editor}/**` — only `src/vs/workbench/**` owns it.
-- Root-anchored `:has()` on `body/html/:root/.monaco-workbench` is an error.
-- Class attribute substring selectors in production CSS (patterned by `^(?:src[\/\\]vs|extensions)[\/\\]`) are errors; tests under `test|test-data|testData` are exempt.
-- Design-token suggestions (codicon font sizes, `font-size`/`weight`/`radius`/`spacing`/`stroke` tokens, deprecated tokens) run advisory-only and do not fail the build.
+### Dark-only palette
 
-## Constraints and Observations
+The design system codifies five principles, the most visible being **dark only**: there is no light theme, no theme toggle, and no conditional theme switch. All surfaces (`--color-ink-950` through `--color-ink-770`) and text scales (`--color-fg` → `--color-fg-4`) are dark. The only accent is violet (`#8b5f6` / `--color-violet-500`), which appears in gradients, focus rings, active states and status dots — nowhere else.
 
-- No Tailwind, PostCSS, Sass, or other preprocessor is configured for the workbench; CSS is authored directly.
-- There is no shared `tailwind.config.*`, `postcss.config.*`, or `*.scss` processing pipeline for the app code.
-- Responsive behavior is achieved through standard CSS media queries inside the per-component CSS files rather than a breakpoint utility system.
-- Dark/light/high-contrast variants are expressed by applying one of the four root selector classes defined in `ThemeTypeSelector`; component CSS toggles are typically driven by `prefers-color-scheme` or by runtime class changes rather than separate theme files.
+### Class composition pattern
+
+Every component accepts an optional `className` prop and composes it through `cn(...)`. This lets callers override default utilities while keeping Tailwind's conflict resolution via `tailwind-merge`. Examples:
+
+- `Button.tsx`, `Field.tsx`, `Stepper.tsx`, `Badge.tsx`, `Alert.tsx`, `FlowButton.tsx` all follow this shape.
+- Layouts (`IdeShell.tsx`, `SettingsShell.tsx`) and pages (`Dashboard.tsx`, `Members.tsx`, `IncomingChanges.tsx`) compose their own base classes and accept overrides.
+
+### Component structure
+
+Reusable UI pieces live in `design/studio/src/ui/` (Button, Field, Badge, Alert, Wordmark, Stepper, notification-card, CodeInput, charts). Shared shadcn primitives live in `design/studio/src/components/shadcn/` and are re-exported through `src/ui`. Pages live in `design/studio/src/pages/`, layouts in `design/studio/src/layouts/`.
+
+### Global chrome
+
+`styles.css` defines non-component chrome once:
+
+- `.brand-panel` — the split-screen gradient with bloom + SVG noise grain (`feTurbulence` at `opacity: 0.16`, `mix-blend-mode: overlay`).
+- `.ring-focus` / `.ring-focus-light` — focus-visible ring with a gap (2px card-colour stroke + 4px violet stroke) so it is visible on any surface.
+- `.card-shadow` / `.pop-shadow` — the two elevation tokens from the design system.
+- Global thin dark scrollbars (`scrollbar-width: thin`, `-webkit-scrollbar-thumb` with transparent border).
+- `prefers-reduced-motion` kills all animations/transitions to 1ms.
+
+### Responsive strategy
+
+No media-query breakpoints are defined in the style system. Responsiveness is done via Tailwind utility prefixes (e.g. `md:`, `lg:`) applied inline in JSX. The only layout-specific minimum width is the collaboration graph canvas (`min-width: 980px`, `min-height: 920px`) which switches between an SVG spatial view and a stacked node list on narrow screens (documented in the comment).
+
+### Build plumbing
+
+The studio is an npm project sitting outside the pnpm workspace (`design/studio/package.json`); `apps/web` imports it via the `@studio` alias. Both projects run Tailwind through `@tailwindcss/vite` (no PostCSS config file is needed in v4). `tailwind-merge@3.7.0` is a dependency of the studio lockfile and is consumed exclusively through `cn.ts`.
+
+## Conventions and constraints
+
+| Rule | Evidence |
+|------|----------|
+| Do not inline hex values for colours, spacing or radii — go through tokens declared in the design system and exposed via `@theme`. | `docs/design/design-system.md`: "If a page needs a value that is not here, the value is wrong or the token is missing — do not inline a hex." Tokens are declared in `design/studio/src/styles.css` `@theme`. |
+| Use only the dark palette defined in the design system; there is no light theme. | `docs/design/design-system.md` principle 5: "Dark only. There is no light theme." No `prefers-color-scheme` overrides exist in the style tree. |
+| Violet is the sole accent colour. | `docs/design/design-system.md` principle 1: "One accent. Violet appears in the gradient and in focus/active states. Nowhere else." |
+| Compose component classNames through `cn(...)` from `src/lib/cn.ts`. | Every component in `src/ui/*` and `src/pages/*` calls `cn(...)`; `cn.ts` is the only definition. |
+| Focus-visible uses the gap-ring pattern (`2px` card-colour stroke + `4px` violet stroke). | `styles.css` `.ring-focus` / `.ring-focus-light`; design system specifies the same ring formula. |
+| Minimum font size is 11px; maximum weight is 600 (never 700). | `docs/design/design-system.md` Type section: "Never go below 11px. Never use `font-weight: 700` — 600 is the heaviest weight in the system." |
+| Only two elevation shadows are allowed: card and pop. | Design system section 5 defines exactly `--shadow-card` and `--shadow-pop`; CSS classes mirror these names. |
+| Brand gradient + SVG noise grain is implemented as one element with three layers (radial bloom, linear gradient, `::after` noise). | `styles.css` `.brand-panel` and its `::after`; design system describes the same three-layer approach. |
+| The studio source is the single source of truth; `apps/web` imports it rather than duplicating assets. | `apps/web/vite.config.ts` comments: "One copy of each surface means the screenshot in the design review and the page in production cannot drift apart." |

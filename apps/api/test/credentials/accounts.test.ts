@@ -14,6 +14,7 @@ import {
 } from "../../src/credentials/accounts.ts";
 import { createRecordingEmailPort, normalizeEmail } from "../../src/credentials/email.ts";
 import { createArgon2Hasher } from "../../src/credentials/password.ts";
+import { createRateLimiter, type RateLimiter } from "../../src/ratelimit.ts";
 
 const HMAC_KEY = "unit-test-otp-hmac-key";
 const START = new Date("2026-01-01T00:00:00.000Z");
@@ -21,7 +22,7 @@ const PASSWORD = "correct horse battery";
 const NEW_PASSWORD = "a brand new password";
 const WRONG_PASSWORD = "definitely the wrong one";
 
-const setup = () => {
+const setup = (options?: { readonly rateLimiter?: RateLimiter }) => {
   let clock = new Date(START);
   let counter = 0;
   const nextId = (): string => {
@@ -46,6 +47,7 @@ const setup = () => {
     now: () => clock,
     hmacKey: HMAC_KEY,
     nextUserId,
+    ...(options?.rateLimiter === undefined ? {} : { rateLimiter: options.rateLimiter }),
     // The progressive delay is observed, not slept: the test asserts
     // the requested durations instead of waiting them out.
     sleep: async (ms) => {
@@ -300,6 +302,35 @@ test("the progressive delay is bounded and grows with failures", async () => {
   // first failure waits one step, the second two, the third three.
   assert.deepEqual(fx.sleeps, [250, 500, 750]);
   assert.ok(fx.sleeps.every((ms) => ms > 0 && ms <= SIGN_IN_DELAY_MAX_MS));
+});
+
+test("a flood against a known email cannot throttle the owner's own sign-in", async () => {
+  // The self-lockout fix: the budget is `(email, address)`, not email alone. A
+  // flood burns only the flood's own bucket; the account owner, arriving from a
+  // different address, still signs in. Keyed on email alone, the owner's
+  // request would land in the exhausted bucket and be rejected — this test fails
+  // pre-fix and passes post-fix.
+  const limiter = createRateLimiter({ windowMs: 15 * 60 * 1000, limit: 2, now: () => 0 });
+  const fx = setup({ rateLimiter: limiter });
+  await registerVerified(fx, "owner@example.com");
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    assert.deepEqual(
+      await fx.service.signIn({
+        email: "owner@example.com",
+        password: WRONG_PASSWORD,
+        address: "9.9.9.9",
+      }),
+      { status: "rejected", code: "invalid-credentials" },
+    );
+  }
+
+  const signedIn = await fx.service.signIn({
+    email: "owner@example.com",
+    password: PASSWORD,
+    address: "1.1.1.1",
+  });
+  assert.ok(signedIn.status === "ok");
 });
 
 test("password reset consumes the challenge and changes the hash", async () => {

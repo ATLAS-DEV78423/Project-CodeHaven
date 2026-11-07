@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { type AgentEvent, agentEventSchema } from "@codehaven/contracts";
 import { createClaudeAdapter, resolveClaudeExecutable } from "../src/claude.ts";
@@ -173,8 +177,6 @@ test("a documented stream maps to normalized events and never carries transcript
       "--verbose",
       "--permission-mode",
       "acceptEdits",
-      "--permission-prompts",
-      "none",
       "approved memory instructions",
     ],
     cwd: "/workspace",
@@ -259,6 +261,49 @@ test("a documented stream maps to normalized events and never carries transcript
     assert.equal(serialized.includes(secret), false, `${secret} never travels`);
   }
   assert.equal(started.value.runId.includes("provider-secret-session-id"), false);
+});
+
+test("a retrying provider is a status fact, not silence", async () => {
+  const process = fakeProcess();
+  const { adapter } = harness(process);
+  const started = await adapter.start(startInput);
+  if (!started.ok) throw new Error("the run must start");
+  process.frame(INIT);
+  // A retry is the difference between "waiting" and "hung": the envelope is a
+  // documented status frame, so it is stated and its `error` text is not.
+  process.frame({
+    type: "system",
+    subtype: "api_retry",
+    attempt: 3,
+    max_retries: 10,
+    retry_delay_ms: 2026,
+    error: "private upstream text",
+    session_id: "provider-secret-session-id",
+  });
+  // The counters are optional in the documented envelope; without them the fact
+  // is still stated, and no number is invented.
+  process.frame({ type: "system", subtype: "api_retry" });
+  process.frame(RESULT_SUCCESS);
+
+  const events = await collect(adapter.events(started.value));
+  for (const item of events) agentEventSchema.parse(item);
+  assert.deepEqual(events, [
+    { type: "session_started", agentState: "running", occurredAt: AT },
+    {
+      type: "status_changed",
+      agentState: "running",
+      occurredAt: AT,
+      detail: "the provider is retrying (attempt 3 of 10)",
+    },
+    {
+      type: "status_changed",
+      agentState: "running",
+      occurredAt: AT,
+      detail: "the provider is retrying",
+    },
+    { type: "session_finished", agentState: "completed", occurredAt: AT },
+  ]);
+  assert.equal(JSON.stringify(events).includes("private upstream text"), false);
 });
 
 test("an error result is a provider-reported failure, then a finish", async () => {
@@ -432,8 +477,6 @@ test("resume passes the provider's session id and refuses what it cannot resume"
     "--verbose",
     "--permission-mode",
     "acceptEdits",
-    "--permission-prompts",
-    "none",
     "--model",
     "claude-sonnet-5",
     "--resume",
@@ -508,4 +551,189 @@ test("a rejected stdin close does not fail the start", async () => {
   assert.equal(started.ok, true);
   assert.equal(process.calls.filter((call) => call === "endInput").length, 1);
   process.end();
+});
+
+test("Claude browser tool use emits start and matching result emits finish", async () => {
+  const process = fakeProcess();
+  const { adapter } = harness(process);
+  const started = await adapter.start(startInput);
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  process.frame({ type: "assistant", message: { content: [{
+    type: "tool_use", id: "browser-call-1", name: "mcp__browser_use__open", input: { url: "https://private.test" },
+  }, {
+    type: "tool_use", id: "build-call-1", name: "Bash", input: { command: "npm run build" },
+  }] } });
+  process.frame({ type: "user", message: { content: [{
+    type: "tool_result", tool_use_id: "browser-call-1", content: "private page text",
+  }] } });
+  process.frame(RESULT_SUCCESS);
+  const events = await collect(adapter.events(started.value));
+  assert.deepEqual(events.filter((item) => item.type === "browser_activity").map((item) => item.browserActivity), ["started", "finished"]);
+  assert.equal(JSON.stringify(events).includes("private"), false);
+});
+
+test("overlapping Claude browser tools stay active until the last result", async () => {
+  const process = fakeProcess();
+  const { adapter } = harness(process);
+  const started = await adapter.start(startInput);
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  process.frame({ type: "assistant", message: { content: [
+    { type: "tool_use", id: "browser-A", name: "mcp__browser_use__open", input: {} },
+    { type: "tool_use", id: "browser-B", name: "mcp__browser_use__open", input: {} },
+  ] } });
+  process.frame({ type: "user", message: { content: [
+    { type: "tool_result", tool_use_id: "browser-A", content: "" },
+  ] } });
+  process.frame({ type: "user", message: { content: [
+    { type: "tool_result", tool_use_id: "browser-B", content: "" },
+  ] } });
+  process.frame(RESULT_SUCCESS);
+  const events = await collect(adapter.events(started.value));
+  assert.deepEqual(events.filter((item) => item.type === "browser_activity").map((item) => item.browserActivity), ["started", "finished"]);
+});
+
+test("Claude reports browser activity and file changes from one assistant message", async () => {
+  const process = fakeProcess();
+  const { adapter } = harness(process);
+  const started = await adapter.start(startInput);
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  process.frame({ type: "assistant", message: { content: [
+    { type: "tool_use", id: "browser-call-mixed", name: "mcp__browser_use__open", input: { url: "https://private.test" } },
+    { type: "tool_use", id: "write-call-mixed", name: "Write", input: { file_path: "/workspace/src/changed.ts", content: "private file text" } },
+  ] } });
+  process.frame(RESULT_SUCCESS);
+  const events = await collect(adapter.events(started.value));
+  assert.deepEqual(events.filter((item) => item.type === "browser_activity").map((item) => item.browserActivity), ["started"]);
+  assert.deepEqual(events.filter((item) => item.type === "files_changed").flatMap((item) => item.changedPaths ?? []), ["src/changed.ts"]);
+  assert.equal(events.filter((item) => item.type === "progress_summary").length, 0);
+  const serialized = JSON.stringify(events);
+  for (const secret of ["private.test", "private file text", "browser-call-mixed"]) {
+    assert.equal(serialized.includes(secret), false);
+  }
+});
+
+const MCP_SERVERS = [
+  {
+    name: "codehaven",
+    command: "node",
+    args: ["/srv/mcp/server.js", "--config", "/srv/mcp/config.json"],
+  },
+];
+
+/** A throwaway root the adapter writes its per-run config under. */
+const withTempRoot = async (work: (root: string) => Promise<void>): Promise<void> => {
+  const root = await mkdtemp(join(tmpdir(), "codehaven-claude-test-"));
+  try {
+    await work(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+};
+
+/** An adapter whose MCP config root is the test's own temporary directory. */
+const mcpHarness = (process: FakeProcess, mcpConfigRoot: string) => {
+  const launches: AgentProcessLaunch[] = [];
+  const adapter = createClaudeAdapter({
+    process: {
+      launch: async (launch) => {
+        launches.push({ ...launch, args: [...launch.args], env: { ...launch.env } });
+        return process;
+      },
+    },
+    platform: "linux",
+    executablePath: "/usr/local/bin/claude",
+    fileExists: () => true,
+    detectionCwd: "/workspace",
+    now: () => new Date(AT),
+    mcpConfigRoot,
+  });
+  return { adapter, launches };
+};
+
+test("a run with MCP servers writes a per-run config and passes --mcp-config", async () => {
+  await withTempRoot(async (root) => {
+    const process = fakeProcess();
+    const { adapter, launches } = mcpHarness(process, root);
+    const started = await adapter.start({ ...startInput, mcpServers: MCP_SERVERS });
+    assert.equal(started.ok, true);
+    if (!started.ok) return;
+
+    const args = launches[0]?.args ?? [];
+    const flagIndex = args.indexOf("--mcp-config");
+    assert.ok(flagIndex >= 0, "--mcp-config is present in argv");
+    const configPath: string = args[flagIndex + 1] ?? "";
+    assert.notEqual(configPath, "", "the config path is an argument");
+    const configDir = dirname(configPath);
+
+    // A fresh per-run directory under the configured root — never the person's
+    // home or `.claude` configuration directory.
+    assert.ok(configDir.startsWith(root), "the config directory is under mcpConfigRoot");
+    assert.match(basename(configDir), /^codehaven-claude-mcp-/, "a fresh per-run directory");
+    assert.equal(
+      configPath.startsWith(join(homedir(), ".claude")),
+      false,
+      "nothing is written into ~/.claude",
+    );
+    assert.equal(
+      configPath.split(/[\\/]/).includes(".claude"),
+      false,
+      "no .claude path segment is used",
+    );
+
+    const raw = await readFile(configPath, "utf8");
+    const config = JSON.parse(raw) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    assert.deepEqual(config, {
+      mcpServers: {
+        codehaven: {
+          command: "node",
+          args: ["/srv/mcp/server.js", "--config", "/srv/mcp/config.json"],
+        },
+      },
+    });
+    assert.equal(raw.includes("token"), false, "no token travels in the config file");
+    assert.deepEqual(Object.keys(config.mcpServers.codehaven ?? {}).sort(), ["args", "command"]);
+    assert.equal(
+      (await readdir(configDir)).includes("mcp.json"),
+      true,
+      "the file exists while the run is live",
+    );
+
+    await adapter.stop({ run: started.value });
+    assert.equal(
+      existsSync(configDir),
+      false,
+      "the per-run directory is removed when the run ends",
+    );
+  });
+});
+
+test("an invalid MCP server name refuses the start and writes no config", async () => {
+  await withTempRoot(async (root) => {
+    const process = fakeProcess();
+    const { adapter, launches } = mcpHarness(process, root);
+    const result = await adapter.start({
+      ...startInput,
+      mcpServers: [{ name: "a.b", command: "node", args: [] }],
+    });
+    assert.deepEqual(result, { ok: false, reason: "invalid_input" });
+    assert.equal(launches.length, 0, "no provider process is launched");
+    assert.deepEqual(await readdir(root), [], "no per-run directory is created");
+  });
+});
+
+test("an MCP config root that cannot be written refuses the start", async () => {
+  await withTempRoot(async (root) => {
+    const blocker = join(root, "not-a-directory");
+    await writeFile(blocker, "x", "utf8");
+    const process = fakeProcess();
+    const { adapter, launches } = mcpHarness(process, blocker);
+    const result = await adapter.start({ ...startInput, mcpServers: MCP_SERVERS });
+    assert.deepEqual(result, { ok: false, reason: "invalid_input" });
+    assert.equal(launches.length, 0, "no provider process is launched");
+  });
 });

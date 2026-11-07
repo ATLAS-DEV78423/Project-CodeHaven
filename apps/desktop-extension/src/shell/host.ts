@@ -1,5 +1,6 @@
 import type { ContextPreviewPresentation } from "../session/context-preview.ts";
 import type { SecretStore } from "../session/credential.ts";
+import type { IncomingChangesPresentation } from "../session/incoming-changes.ts";
 import type { LaunchApprovalPresentation } from "../session/launch-approval.ts";
 import type { MissionControlPresentation } from "../session/mission-control.ts";
 import type { ExclusionStore } from "./exclusions.ts";
@@ -8,6 +9,7 @@ import type { ShellViewItem, StatusBarPresentation } from "./model.ts";
 export type {
   ContextPreviewPresentation,
   ExclusionStore,
+  IncomingChangesPresentation,
   MissionControlPresentation,
   ShellViewItem,
   StatusBarPresentation,
@@ -86,6 +88,19 @@ export interface ShellHost {
   setContextPreview(presentation: ContextPreviewPresentation): void;
   /** Brings the context preview view into focus. */
   revealContextPreview(): void;
+  /**
+   * Paints the incoming-changes view: what other lanes have published, what each
+   * one changes, and which of them this machine can apply.
+   *
+   * A fourth surface for the same reason the other two are separate ones: its
+   * rows are another person's work, and folding them into Mission Control would
+   * put "what is happening in this session" and "what is waiting for me" in one
+   * scroll. Required now that the view is contributed: a host that cannot paint
+   * it cannot run the shell.
+   */
+  setIncomingChanges(presentation: IncomingChangesPresentation): void;
+  /** Brings the incoming-changes view into focus. */
+  revealIncomingChanges(): void;
   /** Shows an information message. */
   showInformation(message: string): void;
   /** Shows a warning message. */

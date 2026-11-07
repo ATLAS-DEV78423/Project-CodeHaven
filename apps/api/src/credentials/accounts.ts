@@ -41,7 +41,7 @@ export const isAcceptablePassword = (password: string): boolean =>
 /** The one shape of a deliverable address; everything else is `invalid-email`. */
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Sign-in throttling: one fixed window per normalized email. */
+/** Sign-in throttling: one fixed window per `(email, source address)`. */
 export const SIGN_IN_RATE_LIMIT = {
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -97,6 +97,16 @@ export type VerifyEmailResult =
 export type SignInInput = {
   readonly email: string;
   readonly password: string;
+  /**
+   * The connection's source address, when the caller has one.
+   *
+   * It scopes the sign-in throttle to `(email, address)`, so a flood aimed at a
+   * known address fills that flood's own budget and not the account owner's —
+   * an attacker cannot throttle a real user out of their own sign-in. Absent
+   * (a caller with no connection, e.g. the seed), the throttle keys on the email
+   * alone, which is the previous behavior.
+   */
+  readonly address?: string;
 };
 
 /**
@@ -144,10 +154,35 @@ export type ResetResult =
   | { readonly status: "ok" }
   | { readonly status: "rejected"; readonly code: "invalid-credentials" };
 
+export type FederateInput = {
+  readonly email: string;
+};
+
+/**
+ * The federated sign-in's answer.
+ *
+ * `created` says an account was made here; `existing` says it was already a
+ * federated account coming back. Both are the same outcome for the caller — a
+ * session — and are distinguished only so a test can tell them apart.
+ */
+export type FederateResult =
+  | { readonly status: "ok"; readonly account: StoredAccount; readonly created: boolean }
+  | { readonly status: "rejected"; readonly code: "invalid-email" | "credential-exists" };
+
 export type AccountService = {
   readonly register: (input: RegisterInput) => Promise<RegisterResult>;
   readonly verifyEmail: (input: VerifyEmailInput) => Promise<VerifyEmailResult>;
   readonly signIn: (input: SignInInput) => Promise<SignInResult>;
+  /**
+   * A session on the assertion of a trusted peer that a provider confirmed the
+   * address (ADR-0010).
+   *
+   * `credential-exists` is the case that makes this safe: a federated sign-in
+   * may never land in an account someone else already holds a password for,
+   * because that is how a pre-registered address becomes a takeover. The route
+   * turns it into `conflict` and the page says "sign in with your password".
+   */
+  readonly federate: (input: FederateInput) => Promise<FederateResult>;
   readonly requestPasswordReset: (
     input: RequestPasswordResetInput,
   ) => Promise<RequestPasswordResetResult>;
@@ -268,8 +303,13 @@ export const createAccountService = (options: AccountServiceOptions): AccountSer
 
   const signIn: AccountService["signIn"] = async (input) => {
     const normalizedEmail = normalizeEmail(input.email);
-    if (!rateLimiter.check(normalizedEmail)) {
-      // Over the per-email limit: the same refusal, after the same
+    // The budget is scoped by source address when one is known, so exhausting
+    // it against a known email denies the attacker's own address and leaves the
+    // account owner's separate budget intact.
+    const throttleKey =
+      input.address === undefined ? normalizedEmail : `${normalizedEmail} ${input.address}`;
+    if (!rateLimiter.check(throttleKey)) {
+      // Over the limit for this address: the same refusal, after the same
       // bounded delay, so throttling is indistinguishable from a wrong
       // password to anyone timing responses.
       await sleep(signInDelayMs(SIGN_IN_LOCK_AFTER_FAILURES));
@@ -316,6 +356,49 @@ export const createAccountService = (options: AccountServiceOptions): AccountSer
     // the maximum for the life of the credential.
     await credentials.clearFailedAttempts(account.userId, now().toISOString());
     return { status: "ok", account };
+  };
+
+  /**
+   * A session for an address a provider has already confirmed.
+   *
+   * The whole rule is three cases, and the third is the one that makes this
+   * safe to expose at all: an account that already holds a password is refused,
+   * because a federated sign-in must never land in an account somebody else
+   * controls. Everything else follows from "the provider proved the address":
+   * there is no challenge to issue and nothing left to verify.
+   *
+   * No credential is written for a created account, deliberately. It is the
+   * only kind of account that can be entered this way a second time, so a
+   * password sign-in for it has no way in — which is the honest consequence of
+   * never having chosen a password.
+   */
+  const federate: AccountService["federate"] = async (input) => {
+    const normalizedEmail = normalizeEmail(input.email);
+    if (!EMAIL_PATTERN.test(normalizedEmail)) {
+      return { status: "rejected", code: "invalid-email" };
+    }
+    const at = now().toISOString();
+    const existing = await accounts.findByNormalizedEmail(normalizedEmail);
+    if (existing === undefined) {
+      const account = await accounts.createAccount({
+        userId: nextUserId(),
+        normalizedEmail,
+        at,
+      });
+      // Verified on creation: the provider's confirmation is the proof a
+      // six-digit code would otherwise have carried.
+      const verified = await accounts.markEmailVerified(account.userId, at);
+      return { status: "ok", account: verified, created: true };
+    }
+    const credential = await credentials.findCredential(existing.userId);
+    if (credential !== undefined) {
+      return { status: "rejected", code: "credential-exists" };
+    }
+    const verified =
+      existing.emailVerifiedAt === undefined
+        ? await accounts.markEmailVerified(existing.userId, at)
+        : existing;
+    return { status: "ok", account: verified, created: false };
   };
 
   const requestPasswordReset: AccountService["requestPasswordReset"] = async (input) => {
@@ -375,5 +458,5 @@ export const createAccountService = (options: AccountServiceOptions): AccountSer
     return { status: "ok" };
   };
 
-  return { register, verifyEmail, signIn, requestPasswordReset, resetPassword };
+  return { register, verifyEmail, signIn, federate, requestPasswordReset, resetPassword };
 };

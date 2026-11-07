@@ -15,12 +15,15 @@ import type {
   MembershipPort,
   MembershipWritePort,
   MemoryPort,
+  MessagePort,
+  NotificationPort,
   PlanPort,
   PresencePort,
   PresencePorts,
   RepositoryLinkPort,
   SessionPort,
   SessionPorts,
+  SnapshotPort,
   StoredDevice,
   StoredMembership,
   TokenPort,
@@ -33,9 +36,12 @@ import { createPostgresCredentialPorts } from "./postgres-credentials.ts";
 import { createPostgresInvitationPorts } from "./postgres-invitations.ts";
 import { createPostgresLaneEventPort } from "./postgres-lane-events.ts";
 import { createPostgresMemoryPort } from "./postgres-memory-fabric.ts";
+import { createPostgresMessagePort } from "./postgres-messages.ts";
+import { createPostgresNotificationPort } from "./postgres-notifications.ts";
 import { createPostgresPlanPort } from "./postgres-plan.ts";
 import { createPostgresPresencePort } from "./postgres-presence.ts";
 import { createPostgresSessionPorts } from "./postgres-sessions.ts";
+import { createPostgresSnapshotPort } from "./postgres-snapshots.ts";
 import { createPostgresWorkspacePort } from "./postgres-workspaces.ts";
 
 /**
@@ -136,6 +142,12 @@ export type PostgresPorts = {
   readonly memory: MemoryPort;
   /** The durable lane-event log (ADR-0009, migration 0015). */
   readonly laneEvents: LaneEventPort;
+  /** The published-snapshot store (CP6.7, migration 0016). */
+  readonly snapshots: SnapshotPort;
+  /** The notification store (migration 0018), which the drain writes and the routes read. */
+  readonly notifications: NotificationPort;
+  /** The agent-to-agent message store (I7, migration 0019). */
+  readonly messages: MessagePort;
   /** The control plane's six ports, shaped for `createApiServer`'s `sessionPorts`. */
   readonly collaboration: SessionPorts;
   /** The comment surface's six ports, shaped for `createApiServer`'s `commentPorts`. */
@@ -172,6 +184,9 @@ export const createPostgresPorts = (options: {
   const presence = createPostgresPresencePort({ pool, nextId });
   const memory = createPostgresMemoryPort({ pool, nextId });
   const laneEvents = createPostgresLaneEventPort(pool);
+  const snapshots = createPostgresSnapshotPort(pool);
+  const notifications = createPostgresNotificationPort(pool);
+  const messages = createPostgresMessagePort(pool);
 
   /**
    * The membership's removal time for one device, or `null`.
@@ -280,6 +295,16 @@ on conflict (id) do update set
       );
     },
 
+    updateRoleForUser: async (userId, workspaceId, role) => {
+      // `devices` has no row-level policy (it is the authentication path), so
+      // this needs no tenant context — the workspace id is in the predicate.
+      await pool.query(
+        `update devices set role = $3, updated_at = now()
+ where user_id = $1 and workspace_id = $2 and revoked_at is null`,
+        [userId, workspaceId, role],
+      );
+    },
+
     rotateDevice: async (device, expected) => {
       // The compare-and-swap that closes the race: the row moves only while
       // the refresh hash the caller presented is still the one on it. Two
@@ -351,6 +376,49 @@ on conflict (id) do update set
       };
       return membership;
     },
+
+    listOwners: async (workspaceId) => {
+      // Inside the workspace context: `memberships` is under `force row level
+      // security`, so a read outside it returns nothing — silently, which would
+      // read as "no owners" and notify nobody.
+      const result = await inWorkspace(pool, workspaceId, (client) =>
+        client.query<{ user_id: string }>(
+          `select user_id
+   from memberships
+  where workspace_id = $1
+    and role = 'owner'
+    and removed_at is null
+  order by user_id`,
+          [workspaceId],
+        ),
+      );
+      return result.rows.map((row) => row.user_id as UserId);
+    },
+    listMemberships: async (workspaceId) => {
+      // A removed row is not a member, so the filter is here rather than in the
+      // route. Ordered by creation so the list is stable across reads.
+      const result = await inWorkspace(pool, workspaceId, (client) =>
+        client.query<{
+          user_id: string;
+          workspace_id: string;
+          role: WorkspaceRole;
+          removed_at: Date | null;
+          created_at: Date;
+        }>(
+          `select user_id, workspace_id, role, removed_at, created_at
+   from memberships
+  where workspace_id = $1 and removed_at is null
+  order by created_at asc, user_id asc`,
+          [workspaceId],
+        ),
+      );
+      return result.rows.map((row) => ({
+        userId: row.user_id as UserId,
+        workspaceId: row.workspace_id as WorkspaceId,
+        role: row.role,
+        createdAt: row.created_at.toISOString(),
+      }));
+    },
   };
 
   return {
@@ -372,6 +440,9 @@ on conflict (id) do update set
     presence,
     memory,
     laneEvents,
+    snapshots,
+    notifications,
+    messages,
     collaboration: {
       sessions: sessionPorts.sessions,
       lanes: sessionPorts.lanes,

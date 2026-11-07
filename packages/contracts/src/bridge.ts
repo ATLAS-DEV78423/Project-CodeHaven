@@ -1,8 +1,15 @@
+import path from "node:path";
 import { z } from "zod";
 import { errorEnvelopeSchema } from "./errors.ts";
 import {
+  applyPayloadSchema,
   gitDiffPayloadSchema,
   gitDiffResultSchema,
+  gitMergePreviewPayloadSchema,
+  laneStatePayloadSchema,
+  snapshotCreatePayloadSchema,
+  snapshotFetchPayloadSchema,
+  snapshotPushPayloadSchema,
   worktreeCreatePayloadSchema,
   worktreeCreateResultSchema,
   worktreeListPayloadSchema,
@@ -47,6 +54,12 @@ export const bridgeCommandSchema = z.enum([
   "git.worktree.create",
   "git.worktree.list",
   "git.worktree.remove",
+  "git.snapshot.create",
+  "git.apply",
+  "git.lane.state",
+  "git.merge.preview",
+  "git.push",
+  "git.fetch",
   "agent.launch",
   "agent.write",
   "agent.endInput",
@@ -384,6 +397,36 @@ export const bridgeRequestSchema = z.discriminatedUnion("command", [
   }),
   z.strictObject({
     id: requestIdSchema,
+    command: z.literal("git.snapshot.create"),
+    payload: snapshotCreatePayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.apply"),
+    payload: applyPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.lane.state"),
+    payload: laneStatePayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.merge.preview"),
+    payload: gitMergePreviewPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.push"),
+    payload: snapshotPushPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
+    command: z.literal("git.fetch"),
+    payload: snapshotFetchPayloadSchema,
+  }),
+  z.strictObject({
+    id: requestIdSchema,
     command: z.literal("agent.launch"),
     payload: agentLaunchPayloadSchema,
   }),
@@ -431,6 +474,117 @@ export const BRIDGE_SESSION_FILE_NAME = "session.json";
 /** The per-user directory the session file lives in. */
 export function bridgeSessionDirectoryName(username: string): string {
   return `codehaven-bridge-${username}`;
+}
+
+/** An absolute path on a local disk — neither a share nor a relative value dressed up as one. */
+const isLocalAbsolute = (root: string): boolean =>
+  root.length > 0 && path.win32.isAbsolute(root) && !root.startsWith("\\");
+
+/**
+ * Whether `root` is the temp directory or something inside it. A relative anything answers no, which
+ * keeps this pure: resolving a relative string reads the process's cwd. The refusal of a relative
+ * value is the composition's own ({@link bridgeSessionDirectoryPath}), so neither process that calls
+ * this rule can act on one.
+ *
+ * An ancestor answers no too, which is the point: on a default profile the temp directory is a *child*
+ * of local app data, and that is why app data carries the guarantee temp does not.
+ */
+const isInsideTemp = (root: string, temp: string): boolean => {
+  if (!path.win32.isAbsolute(root) || !path.win32.isAbsolute(temp)) return false;
+  // `resolve` drops any trailing separator and Windows compares case-insensitively, so two strings
+  // name the same directory exactly when these agree.
+  const rootPath = path.win32.resolve(root).toLowerCase();
+  const tempPath = path.win32.resolve(temp).toLowerCase();
+  if (rootPath === tempPath) return true;
+  const inside = tempPath.endsWith(path.win32.sep) ? tempPath : tempPath + path.win32.sep;
+  return rootPath.startsWith(inside);
+};
+
+/**
+ * The root the per-user session directory sits in: the directory the platform restricts to this
+ * user. On Windows that is the local app-data directory — the temp directory is not, its security
+ * descriptor can name other accounts on the machine. Elsewhere the temp directory is fine because
+ * the bridge sets 0700 on the directory it creates, which POSIX actually enforces.
+ *
+ * `LOCALAPPDATA` is used only when it is a local absolute directory outside the temp tree; every
+ * rejected shape is a way the token leaves this account or this machine:
+ * - not absolute (`""`, a blank, `AppData\Local`) joins to a path *under the process's working
+ *   directory* — the repository the person pointed the bridge at — where a `git add -A`, a backup or
+ *   a sync folder can carry the token out;
+ * - the temp directory itself **or anything inside it**, in any casing: a child inherits the
+ *   descriptor that names other accounts, which is the whole reason this root is not `os.tmpdir()`.
+ *   Equality alone left the first case open;
+ * - a leading backslash is a UNC share (`\\server\share`, `\\file.corp\Users$…`) or a
+ *   current-drive-rooted path — the token would sit where this account's descriptor does not govern.
+ * `??` and `||` each let the first group through. The fallback is joined with the win32 separator so
+ * a win32 input read on a POSIX host yields one string rather than a mixed-separator one.
+ *
+ * The home join is then held to the same two rules, because each of them has no substitute: when it
+ * too is the temp directory or inside it — a profile whose temp *is* its app data, a `TEMP` set to a
+ * drive root — no root on this machine carries the guarantee, and when it is not a local absolute
+ * directory — a roaming profile share, a relative `HOME`/`USERPROFILE` — the join would name a
+ * directory this account's descriptor does not govern, or one the caller resolves against its own
+ * working directory. Both refuse rather than writing the token somewhere this rule just said it
+ * would not. Outside Windows the root is the temp directory verbatim, so the absoluteness of the
+ * composed result is settled one step later, by {@link bridgeSessionDirectoryPath}, which both
+ * processes call. An 8.3 short name (`\TEMP~1`), a `SUBST` drive or a junction into temp is invisible
+ * to string comparison and is not caught here; only the descriptor check in the test helper sees
+ * those.
+ */
+export function bridgeSessionDirectoryRoot(input: {
+  readonly platform: NodeJS.Platform;
+  readonly localAppData: string | undefined;
+  readonly homeDirectory: string;
+  readonly tempDirectory: string;
+}): string {
+  if (input.platform !== "win32") return input.tempDirectory;
+  const temp = input.tempDirectory?.trim() ?? "";
+  const candidate = input.localAppData?.trim() ?? "";
+  if (isLocalAbsolute(candidate) && !isInsideTemp(candidate, temp)) return candidate;
+  const fallback = path.win32.join(input.homeDirectory, "AppData", "Local");
+  // The fallback is held to the same two rules as the candidate, not one of them. Temp-containment
+  // alone left open the two shapes the candidate refuses: a domain-joined `os.homedir()` answers the
+  // roaming profile (`\\file.corp\Users$\ada`), which `path.win32.isAbsolute` accepts and which puts
+  // the token on a server, and a relative home composes a relative directory that the caller's
+  // `path.resolve` anchors at its cwd. Both are the rule saying it refuses a shape and returning it.
+  if (!isLocalAbsolute(fallback) || isInsideTemp(fallback, temp)) {
+    throw new Error("no session directory root this platform restricts to this user");
+  }
+  return fallback;
+}
+
+/**
+ * The session directory of one user: the private root with the per-user name under it.
+ *
+ * This is the composition both processes call, so the reader cannot look somewhere the writer did
+ * not write. The separator follows `platform`, not the host process — the same rule the root now
+ * uses — so a win32 input composes the identical string wherever the test runs it.
+ *
+ * It also carries the refusal both processes get. A directory the caller cannot make absolute is a
+ * directory `path.resolve` anchors at the caller's cwd — the repository for the extension, the
+ * launch directory for the bridge — and the token would land where a `git add -A`, a backup or a
+ * sync folder carries it out; the reader would equally read a `session.json` planted there and
+ * honour its token. The check belongs to the composition because that is where both processes meet
+ * (AGENTS.md §5.2), and its message names no path: a refused value never reaches a log line or an
+ * error response (§5.3).
+ */
+export function bridgeSessionDirectoryPath(input: {
+  readonly platform: NodeJS.Platform;
+  readonly localAppData: string | undefined;
+  readonly homeDirectory: string;
+  readonly tempDirectory: string;
+  readonly username: string;
+}): string {
+  const join = input.platform === "win32" ? path.win32.join : path.posix.join;
+  const isAbsolute = input.platform === "win32" ? path.win32.isAbsolute : path.posix.isAbsolute;
+  const directory = join(
+    bridgeSessionDirectoryRoot(input),
+    bridgeSessionDirectoryName(input.username),
+  );
+  if (!isAbsolute(directory)) {
+    throw new Error("no session directory root this platform restricts to this user");
+  }
+  return directory;
 }
 
 export type BridgeCommand = z.infer<typeof bridgeCommandSchema>;

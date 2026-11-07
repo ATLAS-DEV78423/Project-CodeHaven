@@ -20,6 +20,11 @@ import type {
  *
  * The clock is injected rather than read per call, because `recordedAt` is the
  * store's stamp: a caller must not be able to backdate a row by passing a time.
+ *
+ * `claimPending` takes no lock and skips none: this adapter is single-process by
+ * construction, so there is no second transaction a row could be held by — the
+ * filter, the sort and the stamp run with no `await` between them, which is the
+ * same atomicity the Postgres adapter gets from `for update skip locked`.
  */
 
 /** Whether two events are the same event, for the duplicate-versus-reuse split. */
@@ -35,6 +40,24 @@ const sameEvent = (existing: StoredActivityEvent, input: ActivityAppendInput): b
 export type MemoryActivityPort = ActivityPort & {
   readonly events: Map<string, StoredActivityEvent>;
   readonly outbox: Map<string, StoredOutboxEvent>;
+};
+
+/**
+ * The queue's order: `available_at, id`.
+ *
+ * Shared by `listOutbox` and `claimPending` so the two cannot disagree about
+ * which row is next — a drain that claimed in a different order than the list
+ * showed would make the oldest due row the last one tried.
+ */
+const compareDue = (left: StoredOutboxEvent, right: StoredOutboxEvent): number =>
+  left.availableAt === right.availableAt
+    ? left.outboxId.localeCompare(right.outboxId)
+    : left.availableAt.localeCompare(right.availableAt);
+
+/** The row with its lease dropped: a finished row must not carry one. */
+const released = (row: StoredOutboxEvent): StoredOutboxEvent => {
+  const { claimedUntil: _lease, ...rest } = row;
+  return rest;
 };
 
 export const createMemoryActivityPort = (options?: {
@@ -147,18 +170,14 @@ export const createMemoryActivityPort = (options?: {
             row.workspaceId === workspaceId &&
             (filter?.status === undefined || row.status === filter.status),
         )
-        .sort((left, right) =>
-          left.availableAt === right.availableAt
-            ? left.outboxId.localeCompare(right.outboxId)
-            : left.availableAt.localeCompare(right.availableAt),
-        ),
+        .sort(compareDue),
 
     markDelivered: async (workspaceId, outboxId, at) => {
       const row = outbox.get(outboxId);
       if (row?.workspaceId !== workspaceId || row.status === "delivered") {
         return false;
       }
-      outbox.set(outboxId, { ...row, status: "delivered", deliveredAt: at });
+      outbox.set(outboxId, { ...released(row), status: "delivered", deliveredAt: at });
       return true;
     },
 
@@ -170,11 +189,49 @@ export const createMemoryActivityPort = (options?: {
         return false;
       }
       outbox.set(outboxId, {
-        ...row,
+        ...released(row),
         status: "failed",
         attempts: row.attempts + 1,
         lastErrorCode: errorCode,
         availableAt,
+      });
+      return true;
+    },
+
+    claimPending: async (workspaceId, limit, leaseUntil) => {
+      // No lock to skip: this adapter is single-process, and the filter, the
+      // sort, the slice and the stamp below run with no `await` between them.
+      const at = now().getTime();
+      const claimed = [...outbox.values()]
+        .filter(
+          (row) =>
+            row.workspaceId === workspaceId &&
+            // `failed` is a retry schedule, not a terminal state — the whole
+            // defect this method exists to fix.
+            (row.status === "pending" || row.status === "failed") &&
+            Date.parse(row.availableAt) <= at &&
+            (row.claimedUntil === undefined || Date.parse(row.claimedUntil) <= at),
+        )
+        .sort(compareDue)
+        .slice(0, limit)
+        .map((row): StoredOutboxEvent => ({ ...row, claimedUntil: leaseUntil }));
+
+      for (const row of claimed) {
+        outbox.set(row.outboxId, row);
+      }
+      return claimed;
+    },
+
+    markAbandoned: async (workspaceId, outboxId, errorCode) => {
+      const row = outbox.get(outboxId);
+      if (row?.workspaceId !== workspaceId || row.status === "delivered") {
+        return false;
+      }
+      outbox.set(outboxId, {
+        ...released(row),
+        status: "abandoned",
+        attempts: row.attempts + 1,
+        lastErrorCode: errorCode,
       });
       return true;
     },

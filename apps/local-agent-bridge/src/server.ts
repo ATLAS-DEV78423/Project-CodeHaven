@@ -7,6 +7,7 @@ import {
   type AgentLaunchPayload,
   agentLaunchResultSchema,
   agentStopResultSchema,
+  applyResultSchema,
   BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_PROTOCOL_VERSION,
   type BridgeAgentEvent,
@@ -16,19 +17,35 @@ import {
   type ErrorEnvelope,
   gitDiffResultSchema,
   gitIdentityResultSchema,
+  gitMergePreviewResultSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
   type Logger,
+  laneStateResultSchema,
   parseContract,
   processLaunchResultSchema,
   processStopResultSchema,
+  snapshotCreateResultSchema,
+  snapshotFetchResultSchema,
+  snapshotPushResultSchema,
   workspaceListResultSchema,
   worktreeCreateResultSchema,
   worktreeListResultSchema,
   worktreeRemoveResultSchema,
 } from "@codehaven/contracts";
 import { tokensMatch } from "./auth.ts";
+import { createGitApplyManager, GitApplyError, type GitApplyManager } from "./commands/apply.ts";
 import { gitIdentity, gitStatus } from "./commands/git.ts";
+import {
+  createGitSnapshotManager,
+  GitSnapshotError,
+  type GitSnapshotManager,
+} from "./commands/snapshot.ts";
+import {
+  createGitTransportManager,
+  GitTransportError,
+  type GitTransportManager,
+} from "./commands/transport.ts";
 import {
   createGitWorktreeManager,
   GitWorktreeError,
@@ -120,6 +137,110 @@ const gitFailureResponse = (
   }
 };
 
+const snapshotFailureResponse = (
+  error: GitSnapshotError,
+): Pick<ErrorEnvelope, "code" | "message" | "details"> => {
+  switch (error.code) {
+    case "not_found":
+      return { code: "not_found", message: "the lane worktree was not found" };
+    case "missing_object":
+      return {
+        code: "not_found",
+        message: "the requested Git object was not found",
+        details: { gitCode: "git_missing" },
+      };
+    case "stale_base":
+      return {
+        code: "conflict",
+        message: "the lane has moved past the base this snapshot names",
+        details: { gitCode: "git_stale" },
+      };
+    case "empty_snapshot":
+      return {
+        code: "conflict",
+        message: "the lane has nothing to snapshot",
+        details: { gitCode: "git_dirty" },
+      };
+    case "unsafe_ref":
+      return {
+        code: "conflict",
+        message: "the snapshot ref cannot be created safely",
+        details: { gitCode: "git_unsafe" },
+      };
+    case "recovery_required":
+      return {
+        code: "internal",
+        message: "the Git operation requires recovery",
+        details: { gitCode: "git_recovery_required" },
+      };
+    case "git_failed":
+      return { code: "internal", message: "the local Git operation failed" };
+  }
+};
+
+const applyFailureResponse = (
+  error: GitApplyError,
+): Pick<ErrorEnvelope, "code" | "message" | "details"> => {
+  switch (error.code) {
+    case "not_found":
+      return { code: "not_found", message: "the lane worktree was not found" };
+    case "missing_object":
+      return {
+        code: "not_found",
+        message: "the requested Git object was not found",
+        details: { gitCode: "git_missing" },
+      };
+    case "stale_base":
+      return {
+        code: "conflict",
+        message: "the target lane has moved past the snapshot's base",
+        details: { gitCode: "git_stale" },
+      };
+    case "dirty_target":
+      return {
+        code: "conflict",
+        message: "the target lane has uncommitted changes",
+        details: { gitCode: "git_dirty" },
+      };
+    case "unsafe_path":
+      return {
+        code: "invalid_request",
+        message: "the managed worktree is not safe",
+        details: { gitCode: "git_unsafe" },
+      };
+    case "recovery_required":
+      // A merge a person must finish is a state, not a server fault: the caller
+      // can act on it, so it travels as a `409` with a machine-readable code.
+      return {
+        code: "conflict",
+        message: "the Git operation requires recovery",
+        details: { gitCode: "git_recovery_required" },
+      };
+    case "git_failed":
+      return { code: "internal", message: "the local Git operation failed" };
+  }
+};
+
+const transportFailureResponse = (
+  error: GitTransportError,
+): Pick<ErrorEnvelope, "code" | "message" | "details"> => {
+  switch (error.code) {
+    case "not_found":
+      return {
+        code: "not_found",
+        message: "the snapshot is not on this machine or that remote",
+      };
+    case "stale_ref":
+      return {
+        code: "conflict",
+        message: "the snapshot ref already names a different commit",
+        details: { gitCode: "git_stale" },
+      };
+    case "git_failed":
+      return { code: "internal", message: "the local Git operation failed" };
+  }
+};
+
 /** The request id of a frame, or a generated one when the frame carries none. */
 const readId = (frame: unknown): string => {
   if (typeof frame === "object" && frame !== null) {
@@ -175,6 +296,9 @@ export const createBridgeServer = (options: {
   const processes = new ProcessRegistry();
   const agents = new Map<string, RunningAgent>();
   const worktreeManagers = new Map<string, GitWorktreeManager>();
+  const snapshotManagers = new Map<string, GitSnapshotManager>();
+  const applyManagers = new Map<string, GitApplyManager>();
+  const transportManagers = new Map<string, GitTransportManager>();
   const sockets = new Set<Socket>();
   let server: Server | undefined;
 
@@ -197,6 +321,20 @@ export const createBridgeServer = (options: {
    * workspace root and the cwd are resolved through the filesystem so a
    * symlink cannot smuggle a launch out of the approved root. A plain launch
    * and an agent launch share this, so they cannot drift apart.
+   *
+   * THE TRUST BOUNDARY IS THE TOKEN, NOT `approvedBy`.
+   *
+   * The handshake above already authenticated this connection, so `approvedBy:
+   * "user"` is a provenance record, not the check that lets a launch run. The
+   * human gate lives in the surface that holds the token (the extension's
+   * `createConfirmedProcessPort`, whose `confirm` is required to compile), and a
+   * process that holds the token could always launch directly — the same
+   * capability class as any authenticated client. Verifying inside the bridge
+   * that a *person*, not just the token, approved a given frame is a
+   * cross-process approval-attestation protocol, and that design is a
+   * `AGENTS.md` §9 human decision: it is deliberately not invented here. What
+   * the bridge owns and enforces is the workspace, the cwd and the closed
+   * environment allowlist.
    */
   const approvedCommand = (
     payload: AgentLaunchPayload,
@@ -323,6 +461,45 @@ export const createBridgeServer = (options: {
     if (manager === undefined) {
       manager = createGitWorktreeManager({ root: workspace.root });
       worktreeManagers.set(workspaceId, manager);
+    }
+    return manager;
+  };
+
+  const snapshotManagerFor = (workspaceId: string): GitSnapshotManager | undefined => {
+    const workspace = approvedWorkspace(workspaceId);
+    if (workspace === undefined) {
+      return undefined;
+    }
+    let manager = snapshotManagers.get(workspaceId);
+    if (manager === undefined) {
+      manager = createGitSnapshotManager({ root: workspace.root });
+      snapshotManagers.set(workspaceId, manager);
+    }
+    return manager;
+  };
+
+  const applyManagerFor = (workspaceId: string): GitApplyManager | undefined => {
+    const workspace = approvedWorkspace(workspaceId);
+    if (workspace === undefined) {
+      return undefined;
+    }
+    let manager = applyManagers.get(workspaceId);
+    if (manager === undefined) {
+      manager = createGitApplyManager({ root: workspace.root });
+      applyManagers.set(workspaceId, manager);
+    }
+    return manager;
+  };
+
+  const transportManagerFor = (workspaceId: string): GitTransportManager | undefined => {
+    const workspace = approvedWorkspace(workspaceId);
+    if (workspace === undefined) {
+      return undefined;
+    }
+    let manager = transportManagers.get(workspaceId);
+    if (manager === undefined) {
+      manager = createGitTransportManager({ root: workspace.root });
+      transportManagers.set(workspaceId, manager);
     }
     return manager;
   };
@@ -588,6 +765,73 @@ export const createBridgeServer = (options: {
           send(socket, { id: requestId, status: "ok", payload: result });
           return;
         }
+        case "git.snapshot.create": {
+          const manager = snapshotManagerFor(payload.workspaceId);
+          if (manager === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          const result = parseContract(snapshotCreateResultSchema, await manager.create(payload));
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "git.apply": {
+          const manager = applyManagerFor(payload.workspaceId);
+          if (manager === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          // A conflict is a returned result, not an error envelope: the merge
+          // happened and both sides are on disk for a person to resolve.
+          const result = parseContract(applyResultSchema, await manager.apply(payload));
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "git.merge.preview": {
+          const manager = applyManagerFor(payload.workspaceId);
+          if (manager === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          // A preview is a read. It never returns an error envelope for a
+          // conflict, because a conflict is the answer the caller asked for.
+          const result = parseContract(gitMergePreviewResultSchema, await manager.preview(payload));
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "git.lane.state": {
+          const manager = applyManagerFor(payload.workspaceId);
+          if (manager === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          // A read, like the preview: a lane mid-merge is a state to report,
+          // not a failure. It shares the apply manager because the facts it
+          // answers live in the worktree the manager already resolves.
+          const result = parseContract(laneStateResultSchema, await manager.laneState(payload));
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "git.push": {
+          const manager = transportManagerFor(payload.workspaceId);
+          if (manager === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          const result = parseContract(snapshotPushResultSchema, await manager.push(payload));
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
+        case "git.fetch": {
+          const manager = transportManagerFor(payload.workspaceId);
+          if (manager === undefined) {
+            refuse(socket, requestId, "invalid_request", "the workspace is not approved", false);
+            return;
+          }
+          const result = parseContract(snapshotFetchResultSchema, await manager.fetch(payload));
+          send(socket, { id: requestId, status: "ok", payload: result });
+          return;
+        }
         case "git.worktree.create": {
           const manager = managerFor(payload.workspaceId);
           if (manager === undefined) {
@@ -628,6 +872,21 @@ export const createBridgeServer = (options: {
     } catch (error) {
       if (error instanceof GitWorktreeError) {
         const failure = gitFailureResponse(error);
+        refuse(socket, requestId, failure.code, failure.message, false, failure.details);
+        return;
+      }
+      if (error instanceof GitSnapshotError) {
+        const failure = snapshotFailureResponse(error);
+        refuse(socket, requestId, failure.code, failure.message, false, failure.details);
+        return;
+      }
+      if (error instanceof GitApplyError) {
+        const failure = applyFailureResponse(error);
+        refuse(socket, requestId, failure.code, failure.message, false, failure.details);
+        return;
+      }
+      if (error instanceof GitTransportError) {
+        const failure = transportFailureResponse(error);
         refuse(socket, requestId, failure.code, failure.message, false, failure.details);
         return;
       }

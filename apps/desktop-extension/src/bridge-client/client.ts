@@ -4,8 +4,12 @@ import { connect, type Socket } from "node:net";
 import {
   type AgentLaunchResult,
   type AgentStopResult,
+  type ApplyPayload,
+  type ApplyResult,
   agentLaunchResultSchema,
   agentStopResultSchema,
+  applyPayloadSchema,
+  applyResultSchema,
   BRIDGE_MAX_MESSAGE_BYTES,
   BRIDGE_PROTOCOL_VERSION,
   type BridgeAgentEvent,
@@ -20,17 +24,38 @@ import {
   type GitDiffPayload,
   type GitDiffResult,
   type GitIdentityResult,
+  type GitMergePreviewPayload,
+  type GitMergePreviewResult,
   type GitStatusResult,
   gitDiffPayloadSchema,
   gitDiffResultSchema,
   gitIdentityResultSchema,
+  gitMergePreviewPayloadSchema,
+  gitMergePreviewResultSchema,
   gitStatusResultSchema,
   handshakeResultSchema,
+  type LaneStatePayload,
+  type LaneStateResult,
+  laneStatePayloadSchema,
+  laneStateResultSchema,
   type ProcessLaunchResult,
   type ProcessStopResult,
   parseContract,
   processLaunchResultSchema,
   processStopResultSchema,
+  type SnapshotCreatePayload,
+  type SnapshotCreateResult,
+  type SnapshotFetchPayload,
+  type SnapshotFetchResult,
+  type SnapshotPushPayload,
+  type SnapshotPushResult,
+  snapshotCreatePayloadSchema,
+  snapshotCreateResultSchema,
+  snapshotFetchPayloadSchema,
+  snapshotFetchResultSchema,
+  snapshotPushPayloadSchema,
+  snapshotPushResultSchema,
+  type WorkspaceId,
   type WorktreeCreatePayload,
   type WorktreeCreateResult,
   type WorktreeListResult,
@@ -68,8 +93,26 @@ export interface BridgeClient {
   launchProcess(input: LaunchProcessInput): Promise<ProcessLaunchResult>;
   stopProcess(processId: string): Promise<ProcessStopResult>;
   gitStatus(workspaceId: string): Promise<GitStatusResult>;
-  gitIdentity(workspaceId: string): Promise<GitIdentityResult>;
+  /**
+   * Which repository an approved root is a checkout of.
+   *
+   * Addressed by the id this bridge minted for that root: the tenant's control
+   * plane id is a different value with the same shape, and the registry answers
+   * nothing for it, so the brand on the parameter is what keeps the two spaces
+   * apart at the call site.
+   */
+  gitIdentity(workspaceId: WorkspaceId): Promise<GitIdentityResult>;
   gitDiff(input: GitDiffPayload): Promise<GitDiffResult>;
+  /** Commit a lane worktree into an immutable local snapshot ref. */
+  createSnapshot(input: SnapshotCreatePayload): Promise<SnapshotCreateResult>;
+  pushSnapshot(input: SnapshotPushPayload): Promise<SnapshotPushResult>;
+  fetchSnapshot(input: SnapshotFetchPayload): Promise<SnapshotFetchResult>;
+  /** Three-way merge a snapshot into another lane's worktree; nothing is committed. */
+  applySnapshot(input: ApplyPayload): Promise<ApplyResult>;
+  /** Compute that merge without performing it; the lane is left untouched. */
+  gitMergePreview(input: GitMergePreviewPayload): Promise<GitMergePreviewResult>;
+  /** Whether a lane is mid-merge, and which paths still conflict in it. */
+  gitLaneState(input: LaneStatePayload): Promise<LaneStateResult>;
   createWorktree(input: WorktreeCreatePayload): Promise<WorktreeCreateResult>;
   listWorktrees(workspaceId: string): Promise<WorktreeListResult>;
   removeWorktree(input: WorktreeRemovePayload): Promise<WorktreeRemoveResult>;
@@ -433,7 +476,7 @@ export const connectBridge = async (options: {
     return parseResult(() => parseContract(gitStatusResultSchema, payload));
   };
 
-  const gitIdentity = async (workspaceId: string): Promise<GitIdentityResult> => {
+  const gitIdentity = async (workspaceId: WorkspaceId): Promise<GitIdentityResult> => {
     const payload = await request("git.identity", { workspaceId });
     return parseResult(() => parseContract(gitIdentityResultSchema, payload));
   };
@@ -442,6 +485,42 @@ export const connectBridge = async (options: {
     const requestPayload = parseRequest(() => parseContract(gitDiffPayloadSchema, input));
     const payload = await request("git.diff", requestPayload);
     return parseResult(() => parseContract(gitDiffResultSchema, payload));
+  };
+
+  const createSnapshot = async (input: SnapshotCreatePayload): Promise<SnapshotCreateResult> => {
+    const requestPayload = parseRequest(() => parseContract(snapshotCreatePayloadSchema, input));
+    const payload = await request("git.snapshot.create", requestPayload);
+    return parseResult(() => parseContract(snapshotCreateResultSchema, payload));
+  };
+
+  const pushSnapshot = async (input: SnapshotPushPayload): Promise<SnapshotPushResult> => {
+    const requestPayload = parseRequest(() => parseContract(snapshotPushPayloadSchema, input));
+    const payload = await request("git.push", requestPayload);
+    return parseResult(() => parseContract(snapshotPushResultSchema, payload));
+  };
+
+  const fetchSnapshot = async (input: SnapshotFetchPayload): Promise<SnapshotFetchResult> => {
+    const requestPayload = parseRequest(() => parseContract(snapshotFetchPayloadSchema, input));
+    const payload = await request("git.fetch", requestPayload);
+    return parseResult(() => parseContract(snapshotFetchResultSchema, payload));
+  };
+
+  const applySnapshot = async (input: ApplyPayload): Promise<ApplyResult> => {
+    const requestPayload = parseRequest(() => parseContract(applyPayloadSchema, input));
+    const payload = await request("git.apply", requestPayload);
+    return parseResult(() => parseContract(applyResultSchema, payload));
+  };
+
+  const gitMergePreview = async (input: GitMergePreviewPayload): Promise<GitMergePreviewResult> => {
+    const requestPayload = parseRequest(() => parseContract(gitMergePreviewPayloadSchema, input));
+    const payload = await request("git.merge.preview", requestPayload);
+    return parseResult(() => parseContract(gitMergePreviewResultSchema, payload));
+  };
+
+  const gitLaneState = async (input: LaneStatePayload): Promise<LaneStateResult> => {
+    const requestPayload = parseRequest(() => parseContract(laneStatePayloadSchema, input));
+    const payload = await request("git.lane.state", requestPayload);
+    return parseResult(() => parseContract(laneStateResultSchema, payload));
   };
 
   const createWorktree = async (input: WorktreeCreatePayload): Promise<WorktreeCreateResult> => {
@@ -522,6 +601,12 @@ export const connectBridge = async (options: {
     gitStatus,
     gitIdentity,
     gitDiff,
+    createSnapshot,
+    pushSnapshot,
+    fetchSnapshot,
+    applySnapshot,
+    gitMergePreview,
+    gitLaneState,
     createWorktree,
     listWorktrees,
     removeWorktree,

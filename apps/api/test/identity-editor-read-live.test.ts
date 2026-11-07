@@ -279,6 +279,8 @@ const createFakeHost = () => {
     // so it only has to satisfy the seam.
     setContextPreview: () => {},
     revealContextPreview: () => {},
+    setIncomingChanges: () => {},
+    revealIncomingChanges: () => {},
     revealMissionControl: () => {},
     showInformation: (message) => {
       information.push(message);

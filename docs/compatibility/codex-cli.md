@@ -1,13 +1,14 @@
 # Codex CLI — what `codex exec --json` actually offers
 
-**Probed:** 2026-10-29, `codex-cli 0.163.0` on Linux, at
-`/home/stanley/.local/share/mise/installs/codex/latest/bin/codex`.
+**Probed:** first 2026-10-29 on `codex-cli 0.163.0` (Linux); the live probe was run 2026-11-07 on
+**`codex-cli 0.167.0`** (Windows), from the npm package at
+`%APPDATA%/npm/node_modules/@openai/codex`.
 **Why:** CP5.6 must not declare a capability `true` because a README says so. Every row below is
 marked **documented** (with the URL and the version it was read at) or **observed** (a command run
 here), and nothing is listed as either when it is neither.
-**How:** `codex --version`, `codex exec --help`, `codex exec resume --help`, and the provider's own
-published event schema. **No model call was made** — see §8, which says exactly what that leaves
-unproven.
+**How:** `codex --version`, `codex exec --help`, `codex exec resume --help`, the provider's published
+event schema, and on 2026-11-07 the deliberate live probe (one small turn, a resume and a stop). See
+§11.
 
 ## 1. The version probe — observed
 
@@ -184,12 +185,11 @@ not speak. Writing a line to stdin would be a delivery nobody reads.
 
 ## 9. Not proven here, and what would prove it
 
-**No `codex exec` model call was made from this repository.** Every claim above is either the
-provider's own documentation at the installed version, the CLI's own `--help`/`--version` output, or
-code read from the tagged source. That means:
+**The 2026-11-07 probe observed a real `codex exec` turn, a resume and a stop** (3/3, §11). The
+limitations that remain are:
 
-- The event shapes are **documented**, not **observed**. No frame in this tree was produced by a
-  running Codex turn, and the sample in §2 is the provider's, copied, not ours.
+- The event shapes are **now observed** for one turn; the sample in §2 is still the provider's,
+  copied, rather than a frame transcribed from the run.
 - **The file-change path base is unsettled** (§4). The adapter accepts repo-relative, absolute-inside-
   the-workspace, and `file://` forms; which one the provider actually emits on 0.163.0 is a guess in
   the *permissive* direction only, and a real run should be used to delete the branches that are not
@@ -217,7 +217,26 @@ the stored thread id, and a run stopped mid-flight. It costs one small model cal
 would establish, if it passes: `structuredEvents`, `resume`, `cancellation` and the exit-code rule
 observed rather than documented, and it would show which file-change path form 0.163.0 really emits.
 
-## 10. `localOnly` is still not expressible — the open design question
+## 10. The 2026-11-07 live observation
+
+**Machine:** Windows 11, Node `v24.19.0`, `codex-cli 0.167.0` installed through npm. The installed
+binary is not on `PATH` as `codex.exe`; the npm shim is `codex.cmd`, and the real executable lives at
+`node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe`.
+The resolver now falls back to that platform-package path after the normal `PATH` lookup, so the
+product can find the provider without a shell and without `CODEHAVEN_CODEX_EXECUTABLE`.
+
+```
+node --test packages/agent-core/test/codex-live.ts
+```
+
+**Result: 3/3 pass** — `detect()` read the version, one live turn completed and normalized, a resume
+started the stored thread, and stopping a live run terminated it without claiming `graceful`. No
+provider text appeared in the normalized events. The probe spends a small model call per run.
+
+**Still not proven:** the sandbox's effect, the exact `file_change` path form on a real edit, and the
+`localOnly` meaning. Those remain §4, §9 and §11.
+
+## 11. `localOnly` is still not expressible — the open design question
 
 `agentCapabilitiesSchema.localOnly` is `z.literal(true)`: every provider must claim it. Codex on a
 hosted model runs its process locally and sends the prompt — and therefore the repository's code it

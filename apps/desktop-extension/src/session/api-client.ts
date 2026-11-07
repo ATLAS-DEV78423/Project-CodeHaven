@@ -1,18 +1,26 @@
 import { type AgentStartMemoryPackage, MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
 import {
   type AgentCapabilities,
+  canonicalRemoteUrlSchema,
   contextManifestSchema,
   excludedContextEntrySchema,
+  type LaneCapabilityResult,
   type LaneEventEnvelope,
   type LaneEventReplay,
   type LaneId,
   type LaneWorktreeMetadata,
+  laneCapabilityResultSchema,
   laneEventRecordSchema,
   laneEventReplaySchema,
   laneWorktreeMetadataSchema,
   memoryManifestEntrySchema,
   providerIdSchema,
+  repositoryBranchSchema,
   type SessionId,
+  type SnapshotMetadata,
+  type SnapshotPublishPayload,
+  snapshotListResultSchema,
+  snapshotResultSchema,
   type WorkspaceRole,
 } from "@codehaven/contracts";
 
@@ -111,7 +119,8 @@ export type ApiFailureKind =
   | "rate_limited"
   | "invalid"
   | "unavailable"
-  | "malformed";
+  | "malformed"
+  | "unsupported";
 
 /** A failure the caller can act on, and a sentence it may show. */
 export type ApiFailure = {
@@ -147,6 +156,23 @@ export type ApiLane = {
 };
 
 /**
+ * The repository a workspace is linked to, as the route answers it.
+ *
+ * `remoteUrl` is canonical by schema: the bridge canonicalizes before a
+ * remote ever leaves the machine, and the wire schema refuses anything that
+ * is not its own canonical form. That is what lets the lane start compare
+ * this value to the checkout's identity with plain equality and no second
+ * normalizer (AGENTS.md §5.1). The confirmation provenance — `confirmedAt`,
+ * `confirmedBy`, `confirmedHead` — is dropped: nothing this build draws
+ * reads the server's clock or a user id, and the comparison that refuses a
+ * lane needs only the identity.
+ */
+export type ApiWorkspaceRepository = {
+  readonly remoteUrl: string;
+  readonly defaultBranch: string;
+};
+
+/**
  * What a join sends: the lane's identity and a capability set.
  *
  * A capability set is a closed boolean shape, so a prompt, a transcript or a
@@ -169,7 +195,39 @@ export type ApiLaneEventAck = {
   readonly recordedAt: string;
 };
 
+/**
+ * The short-lived credential the realtime stream connects with.
+ *
+ * A ticket is a separate, workspace-scoped, two-minute credential, not the
+ * device token: it is minted immediately before a connection and never cached.
+ * `expiresAt` is the server's clock, kept only so a caller can see the lifetime
+ * it was given.
+ */
+export type ApiRealtimeTicket = {
+  readonly ticket: string;
+  readonly expiresAt: string;
+};
+
+/**
+ * The lane-scoped capability the message routes are reached with.
+ *
+ * Derived from the contract's own result type rather than re-declared: the
+ * contract's index exports the result that carries the capability, and a
+ * second copy of the shape is a second thing to keep in step with it.
+ */
+export type LaneCapability = LaneCapabilityResult["capability"];
+
 export type ApiClient = {
+  /**
+   * The server root this client is bound to.
+   *
+   * The MCP server an agent pulls its messages through has to reach the same
+   * server this client reaches, so the address is a fact the run needs and
+   * this client already holds. It is published without credentials: a URL with
+   * a password in it is a secret, and this value is written into a file
+   * another program reads.
+   */
+  readonly baseUrl: string;
   readonly signIn: (credentials: {
     readonly email: string;
     readonly password: string;
@@ -193,6 +251,19 @@ export type ApiClient = {
     workspaceId: string,
     body: AgentStartRequest,
   ) => Promise<ApiResult<AgentStartMemoryPackage>>;
+  /**
+   * Reads the repository this workspace is linked to, or `null` when nothing
+   * is linked.
+   *
+   * The lane start asks before it joins: this answer and the bridge's
+   * `git.identity` are the two halves of "the checkout a lane runs in is the
+   * repository the workspace means". A `null` is a complete answer the person
+   * can act on — link the repository — not a missing value to guess at.
+   */
+  readonly readWorkspaceRepository: (
+    accessToken: string,
+    workspaceId: string,
+  ) => Promise<ApiResult<{ readonly repository: ApiWorkspaceRepository | null }>>;
   /** Attaches bridge-verified metadata; the response never carries a local path. */
   readonly attachLaneWorktree: (
     accessToken: string,
@@ -242,6 +313,106 @@ export type ApiClient = {
     laneId: string,
     after: number,
   ) => Promise<ApiResult<LaneEventReplay>>;
+  /**
+   * Reads one lane's snapshots, newest first.
+   *
+   * `limit` is a request, not a clamp: the route's own `SNAPSHOT_PAGE_LIMIT`
+   * stays the ceiling, so a caller that asks for more than the server allows
+   * gets the server's page rather than a second number agreed here. Omitted, the
+   * route's default applies. The page is parsed by the contract's list schema, so
+   * a row this build cannot read — including one missing its review and apply
+   * evidence — is `malformed` rather than a row the surface would paint as "no
+   * reviewer".
+   */
+  readonly readSnapshots: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    laneId: string,
+    limit?: number,
+  ) => Promise<ApiResult<readonly SnapshotMetadata[]>>;
+  readonly publishSnapshot: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    laneId: string,
+    snapshot: SnapshotPublishPayload,
+  ) => Promise<ApiResult<SnapshotMetadata>>;
+  /**
+   * Records that this device reviewed a snapshot.
+   *
+   * No body: the reviewer is the authenticated device, and the route accepts
+   * nothing else — a body that could name a reviewer could approve a snapshot on
+   * someone else's behalf.
+   */
+  readonly reviewSnapshot: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    laneId: string,
+    snapshotId: string,
+  ) => Promise<ApiResult<SnapshotMetadata>>;
+  /**
+   * Records that the target lane applied a snapshot locally.
+   *
+   * The body is the outcome the target lane observed: the lane it landed in,
+   * what the merge did, and which paths conflicted. The commits and the base are
+   * not repeated — the server already stores them from the publish, and a body
+   * that could restate them is a body that could disagree with the row.
+   */
+  readonly recordSnapshotApply: (
+    accessToken: string,
+    workspaceId: string,
+    sessionId: string,
+    sourceLaneId: string,
+    snapshotId: string,
+    body: {
+      readonly targetLaneId: string;
+      readonly resultCode: "ok" | "conflicted";
+      readonly conflictedPaths: readonly string[];
+    },
+  ) => Promise<ApiResult<SnapshotMetadata>>;
+  /**
+   * Mints the credential the realtime stream connects with.
+   *
+   * The ordinary device token authenticates the mint and travels in the
+   * `Authorization` header; no body is sent, because everything the ticket
+   * asserts comes from the authenticated device. A deployment with no signing
+   * key answers `501`, which is `unsupported` — the server declining to mint a
+   * forgeable ticket, not an error to report.
+   */
+  readonly mintRealtimeTicket: (accessToken: string) => Promise<ApiResult<ApiRealtimeTicket>>;
+  /**
+   * Mints the credential the lane's own MCP server calls the message routes
+   * with.
+   *
+   * The same shape as the realtime ticket: the device token authenticates the
+   * mint and travels in the `Authorization` header, and no body is sent —
+   * everything the capability asserts comes from the authenticated device and
+   * the lane it is asked about. The answer is the contract's own
+   * `laneCapabilityResultSchema`, so a body this build cannot read is
+   * `malformed` rather than a capability half-populated.
+   */
+  readonly mintLaneCapability: (
+    accessToken: string,
+    apiWorkspaceId: string,
+    laneId: string,
+  ) => Promise<ApiResult<{ readonly capability: LaneCapability }>>;
+  /**
+   * Opens the workspace event stream and hands back the live response.
+   *
+   * The response is deliberately not read here: it is meant to stay open, and
+   * every helper that parses a body would wait for the end of a stream that
+   * ends only when the connection does. The ticket travels in the
+   * `Authorization` header — never in the URL, which lands in a proxy log.
+   */
+  readonly openEventStream: (input: {
+    readonly ticket: string;
+    readonly workspaceId: string;
+    /** The activity cursor a reconnect resumes from. */
+    readonly lastEventId?: string;
+    readonly signal: AbortSignal;
+  }) => Promise<ApiResult<Response>>;
 };
 
 /** The sentence a caller may show for each kind. Fixed, so nothing leaks through. */
@@ -253,6 +424,7 @@ const MESSAGE: Readonly<Record<ApiFailureKind, string>> = {
   invalid: "the server rejected the request",
   unavailable: "the server could not be reached",
   malformed: "the server answered with something this build cannot read",
+  unsupported: "this server does not support that feature",
 };
 
 const failure = (kind: ApiFailureKind): { readonly ok: false; readonly failure: ApiFailure } => ({
@@ -401,6 +573,37 @@ const parseAgentStart = (value: unknown): AgentStartMemoryPackage | undefined =>
 };
 
 /**
+ * Read the linked-repository answer: `{ repository: <link> | null }`.
+ *
+ * Each half is checked by the contract's own schemas — the canonical-remote
+ * refine and the branch shape — so a raw remote that skipped the bridge's
+ * canonicalization is `malformed` here rather than a string about to be
+ * compared, unequal-by-spelling, against a canonical one. `null` is the
+ * present key with a null value: "nothing is linked" is an answer, and a body
+ * without the key is not one this build can read.
+ */
+const parseRepositoryAnswer = (
+  value: unknown,
+): { repository: ApiWorkspaceRepository | null } | undefined => {
+  if (!isObject(value) || !("repository" in value)) {
+    return undefined;
+  }
+  if (value.repository === null) {
+    return { repository: null };
+  }
+  const link = value.repository;
+  if (!isObject(link)) {
+    return undefined;
+  }
+  const remoteUrl = canonicalRemoteUrlSchema.safeParse(link.remoteUrl);
+  const defaultBranch = repositoryBranchSchema.safeParse(link.defaultBranch);
+  if (!remoteUrl.success || !defaultBranch.success) {
+    return undefined;
+  }
+  return { repository: { remoteUrl: remoteUrl.data, defaultBranch: defaultBranch.data } };
+};
+
+/**
  * Read only the lane identity and metadata needed by the provisioning handoff.
  *
  * The route returns a larger lane DTO, but the desktop client deliberately does
@@ -492,6 +695,26 @@ const parseLaneEventAck = (
   return { laneSequence: record.data.laneSequence, recordedAt: record.data.recordedAt };
 };
 
+/**
+ * Read the two strings a minted ticket carries, and nothing else.
+ *
+ * The ticket's interior is deliberately not inspected: it is a credential this
+ * client cannot verify, and a client that parsed it would be asserting a
+ * structure only the signer can honour. `expiresAt` is checked to be a date,
+ * because a lifetime that is not an instant is a body this build cannot read.
+ */
+const parseMintedTicket = (value: unknown): ApiRealtimeTicket | undefined => {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const ticket = asString(value.ticket);
+  const expiresAt = asString(value.expiresAt);
+  if (ticket === undefined || expiresAt === undefined || Number.isNaN(Date.parse(expiresAt))) {
+    return undefined;
+  }
+  return { ticket, expiresAt };
+};
+
 /** The status code's meaning, as a kind. */
 const kindOfStatus = (status: number): ApiFailureKind | undefined => {
   if (status === 400) return "invalid";
@@ -499,6 +722,13 @@ const kindOfStatus = (status: number): ApiFailureKind | undefined => {
   if (status === 403) return "forbidden";
   if (status === 404) return "not_found";
   if (status === 429) return "rate_limited";
+  // `501` is a refusal, not a fault: the server declines a feature it was not
+  // configured for (no realtime signing key, no credential store). Collapsed
+  // into `unavailable` it would read as "try again"; collapsed into `malformed`
+  // it would read as "the server answered nonsense". Both are wrong, and the
+  // caller's next step — keep polling, do not surface a failure — depends on
+  // telling them apart.
+  if (status === 501) return "unsupported";
   if (status >= 500) return "unavailable";
   return undefined;
 };
@@ -528,6 +758,19 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
   }
   const doFetch = options.fetch ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  /**
+   * The base, published without credentials.
+   *
+   * A URL may carry a password, and this value is written into the file an
+   * agent's messaging server reads: the credential belongs in the header, not
+   * in an address on disk.
+   */
+  const publicBase = ((): string => {
+    const copy = new URL(base.href);
+    copy.username = "";
+    copy.password = "";
+    return copy.href.replace(/\/+$/, "");
+  })();
 
   /**
    * One request, and the failure it produced.
@@ -609,7 +852,20 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
     return parsed === undefined ? failure("malformed") : { ok: true, value: parsed };
   };
 
+  /** A snapshot verb: both answer `{ snapshot }` and both refuse with a reason. */
+  const snapshotVerb = (
+    accessToken: string,
+    path: string,
+    body?: unknown,
+  ): Promise<ApiResult<SnapshotMetadata>> =>
+    requestParsed({ method: "POST", path, accessToken, body }, (value) => {
+      const parsed = snapshotResultSchema.safeParse(value);
+      return parsed.success ? parsed.data.snapshot : undefined;
+    });
+
   return {
+    baseUrl: publicBase,
+
     signIn: (credentials) =>
       requestParsed({ method: "POST", path: "/v1/auth/sign-in", body: credentials }, parseSession),
 
@@ -663,6 +919,16 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
           body,
         },
         parseAgentStart,
+      ),
+
+    readWorkspaceRepository: (accessToken, workspaceId) =>
+      requestParsed(
+        {
+          method: "GET",
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/repository`,
+          accessToken,
+        },
+        parseRepositoryAnswer,
       ),
 
     attachLaneWorktree: (accessToken, workspaceId, sessionId, laneId, metadata) =>
@@ -728,5 +994,110 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
           return page.success ? page.data : undefined;
         },
       ),
+
+    readSnapshots: (accessToken, workspaceId, sessionId, laneId, limit) =>
+      requestParsed(
+        {
+          method: "GET",
+          path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/snapshots${limit === undefined ? "" : `?limit=${limit}`}`,
+          accessToken,
+        },
+        (value) => {
+          const page = snapshotListResultSchema.safeParse(value);
+          return page.success ? page.data.snapshots : undefined;
+        },
+      ),
+
+    publishSnapshot: (accessToken, workspaceId, sessionId, laneId, snapshot) =>
+      snapshotVerb(
+        accessToken,
+        `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/snapshots`,
+        snapshot,
+      ),
+
+    reviewSnapshot: (accessToken, workspaceId, sessionId, laneId, snapshotId) =>
+      snapshotVerb(
+        accessToken,
+        `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(laneId)}/snapshots/${encodeURIComponent(snapshotId)}/review`,
+      ),
+
+    // The source lane, not the target: the snapshot lives under the lane that
+    // published it, and the lane it landed in travels in the body.
+    recordSnapshotApply: (accessToken, workspaceId, sessionId, sourceLaneId, snapshotId, body) =>
+      snapshotVerb(
+        accessToken,
+        `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/lanes/${encodeURIComponent(sourceLaneId)}/snapshots/${encodeURIComponent(snapshotId)}/apply`,
+        body,
+      ),
+
+    // No body: the workspace comes from the token's binding, and a body would be
+    // ignored by the route anyway.
+    mintRealtimeTicket: (accessToken) =>
+      requestParsed(
+        { method: "POST", path: "/v1/realtime/ticket", accessToken },
+        parseMintedTicket,
+      ),
+
+    // No body: the lane is named in the path, the workspace in the path, and
+    // everything the capability asserts comes from the authenticated device.
+    // The answer is the contract's own schema, so a body this build cannot
+    // read is `malformed` rather than a capability half-populated.
+    mintLaneCapability: (accessToken, apiWorkspaceId, laneId) =>
+      requestParsed(
+        {
+          method: "POST",
+          path: `/v1/workspaces/${encodeURIComponent(apiWorkspaceId)}/lanes/${encodeURIComponent(laneId)}/capability`,
+          accessToken,
+        },
+        (value) => {
+          const capability = laneCapabilityResultSchema.safeParse(value);
+          return capability.success ? capability.data : undefined;
+        },
+      ),
+
+    openEventStream: async (input) => {
+      let url: URL;
+      try {
+        url = new URL(`/v1/workspaces/${encodeURIComponent(input.workspaceId)}/events`, base);
+      } catch {
+        return failure("invalid");
+      }
+      if (url.origin !== base.origin) {
+        // Same rule as every other path: the credential is attached only after
+        // the destination is known to be the configured server.
+        return failure("invalid");
+      }
+
+      const headers: Record<string, string> = {
+        accept: "text/event-stream",
+        authorization: `Bearer ${input.ticket}`,
+      };
+      if (input.lastEventId !== undefined) {
+        headers["last-event-id"] = input.lastEventId;
+      }
+
+      let response: Response;
+      try {
+        // No `AbortSignal.timeout`: a stream is meant to stay open, and the
+        // caller's signal is what ends it. `request()` cannot be reused here for
+        // exactly that reason, and because it asks for JSON.
+        response = await doFetch(url, { headers, signal: input.signal });
+      } catch {
+        return failure("unavailable");
+      }
+
+      const kind = kindOfStatus(response.status);
+      if (kind !== undefined) {
+        // The body is not read: an error body can echo the request, and the
+        // status is the whole answer a caller needs.
+        void response.body?.cancel();
+        return failure(kind);
+      }
+      if (!response.ok || response.body === null) {
+        void response.body?.cancel();
+        return failure("unavailable");
+      }
+      return { ok: true, value: response };
+    },
   };
 };

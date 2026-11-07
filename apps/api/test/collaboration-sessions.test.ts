@@ -437,10 +437,7 @@ test("a lane id is claimed once, and its own actor re-joining is the same claim"
     "opencode",
     "a re-join does not rewrite the claim the first join stored",
   );
-  assert.equal(
-    again.ok === true ? again.value.capabilities.structuredEvents : undefined,
-    true,
-  );
+  assert.equal(again.ok === true ? again.value.capabilities.structuredEvents : undefined, true);
 
   // A different person naming the same id is not a re-join: the claim is the
   // first actor's, and the second is refused rather than given it.

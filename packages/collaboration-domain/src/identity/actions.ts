@@ -29,7 +29,9 @@ export type WorkspaceAction =
   | "memory.archive"
   | "activity.read"
   | "snapshot.read"
-  | "snapshot.publish";
+  | "snapshot.publish"
+  | "snapshot.review"
+  | "snapshot.apply";
 
 /**
  * The kinds of resource an action can be checked against.
@@ -107,4 +109,6 @@ export const WORKSPACE_ACTION_MATRIX: Readonly<Record<WorkspaceAction, readonly 
 
     "snapshot.read": ALL_ROLES,
     "snapshot.publish": OWNER_AND_EDITOR,
+    "snapshot.review": OWNER_AND_EDITOR,
+    "snapshot.apply": OWNER_AND_EDITOR,
   };

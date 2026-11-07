@@ -60,7 +60,17 @@ export type WorktreeProvisionFailure = Extract<WorktreeProvisionResult, { readon
 
 /** The explicit handoff a future adapter uses as its launch cwd. */
 export type LaneStartHandoff = {
-  readonly workspaceId: WorkspaceId;
+  /**
+   * The tenant's workspace id, for the control plane. A UUID the server minted,
+   * and the only workspace value that may enter an API request.
+   */
+  readonly apiWorkspaceId: string;
+  /**
+   * The bridge's own id for the root this lane was created in, for every later
+   * bridge call this run makes. The two ids are different namespaces: the bridge
+   * mints a UUID per approved `--workspace` root and refuses one it did not mint.
+   */
+  readonly bridgeWorkspaceId: WorkspaceId;
   readonly sessionId: WorktreeCreateResult["sessionId"];
   readonly laneId: WorktreeCreateResult["laneId"];
   readonly metadata: LaneWorktreeMetadata;
@@ -72,8 +82,19 @@ export type PrepareLaneStartResult =
   | { readonly ok: true; readonly readiness: "ready"; readonly handoff: LaneStartHandoff }
   | { readonly ok: false; readonly provision: WorktreeProvisionFailure };
 
-/** Inputs for the route-independent lane-start preparation handoff. */
-export type PrepareLaneStartInput = WorktreeCreatePayload & {
+/**
+ * Inputs for the route-independent lane-start preparation handoff.
+ *
+ * The worktree payload arrives split rather than whole: the bridge is addressed
+ * by the id it minted for this root, and the attachment by the tenant's id. A
+ * single `workspaceId` here is what made the first bridge call of every lane
+ * start fail, so this type cannot express one.
+ */
+export type PrepareLaneStartInput = Omit<WorktreeCreatePayload, "workspaceId"> & {
+  /** The tenant's workspace id: the attachment route's address. */
+  readonly apiWorkspaceId: string;
+  /** The bridge's id for the root holding this folder: every bridge call's address. */
+  readonly bridgeWorkspaceId: WorkspaceId;
   readonly bridge: WorktreeProvisionBridge;
   readonly client: Pick<ApiClient, "attachLaneWorktree">;
   readonly accessToken: string;
@@ -100,6 +121,13 @@ const isAbsoluteLocalPath = (value: string): boolean =>
  * The listing is deliberately the authority for verification: the API callback
  * is not involved until the bridge has confirmed the branch, base and exact
  * local path. The path never crosses this callback boundary.
+ *
+ * The label is not a verification input. The bridge derives it (Ruling 17), so
+ * it is an answer rather than a fact the caller could check the answer against;
+ * comparing it would re-introduce the coupling that orphaned a worktree every
+ * time the two ends of one lane spelled it differently. What is checked is the
+ * part of a worktree that is not derived from a name: the path, the branch, the
+ * base commit and the state.
  */
 const verified = (
   input: ProvisionLaneWorktreeInput,
@@ -112,7 +140,6 @@ const verified = (
     created.laneId !== input.laneId ||
     created.resultCode !== "ok" ||
     !isAbsoluteLocalPath(created.path) ||
-    created.metadata.label !== input.label ||
     created.metadata.baseCommit !== input.baseCommit ||
     created.metadata.state !== "ready"
   ) {
@@ -131,7 +158,6 @@ const verified = (
     matches.length === 1 &&
     local !== undefined &&
     local.path === created.path &&
-    local.metadata.label === created.metadata.label &&
     local.metadata.branch === created.metadata.branch &&
     local.metadata.baseCommit === input.baseCommit &&
     local.metadata.state === "ready"
@@ -154,7 +180,6 @@ export const provisionLaneWorktree = async (
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
       laneId: input.laneId,
-      label: input.label,
       baseCommit: input.baseCommit,
     });
   } catch {
@@ -230,16 +255,15 @@ export const prepareLaneStart = async (
   input: PrepareLaneStartInput,
 ): Promise<PrepareLaneStartResult> => {
   const provision = await provisionLaneWorktree({
-    workspaceId: input.workspaceId,
+    workspaceId: input.bridgeWorkspaceId,
     sessionId: input.sessionId,
     laneId: input.laneId,
-    label: input.label,
     baseCommit: input.baseCommit,
     bridge: input.bridge,
     attachMetadata: async (metadata) => {
       const attached = await input.client.attachLaneWorktree(
         input.accessToken,
-        input.workspaceId,
+        input.apiWorkspaceId,
         input.sessionId,
         input.laneId,
         metadata,
@@ -255,7 +279,8 @@ export const prepareLaneStart = async (
     ok: true,
     readiness: "ready",
     handoff: {
-      workspaceId: input.workspaceId,
+      apiWorkspaceId: input.apiWorkspaceId,
+      bridgeWorkspaceId: input.bridgeWorkspaceId,
       sessionId: input.sessionId,
       laneId: input.laneId,
       metadata: provision.metadata,

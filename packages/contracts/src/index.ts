@@ -53,6 +53,8 @@ export {
   bridgeRequestSchema,
   bridgeResponseSchema,
   bridgeSessionDirectoryName,
+  bridgeSessionDirectoryPath,
+  bridgeSessionDirectoryRoot,
   bridgeSessionFileSchema,
   bridgeWorkspaceSchema,
   gitDiffPayloadSchema,
@@ -175,15 +177,38 @@ export {
   eventTypeSchema,
 } from "./events.ts";
 export type {
+  ApplyPayload,
+  ApplyResult,
   GitCommit,
+  GitMergePreviewPayload,
+  GitMergePreviewResult,
   GitResultCode,
+  LaneStatePayload,
+  LaneStateResult,
   LaneWorktreeMetadata,
   LocalWorktree,
   RecoveryJournalRecord,
+  SnapshotApplyRecordPayload,
+  SnapshotConflict,
+  SnapshotCreatePayload,
+  SnapshotCreateResult,
+  SnapshotFetchPayload,
+  SnapshotFetchResult,
+  SnapshotPublishPayload,
+  SnapshotPushPayload,
+  SnapshotPushResult,
 } from "./git.ts";
 export {
+  applyOutcomeAgrees,
+  applyPayloadSchema,
+  applyResultSchema,
   gitCommitSchema,
+  gitMergePreviewPayloadSchema,
+  gitMergePreviewResultSchema,
+  gitRemoteNameSchema,
   gitResultCodeSchema,
+  laneStatePayloadSchema,
+  laneStateResultSchema,
   laneWorktreeMetadataSchema,
   localPathSchema,
   localWorktreeSchema,
@@ -191,6 +216,20 @@ export {
   recoveryJournalOperationSchema,
   recoveryJournalRecordSchema,
   recoveryJournalStageSchema,
+  SNAPSHOT_PAGE_LIMIT,
+  snapshotApplyRecordPayloadSchema,
+  snapshotConflictSchema,
+  snapshotCreatePayloadSchema,
+  snapshotCreateResultSchema,
+  snapshotFetchPayloadSchema,
+  snapshotFetchResultSchema,
+  snapshotListResultSchema,
+  snapshotPublishPayloadSchema,
+  snapshotPushPayloadSchema,
+  snapshotPushResultSchema,
+  snapshotRefFor,
+  snapshotResolvePayloadSchema,
+  snapshotResultSchema,
   worktreeLabelSchema,
   worktreeStateSchema,
 } from "./git.ts";
@@ -199,6 +238,7 @@ export type {
   DeviceId,
   EventId,
   LaneId,
+  NotificationId,
   PlanStepId,
   SessionId,
   SnapshotId,
@@ -212,6 +252,7 @@ export {
   eventIdSchema,
   hasControlCharacter,
   laneIdSchema,
+  notificationIdSchema,
   planStepIdSchema,
   repoRelativePathSchema,
   sessionIdSchema,
@@ -305,6 +346,7 @@ export type {
 } from "./memory-events.ts";
 export {
   MEMORY_EVENT_SCHEMA_VERSION,
+  memoryContentPayloadSchema,
   memoryEventSchema,
   memoryEventTypeSchema,
 } from "./memory-events.ts";
@@ -312,6 +354,56 @@ export {
 // wire, it is the interface the projection consults and the role matrix
 // implements. It lives in this package because both sides already depend on it.
 export type { MemoryPolicy } from "./memory-policy.ts";
+// The agent-to-agent message plane. One lane speaks to another lane, a
+// session, or a human; the body is capped, the sender is a durable lane, and
+// the idempotency key is required because a doubled send is visible to a
+// reader.
+export type {
+  LaneCapabilityResult,
+  Message,
+  MessageBody,
+  MessageListQuery,
+  MessageListResult,
+  MessageReceiptPayload,
+  MessageReceiptResult,
+  MessageRecipient,
+  MessageSender,
+  MessageSendPayload,
+  MessageSendResult,
+  MessageSignal,
+  MessageStatus,
+} from "./messages.ts";
+export {
+  laneCapabilityResultSchema,
+  laneCapabilitySchema,
+  MESSAGE_BODY_MAX_LENGTH,
+  MESSAGE_PAGE_LIMIT,
+  MESSAGE_RECEIPT_LIMIT,
+  MESSAGE_TTL_MS,
+  messageBodySchema,
+  messageListQuerySchema,
+  messageListResultSchema,
+  messageReceiptPayloadSchema,
+  messageReceiptResultSchema,
+  messageSchema,
+  messageSendPayloadSchema,
+  messageSendResultSchema,
+  messageSignalSchema,
+  messageStatusSchema,
+} from "./messages.ts";
+export type {
+  Notification,
+  NotificationKind,
+  NotificationListResult,
+  NotificationReadResult,
+} from "./notifications.ts";
+export {
+  NOTIFICATION_PAGE_LIMIT,
+  notificationKindSchema,
+  notificationListResultSchema,
+  notificationReadResultSchema,
+  notificationSchema,
+} from "./notifications.ts";
 export type { PresenceLease, PresencePublish } from "./presence.ts";
 export {
   PRESENCE_MAX_LEASES,

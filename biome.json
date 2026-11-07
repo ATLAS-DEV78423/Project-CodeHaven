@@ -6,9 +6,12 @@
       "!vscode",
       "!.graphify",
       "!.opencode",
+      "!.local",
+      "!.superpowers",
       "!pnpm-lock.yaml",
       "!**/dist",
-      "!**/node_modules"
+      "!**/node_modules",
+      "!design/studio"
     ]
   },
   "formatter": {
@@ -18,5 +21,6 @@
     "lineWidth": 100
   },
   "linter": { "enabled": true, "rules": { "preset": "recommended" } },
+  "css": { "parser": { "tailwindDirectives": true } },
   "assist": { "actions": { "source": { "organizeImports": "on" } } }
 }

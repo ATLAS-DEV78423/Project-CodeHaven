@@ -226,6 +226,28 @@ test("the lane actor appends an event and gets the stored row back", async (t) =
   assert.equal(record.recordedAt, START);
 });
 
+test("browser activity is present on append and replay, and absent on other events", async (t) => {
+  const api = await startApi(t);
+  const token = await api.signInAs(EDITOR, "editor");
+
+  const browserEvent = envelope({ type: "browser_activity", browserActivity: "started" });
+  const appendedBrowser = await post(api.eventsUrl, browserEvent, token);
+  assert.equal(appendedBrowser.status, 201);
+  assert.equal(asObject(appendedBrowser.body).browserActivity, "started");
+
+  const ordinaryEvent = envelope({ type: "session_started" });
+  const appendedOrdinary = await post(api.eventsUrl, ordinaryEvent, token);
+  assert.equal(appendedOrdinary.status, 201);
+  assert.ok(!Object.hasOwn(asObject(appendedOrdinary.body), "browserActivity"));
+
+  const replay = await get(api.eventsUrl, token);
+  assert.equal(replay.status, 200);
+  const events = asObject(replay.body).events as readonly Record<string, unknown>[];
+  assert.equal(events.length, 2);
+  assert.equal(events[0]?.browserActivity, "started");
+  assert.ok(!Object.hasOwn(events[1] ?? {}, "browserActivity"));
+});
+
 test("a retry is a success that returns the original lane sequence", async (t) => {
   const api = await startApi(t);
   const token = await api.signInAs(EDITOR, "editor");

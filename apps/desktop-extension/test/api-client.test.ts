@@ -4,7 +4,12 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import test, { type TestContext } from "node:test";
 import { MEMORY_PROMPT_VERSION } from "@codehaven/context-core";
-import type { LaneEventEnvelope } from "@codehaven/contracts";
+import {
+  deviceIdSchema,
+  type LaneEventEnvelope,
+  snapshotIdSchema,
+  userIdSchema,
+} from "@codehaven/contracts";
 import {
   type ApiSession,
   createApiClient,
@@ -44,6 +49,12 @@ const SESSION_ID = "33333333-3333-4333-8333-333333333333";
 const LANE_ID = "77777777-7777-4777-8777-777777777777";
 const EVENT_ID = "88888888-8888-4888-8888-888888888888";
 const RUN_ID = "99999999-9999-4999-8999-999999999999";
+
+const SNAPSHOT_ID = snapshotIdSchema.parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+const OTHER_LANE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const REVIEWER = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const AUTHOR = userIdSchema.parse("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+const DEVICE = deviceIdSchema.parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
 
 const MEMORY_ID = "55555555-5555-4555-8555-555555555555";
 
@@ -195,6 +206,36 @@ const LANE_EVENT_PAGE = {
   latest: 2,
   caughtUp: true,
 };
+
+/**
+ * One stored snapshot as the list and the two verbs answer it.
+ *
+ * `reviewedBy`, `appliedLaneId` and `appliedResult` are required-nullable on the
+ * contract, so this fixture carries them even though it is the applied shape:
+ * a body that omitted them is a body this build could not tell "applied to my
+ * lane" from "applied elsewhere" about.
+ */
+const SNAPSHOT = {
+  snapshotId: SNAPSHOT_ID,
+  workspaceId: WORKSPACE,
+  sessionId: SESSION_ID,
+  laneId: LANE_ID,
+  baseCommit: LANE_WORKTREE.baseCommit,
+  commit: "89abcdef0123456789abcdef0123456789abcdef",
+  tree: LANE_WORKTREE.baseCommit,
+  ref: `refs/cosession/${SESSION_ID}/${LANE_ID}/${SNAPSHOT_ID}`,
+  authorId: AUTHOR,
+  deviceId: DEVICE,
+  idempotencyKey: "idem-1",
+  createdAt: "2026-10-31T10:00:00.000Z",
+  state: "applied",
+  reviewedBy: REVIEWER,
+  appliedLaneId: OTHER_LANE,
+  appliedResult: "ok",
+  // A clean apply, so nothing was resolved: `null`, not absent, because the
+  // server always knows the answer.
+  resolvedAt: null,
+} as const;
 
 const serve = async (
   t: TestContext,
@@ -718,7 +759,13 @@ test("a replay after a reconnect returns the same last event", async (t) => {
   const client = createApiClient({ baseUrl });
 
   const first = await client.readLaneEvents(SESSION.accessToken, WORKSPACE, SESSION_ID, LANE_ID, 0);
-  const replay = await client.readLaneEvents(SESSION.accessToken, WORKSPACE, SESSION_ID, LANE_ID, 0);
+  const replay = await client.readLaneEvents(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    0,
+  );
 
   assert.deepEqual(replay, first);
   if (!first.ok || !replay.ok) {
@@ -752,6 +799,292 @@ test("a replay page this build cannot read is malformed, never half a page", asy
       LANE_ID,
       0,
     );
+    assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+  }
+});
+
+test("the ticket route is called with the token in the header and nothing in the URL", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    body: { ticket: "t", expiresAt: "2026-01-01T00:02:00.000Z" },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.mintRealtimeTicket("access");
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.ok ? result.value : undefined, {
+    ticket: "t",
+    expiresAt: "2026-01-01T00:02:00.000Z",
+  });
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(requests[0]?.url, "/v1/realtime/ticket");
+  assert.equal(requests[0]?.headers.authorization, "Bearer access");
+  // A bearer token in a URL lands in a proxy log, a history record and a Referer.
+  assert.equal(requests[0]?.url.includes("access"), false);
+  // No body: everything the ticket asserts comes from the authenticated device.
+  assert.equal(requests[0]?.body, "");
+});
+
+test("a 501 ticket route is unsupported, not malformed", async (t) => {
+  const { baseUrl } = await serve(t, () => ({ status: 501, body: { code: "unsupported" } }));
+  const result = await createApiClient({ baseUrl }).mintRealtimeTicket("access");
+  assert.equal(result.ok, false);
+  assert.equal(result.ok === false && result.failure.kind, "unsupported");
+});
+
+test("a snapshot list is parsed, and its evidence survives the wire", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    body: { snapshots: [SNAPSHOT] },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.readSnapshots(SESSION.accessToken, WORKSPACE, SESSION_ID, LANE_ID);
+
+  assert.equal(result.ok, true);
+  const row = result.ok ? result.value[0] : undefined;
+  // The three fields the surface needs to tell "applied to my lane" from
+  // "applied elsewhere". A client that dropped them would compile and lie.
+  assert.equal(row?.appliedLaneId, OTHER_LANE);
+  assert.equal(row?.reviewedBy, REVIEWER);
+  assert.equal(row?.appliedResult, "ok");
+
+  // The route's own default page size: asking for a number here would be a
+  // second clamp that can drift from the server's.
+  assert.equal(
+    requests[0]?.url,
+    `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_ID}/lanes/${LANE_ID}/snapshots`,
+  );
+  assert.equal(requests[0]?.method, "GET");
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.equal(requests[0]?.body, "");
+});
+
+test("review and apply are POSTs whose body is the apply record, not a claim", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    body: { snapshot: SNAPSHOT },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const reviewed = await client.reviewSnapshot(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    SNAPSHOT_ID,
+  );
+  const applied = await client.recordSnapshotApply(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    SNAPSHOT_ID,
+    { targetLaneId: OTHER_LANE, resultCode: "ok", conflictedPaths: [] },
+  );
+
+  assert.equal(reviewed.ok, true);
+  assert.equal(applied.ok, true);
+  assert.equal(reviewed.ok ? reviewed.value.reviewedBy : undefined, REVIEWER);
+
+  const prefix = `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_ID}/lanes/${LANE_ID}/snapshots/${SNAPSHOT_ID}`;
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(requests[0]?.url, `${prefix}/review`);
+  // A review names nothing: the reviewer is the authenticated device, and a body
+  // that could name one is a body that could approve a snapshot for someone else.
+  assert.equal(requests[0]?.body, "");
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+
+  assert.equal(requests[1]?.method, "POST");
+  assert.equal(requests[1]?.url, `${prefix}/apply`);
+  // The body is the record the target lane made, not a claim about the snapshot:
+  // the commits and the base are already stored on the row.
+  assert.deepEqual(JSON.parse(requests[1]?.body ?? "{}"), {
+    targetLaneId: OTHER_LANE,
+    resultCode: "ok",
+    conflictedPaths: [],
+  });
+  assert.equal(requests[1]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.equal(requests[1]?.url.includes(SESSION.accessToken), false);
+});
+
+test("publishing a snapshot posts its metadata and parses the stored row", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 201,
+    body: { snapshot: SNAPSHOT },
+  }));
+  const client = createApiClient({ baseUrl });
+  const body = {
+    snapshotId: SNAPSHOT_ID,
+    baseCommit: SNAPSHOT.baseCommit,
+    commit: SNAPSHOT.commit,
+    tree: SNAPSHOT.tree,
+    ref: SNAPSHOT.ref,
+    authorId: AUTHOR,
+    deviceId: DEVICE,
+    idempotencyKey: "idem-1",
+    createdAt: SNAPSHOT.createdAt,
+  };
+  const result = await client.publishSnapshot(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    body,
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.ok ? result.value.snapshotId : undefined, SNAPSHOT_ID);
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(
+    requests[0]?.url,
+    `/v1/workspaces/${WORKSPACE}/sessions/${SESSION_ID}/lanes/${LANE_ID}/snapshots`,
+  );
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.deepEqual(JSON.parse(requests[0]?.body ?? "{}"), body);
+
+  const malformed = await serve(t, () => ({
+    status: 200,
+    body: { snapshot: { ...SNAPSHOT, state: "unknown" } },
+  }));
+  const refused = await createApiClient({ baseUrl: malformed.baseUrl }).publishSnapshot(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    body,
+  );
+  assert.equal(refused.ok, false);
+  assert.equal(refused.ok ? undefined : refused.failure.kind, "malformed");
+});
+
+test("a snapshot body this build cannot read is malformed, never a row without its evidence", async (t) => {
+  const unreadable: readonly unknown[] = [
+    // The evidence is required, not optional: an omitted field is a row whose
+    // reader cannot answer the question the field exists for.
+    { snapshots: [{ ...SNAPSHOT, appliedResult: undefined }] },
+    // A state this build does not know.
+    { snapshots: [{ ...SNAPSHOT, state: "published-ish" }] },
+    // `snapshots` is a list.
+    { snapshots: "none" },
+  ];
+
+  for (const body of unreadable) {
+    const { baseUrl } = await serve(t, () => ({ status: 200, body }));
+    const client = createApiClient({ baseUrl });
+
+    const result = await client.readSnapshots(SESSION.accessToken, WORKSPACE, SESSION_ID, LANE_ID);
+    assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
+  }
+});
+
+test("a refused snapshot verb is typed by status and echoes nothing", async (t) => {
+  // Reviewing one's own snapshot: the server's answer is `forbidden`, and the
+  // client must not read the body that says so.
+  const { baseUrl } = await serve(t, () => ({
+    status: 403,
+    body: { code: "forbidden", message: `snapshot ${SNAPSHOT_ID}` },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.reviewSnapshot(
+    SESSION.accessToken,
+    WORKSPACE,
+    SESSION_ID,
+    LANE_ID,
+    SNAPSHOT_ID,
+  );
+
+  assert.equal(result.ok, false);
+  const failure = result.ok ? undefined : result.failure;
+  assert.equal(failure?.kind, "forbidden");
+  assert.equal(JSON.stringify(failure).includes(SNAPSHOT_ID), false);
+  assert.equal(JSON.stringify(failure).includes(SESSION.accessToken), false);
+});
+
+test("the repository read addresses the route by the tenant id and keeps the identity fields", async (t) => {
+  const { baseUrl, requests } = await serve(t, () => ({
+    status: 200,
+    // The route's DTO: the identity plus the provenance the confirmation route
+    // recorded. The lane-start check reads the identity; the provenance is the
+    // server's clock and a user id, and this client draws neither.
+    body: {
+      repository: {
+        remoteUrl: "github.com/acme/api",
+        defaultBranch: "main",
+        confirmedAt: "2026-11-01T10:00:00.000Z",
+        confirmedBy: REVIEWER,
+        confirmedHead: LANE_WORKTREE.baseCommit,
+      },
+    },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.readWorkspaceRepository(SESSION.accessToken, WORKSPACE);
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.ok ? result.value : undefined, {
+    repository: { remoteUrl: "github.com/acme/api", defaultBranch: "main" },
+  });
+  assert.equal(requests[0]?.method, "GET");
+  assert.equal(requests[0]?.url, `/v1/workspaces/${WORKSPACE}/repository`);
+  assert.equal(requests[0]?.headers.authorization, `Bearer ${SESSION.accessToken}`);
+  assert.equal(requests[0]?.body, "");
+  assert.equal(requests[0]?.url.includes(SESSION.accessToken), false);
+});
+
+test("a workspace with no linked repository answers null, and null is not a failure", async (t) => {
+  const { baseUrl } = await serve(t, () => ({ status: 200, body: { repository: null } }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.readWorkspaceRepository(SESSION.accessToken, WORKSPACE);
+
+  // `null` is the route's honest "nothing is linked" — the lane-start check
+  // refuses on it, and a client that turned it into a failure would say
+  // "could not read" where the truth is "there is nothing to read".
+  assert.deepEqual(result, { ok: true, value: { repository: null } });
+});
+
+test("a raw remote url on the wire is malformed, never a value to compare", async (t) => {
+  // The schema's rule, kept at the client edge too: only the canonical form
+  // exists in this system, and a server echoing a raw — possibly
+  // credential-bearing — remote must not reach a comparison that would treat
+  // it as an identity.
+  const { baseUrl } = await serve(t, () => ({
+    status: 200,
+    body: {
+      repository: { remoteUrl: "https://acme:***@github.com/acme/api.git", defaultBranch: "main" },
+    },
+  }));
+  const client = createApiClient({ baseUrl });
+
+  const result = await client.readWorkspaceRepository(SESSION.accessToken, WORKSPACE);
+
+  assert.equal(result.ok, false);
+  const failure = result.ok ? undefined : result.failure;
+  assert.equal(failure?.kind, "malformed");
+  // The refused value does not travel: no credential, no raw remote.
+  assert.equal(JSON.stringify(failure).includes("github.com"), false);
+});
+
+test("a repository body this build cannot read is malformed", async (t) => {
+  const unreadable: readonly unknown[] = [
+    // The wrapper is the answer: a body with no `repository` key says nothing
+    // about this workspace's link.
+    {},
+    // A link missing its branch is a link this check cannot describe.
+    { repository: { remoteUrl: "github.com/acme/api" } },
+    // A non-canonical remote, schema-refused wherever it appears.
+    { repository: { remoteUrl: "https://github.com/acme/api", defaultBranch: "main" } },
+    // `repository` is null or a link, not a list of candidates.
+    { repository: [{ remoteUrl: "github.com/acme/api", defaultBranch: "main" }] },
+  ];
+
+  for (const body of unreadable) {
+    const { baseUrl } = await serve(t, () => ({ status: 200, body }));
+    const client = createApiClient({ baseUrl });
+
+    const result = await client.readWorkspaceRepository(SESSION.accessToken, WORKSPACE);
     assert.equal(result.ok ? undefined : result.failure.kind, "malformed");
   }
 });

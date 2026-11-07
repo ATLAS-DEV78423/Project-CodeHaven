@@ -1,5 +1,6 @@
 import {
   agentCapabilitiesSchema,
+  type LaneEventRecord,
   type LaneEventReplay,
   type LaneId,
   laneEventReplaySchema,
@@ -250,6 +251,23 @@ const readLaneReplays = (value: unknown): ReadonlyMap<string, unknown> | undefin
 };
 
 /**
+ * One stored record, projected to the four facts a row may carry.
+ *
+ * There is exactly one of these mappings. The read path (`lastLaneEvent`) and
+ * the incremental path (`applyLaneChange`) both call it, so a row means the same
+ * thing after a replay read and after a stream frame. A second projection here
+ * is how the two paths would drift: the same lane would describe itself one way
+ * when the surface opened and another way when an event arrived.
+ */
+export const projectLaneEvent = (record: LaneEventRecord): MissionControlLaneEvent => ({
+  type: record.type,
+  agentState: record.agentState,
+  occurredAt: record.occurredAt,
+  laneSequence: record.laneSequence,
+  ...(record.browserActivity === undefined ? {} : { browserActivity: record.browserActivity }),
+});
+
+/**
  * The last event in one lane's replay page, projected to the four facts a row
  * may carry.
  *
@@ -269,12 +287,18 @@ const lastLaneEvent = (page: LaneEventReplay | undefined): MissionControlLaneEve
   const last = page.events.reduce((highest, candidate) =>
     candidate.laneSequence > highest.laneSequence ? candidate : highest,
   );
-  return {
-    type: last.type,
-    agentState: last.agentState,
-    occurredAt: last.occurredAt,
-    laneSequence: last.laneSequence,
-  };
+  return projectLaneEvent(last);
+};
+
+/** Last browser state in a complete replay page, by lane sequence. */
+const lastBrowserActivity = (page: LaneEventReplay | undefined): "started" | "finished" | undefined => {
+  if (page === undefined || !page.caughtUp) return undefined;
+  return page.events
+    .filter((event) => event.type === "browser_activity" && event.browserActivity !== undefined)
+    .reduce<(typeof page.events)[number] | undefined>(
+      (latest, candidate) => latest === undefined || candidate.laneSequence > latest.laneSequence ? candidate : latest,
+      undefined,
+    )?.browserActivity;
 };
 
 /** The lanes body: `{ lanes: [...] }`, with each lane's replay attached by id. */
@@ -363,6 +387,7 @@ const readLanes = (
       return undefined;
     }
     const lastEvent = lastLaneEvent(parsedPage?.success ? parsedPage.data : undefined);
+    const browserActivity = lastBrowserActivity(parsedPage?.success ? parsedPage.data : undefined);
     // The durable event is the later fact. A lane whose registry state disagrees
     // with its last stored event is showing the stale one, so the event wins.
     const agentState = lastEvent?.agentState ?? wireAgentState;
@@ -377,6 +402,7 @@ const readLanes = (
       coordinationState,
       ...(termination === undefined ? {} : { termination }),
       ...(lastEvent === undefined ? {} : { lastEvent }),
+      ...(browserActivity === undefined ? {} : { browserActivity }),
       ...(worktree === undefined ? {} : { worktree }),
       ...(snapshotStatus === undefined ? {} : { snapshotStatus }),
       ...(parsedCapabilities?.success ? { capabilities: parsedCapabilities.data } : {}),
@@ -657,5 +683,77 @@ export const missionControlFromWire = (
       comments,
       presence,
     },
+  };
+};
+
+/**
+ * One lane's newest event, as a stream frame carries it.
+ *
+ * The shape is declared here rather than imported from the stream client for a
+ * structural reason: this is the adapter's own input contract — a lane id, the
+ * registry's status label read in the same poll, and the stored record. The
+ * client's frame type carries transport concerns (frame id, event name) that
+ * cannot reach a row, so the composition adapts one to the other at the seam
+ * instead of this file learning about sockets.
+ */
+export type MissionControlLaneChange = {
+  readonly laneId: LaneId;
+  readonly agentStatus: MissionControlAgentStatus;
+  readonly event: LaneEventRecord;
+};
+
+/**
+ * Apply one lane's change to an already-built snapshot.
+ *
+ * WHY THIS EXISTS
+ *
+ * `missionControlFromWire` assembles a whole snapshot from route bodies. A live
+ * stream frame is one event for one lane, and re-reading every route to show it
+ * would be the polling this surface is trying to stop doing. This is the seam:
+ * the frame lands on the snapshot that is already painted, and the presentation
+ * is derived again from the changed snapshot.
+ *
+ * WHY IT REUSES THE READ PATH'S PROJECTION
+ *
+ * `projectLaneEvent` is the same function `lastLaneEvent` calls, so the row's
+ * `lastEvent` is identical whether it came from a replay page or a frame. The
+ * description, tooltip, `ending` and next action are all derived downstream from
+ * `agentState` and `lastEvent` (`laneEnding`, `laneRows`), so they move because
+ * the snapshot moved — not because anything here formats a row.
+ *
+ * WHAT IT REFUSES
+ *
+ * A lane this surface does not show is ignored: a frame about it cannot move a
+ * row. A `laneSequence` at or below the one already applied is dropped and the
+ * same object is returned, so a duplicate frame is free to detect by identity.
+ * `coordinationState` and `at` are never touched — the stream carries no
+ * coordination decision, and an agent event must not imply one (ADR-0009 §4).
+ */
+export const applyLaneChange = (
+  snapshot: MissionControlSnapshot,
+  change: MissionControlLaneChange,
+): MissionControlSnapshot => {
+  const lane = snapshot.lanes.find((candidate) => candidate.laneId === change.laneId);
+  if (lane === undefined) {
+    return snapshot;
+  }
+  if (change.event.laneSequence <= (lane.lastEvent?.laneSequence ?? 0)) {
+    return snapshot;
+  }
+  return {
+    ...snapshot,
+    lanes: snapshot.lanes.map((candidate) =>
+      candidate.laneId !== change.laneId
+        ? candidate
+        : {
+            ...candidate,
+            agentState: change.event.agentState,
+            agentStatus: change.agentStatus,
+            lastEvent: projectLaneEvent(change.event),
+            ...(change.event.type === "browser_activity" && change.event.browserActivity !== undefined
+              ? { browserActivity: change.event.browserActivity }
+              : {}),
+          },
+    ),
   };
 };

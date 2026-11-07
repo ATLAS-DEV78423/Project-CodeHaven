@@ -9,7 +9,9 @@
     { "path": "packages/agent-core" },
     { "path": "packages/db" },
     { "path": "apps/local-agent-bridge" },
+    { "path": "apps/agent-mcp" },
     { "path": "apps/api" },
+    { "path": "apps/bff" },
     { "path": "apps/desktop-extension" }
   ]
 }

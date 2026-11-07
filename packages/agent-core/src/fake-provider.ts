@@ -56,6 +56,7 @@ export type FakeStep =
       readonly state: AgentState;
       readonly detail?: string;
       readonly changedPaths?: readonly string[];
+      readonly browserActivity?: "started" | "finished";
       readonly at?: string;
     }
   /** Pause until an approval message for `approvalId` arrives. */
@@ -234,6 +235,7 @@ export const createFakeAdapter = (options: {
     occurredAt: step.at ?? now().toISOString(),
     ...(step.detail === undefined ? {} : { detail: step.detail }),
     ...(step.changedPaths === undefined ? {} : { changedPaths: [...step.changedPaths] }),
+    ...(step.browserActivity === undefined ? {} : { browserActivity: step.browserActivity }),
   });
 
   /**
@@ -357,6 +359,12 @@ export const createFakeAdapter = (options: {
       start: async (input: AgentStartInput) => {
         if ((options.script.available ?? true) === false) {
           return { ok: false, reason: "not_available" };
+        }
+        // The fake starts no process, so it cannot spawn an MCP server for a
+        // run. It refuses rather than dropping the input and carrying on: a
+        // fixture that pretends the tools exist is a fixture that lies.
+        if (input.mcpServers !== undefined && input.mcpServers.length > 0) {
+          return { ok: false, reason: "unsupported_capability" };
         }
         if (input.model !== undefined && !capabilities[REQUIRED_CAPABILITY.model]) {
           return { ok: false, reason: "unsupported_capability" };
@@ -492,6 +500,7 @@ const emit = (
   extra: {
     readonly detail?: string;
     readonly changedPaths?: readonly string[];
+    readonly browserActivity?: "started" | "finished";
     readonly at?: string;
   } = {},
 ): FakeStep => ({ kind: "emit", type, state, ...extra });
@@ -511,6 +520,17 @@ export const fakeScripts = {
       emit("session_started", "running"),
       emit("progress_summary", "running", { detail: "reading the plan" }),
       emit("progress_summary", "running", { detail: "writing the change" }),
+      emit("session_finished", "completed"),
+    ],
+  }),
+
+  /** Browsing is a structured fact with no tool output or URL. */
+  browser: (): FakeScript => ({
+    steps: [
+      emit("session_started", "running"),
+      emit("browser_activity", "running", { browserActivity: "started" }),
+      emit("progress_summary", "running"),
+      emit("browser_activity", "running", { browserActivity: "finished" }),
       emit("session_finished", "completed"),
     ],
   }),

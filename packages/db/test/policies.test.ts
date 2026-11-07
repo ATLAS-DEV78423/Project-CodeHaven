@@ -56,6 +56,20 @@ const TABLES_WITH_POLICIES = [
   // append-only in the same shape as `memory_events`: a read policy and an
   // append policy, no update or delete policy.
   "lane_events",
+  // Migration 0016: published snapshots (CP6.7). Workspace-scoped, and the one
+  // table here that carries an UPDATE policy: a state transition is the only
+  // update the adapter issues, so the policy repeats the tenant predicate in
+  // `with check` rather than leaving the command unpoliced.
+  "snapshots",
+  // Migration 0018: notifications. The table is workspace-scoped for the
+  // append (the drain writes inside the workspace whose queue it is) but a
+  // notification is addressed to one person, so two of its three policies read
+  // `codehaven.user_id` and are registered as exemptions below.
+  "notifications",
+  // Migration 0019: the agent message plane (I7). Workspace-scoped under forced
+  // RLS, one policy per command: read, append and the receipt's forward-only
+  // update. There is deliberately no delete policy — a message is a record.
+  "agent_messages",
 ];
 
 /**
@@ -191,6 +205,19 @@ const BOOTSTRAP_POLICIES: Readonly<
     table: "invitations",
     command: "update",
     predicate: "token_hash = current_setting('codehaven.invitation_token_hash', true)",
+  },
+  notifications_recipient_read: {
+    table: "notifications",
+    command: "select",
+    // A notification belongs to one person, not to the workspace that caused
+    // it: the tenant predicate alone would let any member of a workspace read
+    // every other member's list. `nullif(..., '')` for the reason 0008 records.
+    predicate: "recipient_id = nullif(current_setting('codehaven.user_id', true), '')::uuid",
+  },
+  notifications_recipient_acknowledge: {
+    table: "notifications",
+    command: "update",
+    predicate: "recipient_id = nullif(current_setting('codehaven.user_id', true), '')::uuid",
   },
 };
 
@@ -386,6 +413,27 @@ test("activity_events allows append and read but never update or delete", () => 
     commands,
     ["insert", "select"],
     "activity_events must permit exactly select and insert",
+  );
+});
+
+test("notifications permits exactly append, read and acknowledge", () => {
+  // One policy per permitted command, for the reason `audit_events` records.
+  // Three things make this table different from the tenant tables and each is a
+  // way to get it wrong: `for all` would let any member of the workspace rewrite
+  // another person's row; a missing `update` policy would make the acknowledge
+  // route fail with a policy violation rather than a 404; and a `delete` policy
+  // would let a recipient destroy the record that they were told.
+  //
+  // The static shape is asserted here because the live check — `pg_policy` over
+  // a migrated database — only runs where a Postgres is available, and a
+  // migration rewritten to `for all` must fail on a machine with no database.
+  const commands = policiesOn("notifications")
+    .map((policy) => policy.command)
+    .sort();
+  assert.deepEqual(
+    commands,
+    ["insert", "select", "update"],
+    "notifications must permit exactly select, insert and update",
   );
 });
 

@@ -89,7 +89,7 @@ const rejectPrivateScope = (
 };
 
 /** The content a proposed, approved, edited, or refreshed memory carries. */
-const memoryContentPayloadSchema = z
+export const memoryContentPayloadSchema = z
   .strictObject({
     memoryId: memoryIdSchema,
     scope: memoryScopeSchema,

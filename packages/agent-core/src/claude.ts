@@ -1,5 +1,7 @@
 /// <reference types="node" />
 import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import {
   type AgentCapabilities,
@@ -11,12 +13,15 @@ import {
 import type {
   AgentAdapter,
   AgentDetection,
+  AgentMcpServer,
   AgentMessage,
   AgentOutcome,
   AgentRun,
   AgentStartInput,
   AgentStopResult,
 } from "./adapter.ts";
+import { mcpServerNamesAreValid } from "./adapter.ts";
+import { isBrowserActivitySignal } from "./browser-activity.ts";
 import { jsonLines } from "./ndjson.ts";
 import type { AgentProcess, AgentProcessPort } from "./process.ts";
 
@@ -46,8 +51,9 @@ import type { AgentProcess, AgentProcessPort } from "./process.ts";
  *   Inventing a finish from an exit code would erase the difference between "it
  *   did the work" and "it died", which is the one difference the contract
  *   insists on.
- * - **A `-p` run cannot answer an approval.** `--permission-prompts` defaults to
- *   `host`; with no host (which is what a bare `-p` launch is) the documented
+ * - **A `-p` run cannot answer an approval.** Installed Claude Code 2.1.238
+ *   rejects `--permission-prompts` as unknown. Its documented default is `host`;
+ *   with no host (which is what a bare `-p` launch is) the documented
  *   behaviour is that a call needing approval is denied, not parked — "In a
  *   Manual mode `claude -p` run, a call that needs approval is denied unless
  *   something approves it, such as a `PermissionRequest` hook or a
@@ -80,6 +86,15 @@ export type ClaudeExecutableOptions = {
 export type ClaudeAdapterOptions = ClaudeExecutableOptions & {
   readonly process: AgentProcessPort;
   readonly now?: () => Date;
+  /**
+   * Where a run's MCP configuration directory is created.
+   *
+   * The OS temporary directory by default. It is a scratch area, not a
+   * configuration directory: what this option must never become is the
+   * person's `~/.claude`, where a file written by a run would be that
+   * person's global configuration (AGENTS.md §5.3).
+   */
+  readonly mcpConfigRoot?: string;
 };
 
 /**
@@ -220,6 +235,9 @@ type RunState = {
   endedAs: AgentState | undefined;
   readonly settled: Promise<void>;
   readonly settle: () => void;
+  /** Removes this run's MCP configuration. A no-op when the run had none. */
+  readonly cleanup: () => Promise<void>;
+  readonly browserToolIds: Set<string>;
 };
 
 const deferred = (): { readonly promise: Promise<void>; readonly resolve: () => void } => {
@@ -248,6 +266,7 @@ const event = (
   extra: {
     readonly detail?: string;
     readonly changedPaths?: readonly string[];
+    readonly browserActivity?: "started" | "finished";
   } = {},
 ): AgentEvent => ({
   type,
@@ -255,6 +274,7 @@ const event = (
   occurredAt: timestamp(now),
   ...(extra.detail === undefined ? {} : { detail: extra.detail }),
   ...(extra.changedPaths === undefined ? {} : { changedPaths: [...extra.changedPaths] }),
+  ...(extra.browserActivity === undefined ? {} : { browserActivity: extra.browserActivity }),
 });
 
 /** The version token from `claude --version`'s `<version> (Claude Code)` line. */
@@ -335,6 +355,42 @@ const changedPathsOf = (state: RunState, content: readonly unknown[]): string[] 
   return [...new Set(paths)].slice(0, 200);
 };
 
+/**
+ * Write this run's MCP configuration and hand back the file's path.
+ *
+ * Claude Code takes its MCP servers from a JSON file named by `--mcp-config`
+ * (`claude --help`, 2.1.238: "Load MCP servers from JSON files or strings").
+ * The file is written per run, in a fresh temporary directory, and it holds
+ * only the command and its arguments — never a token. The lane capability
+ * lives in its own file, whose *path* the arguments name.
+ *
+ * The directory is the OS temporary directory, which on Windows is
+ * `%LOCALAPPDATA%\Temp` — under the user profile, but a scratch area and not a
+ * configuration directory. What this must never be is the person's `~/.claude`,
+ * where a run's file would mutate their global configuration. The `0600` mode
+ * is requested and is inert on NTFS (AGENTS.md §6.2): there, the protection is
+ * the directory's inherited ACL.
+ */
+const writeMcpConfig = async (
+  servers: readonly AgentMcpServer[],
+  root: string,
+): Promise<{ readonly path: string; readonly directory: string }> => {
+  const directory = await mkdtemp(join(root, "codehaven-claude-mcp-"));
+  const path = join(directory, "mcp.json");
+  const mcpServers: Record<string, { command: string; args: string[] }> = {};
+  for (const server of servers) {
+    mcpServers[server.name] = { command: server.command, args: [...server.args] };
+  }
+  await writeFile(path, JSON.stringify({ mcpServers }), { encoding: "utf8", mode: 0o600 });
+  return { path, directory };
+};
+
+/** Remove a run's MCP configuration. A failed removal is not a failed run. */
+const removeMcpConfig = async (directory: string | undefined): Promise<void> => {
+  if (directory === undefined) return;
+  await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+};
+
 export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter => {
   const now = options.now ?? (() => new Date());
   const runs = new Map<string, RunState>();
@@ -396,9 +452,34 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
         state.queue.push(
           event(now, "status_changed", "running", { detail: "a tool call was denied" }),
         );
+        return;
       }
-      // `api_retry`, plugin install, hook and compact envelopes are not mapped:
-      // no normalized event can state them without inventing a meaning.
+      if (envelope.subtype === "api_retry") {
+        // A retry is the difference between a run that is waiting and a run that
+        // looks hung: an upstream that answers 503 ten times with backoff is five
+        // minutes of silence the stream cannot otherwise explain. The counters
+        // are stated when the envelope carries them and never invented; the
+        // envelope's `error` text is upstream transcript and stays out.
+        const attempt = envelope.attempt;
+        const maxRetries = envelope.max_retries;
+        const counted =
+          typeof attempt === "number" &&
+          Number.isInteger(attempt) &&
+          attempt > 0 &&
+          typeof maxRetries === "number" &&
+          Number.isInteger(maxRetries) &&
+          maxRetries >= attempt;
+        state.queue.push(
+          event(now, "status_changed", "running", {
+            detail: counted
+              ? `the provider is retrying (attempt ${attempt} of ${maxRetries})`
+              : "the provider is retrying",
+          }),
+        );
+        return;
+      }
+      // Plugin install, hook and compact envelopes are not mapped: no normalized
+      // event can state them without inventing a meaning.
       return;
     }
     if (type === "assistant") {
@@ -406,16 +487,42 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
       const message = envelope.message;
       const content = isRecord(message) && Array.isArray(message.content) ? message.content : [];
       const paths = changedPathsOf(state, content);
+      let browserStarted = false;
+      for (const block of content) {
+        if (!isRecord(block) || block.type !== "tool_use" || typeof block.name !== "string") continue;
+        const input = isRecord(block.input) ? block.input : {};
+        if (!isBrowserActivitySignal({
+          name: block.name,
+          ...(typeof input.command === "string" ? { command: input.command } : {}),
+        })) continue;
+        if (typeof block.id === "string" && !state.browserToolIds.has(block.id)) {
+          const wasIdle = state.browserToolIds.size === 0;
+          state.browserToolIds.add(block.id);
+          if (wasIdle) state.queue.push(event(now, "browser_activity", "running", { browserActivity: "started" }));
+        }
+        browserStarted = true;
+      }
       if (paths.length > 0) {
         state.queue.push(event(now, "files_changed", "running", { changedPaths: paths }));
-        return;
       }
+      if (browserStarted || paths.length > 0) return;
       // Text and thinking blocks are transcript: the event says only that the
       // agent produced something. `detail` never carries the blocks' text.
       const hasToolUse = content.some((block) => isRecord(block) && block.type === "tool_use");
       const hasText = content.some((block) => isRecord(block) && block.type === "text");
       if (hasToolUse || hasText) {
         state.queue.push(event(now, "progress_summary", "running"));
+      }
+      return;
+    }
+    if (type === "user") {
+      const message = envelope.message;
+      const content = isRecord(message) && Array.isArray(message.content) ? message.content : [];
+      for (const block of content) {
+        if (!isRecord(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
+        if (state.browserToolIds.delete(block.tool_use_id)) {
+          if (state.browserToolIds.size === 0) state.queue.push(event(now, "browser_activity", "running", { browserActivity: "finished" }));
+        }
       }
       return;
     }
@@ -443,19 +550,27 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
         if (!state.terminal) mapEnvelope(state, envelope);
       }
       // The stream ended without a `result`: the run died, it did not finish.
+      // Only THIS path closes the queue when it is the one ending the run. A
+      // `stop()` in flight has already claimed the ending (`finishAs` set
+      // `terminal`) and still owes a terminal event; closing here would drop
+      // that event into a closed queue (the MCP cleanup added an await to the
+      // stop path, which made a previously latent race deterministic).
       if (!state.terminal) {
         finishAs(state, "failed");
         state.queue.push(event(now, "session_error", "failed"));
+        state.queue.close();
       }
-      state.queue.close();
     } catch {
       // A malformed line or a read failure is the same fact as an early exit:
       // this run cannot be read any further, and it did not finish.
       if (!state.terminal) {
         finishAs(state, "failed");
         state.queue.push(event(now, "session_error", "failed"));
+        state.queue.close();
       }
-      state.queue.close();
+    } finally {
+      // The run is over: this run's MCP configuration has no reader left.
+      await state.cleanup();
     }
   };
 
@@ -465,6 +580,11 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
     }
     if (input.resume !== undefined && !defaultCapabilities.resume) {
       return { ok: false, reason: "unsupported_capability" };
+    }
+    // A name that cannot be a configuration key would address a different
+    // configuration than the one that was asked for.
+    if (!mcpServerNamesAreValid(input.mcpServers)) {
+      return { ok: false, reason: "invalid_input" };
     }
     const executable = resolveClaudeExecutable(options);
     if (executable === undefined) return { ok: false, reason: "not_available" };
@@ -478,6 +598,20 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
       if (previous.sessionId === undefined) return { ok: false, reason: "invalid_input" };
       resumeSession = previous.sessionId;
     }
+    let mcpConfig: { readonly path: string; readonly directory: string } | undefined;
+    if (input.mcpServers !== undefined && input.mcpServers.length > 0) {
+      try {
+        mcpConfig = await writeMcpConfig(
+          input.mcpServers,
+          options.mcpConfigRoot ?? tmpdir(),
+        );
+      } catch {
+        // A configuration that could not be written is a run that cannot have
+        // its tools: starting it and pretending they exist would be a lie the
+        // model would discover as a missing tool.
+        return { ok: false, reason: "invalid_input" };
+      }
+    }
     const args = [
       "--print",
       "--output-format",
@@ -490,12 +624,10 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
       // need an allow rule, and with nobody to answer they are denied.
       "--permission-mode",
       "acceptEdits",
-      // Nobody can answer a prompt from a bare `-p` run. Saying so explicitly
-      // (documented, v2.1.259+) also tells the agent not to retry a denied call.
-      "--permission-prompts",
-      "none",
       ...(input.model === undefined ? [] : ["--model", input.model]),
       ...(resumeSession === undefined ? [] : ["--resume", resumeSession]),
+      // The MCP configuration of this run, in this run's temporary directory.
+      ...(mcpConfig === undefined ? [] : ["--mcp-config", mcpConfig.path]),
       // Last, positional, as every documented example writes it.
       input.instructions,
     ];
@@ -510,6 +642,7 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
         env: {},
       });
     } catch {
+      await removeMcpConfig(mcpConfig?.directory);
       return { ok: false, reason: "not_available" };
     }
     // Both CLIs read stdin when it is a pipe: `codex exec` appends it as a block
@@ -530,6 +663,10 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
       endedAs: undefined,
       settled: settled.promise,
       settle: settled.resolve,
+      cleanup: async () => {
+        await removeMcpConfig(mcpConfig?.directory);
+      },
+      browserToolIds: new Set(),
     };
     runs.set(run.runId, state);
     state.queue.push(event(now, "session_started", "running"));
@@ -574,13 +711,17 @@ export const createClaudeAdapter = (options: ClaudeAdapterOptions): AgentAdapter
     // `session_error` in for a run this adapter is ending deliberately.
     finishAs(state, "cancelled");
     const stopped = await state.providerProcess.stop().catch(() => undefined);
+    // Publish the terminal event BEFORE the cleanup await: the stream's end is
+    // racing this path, and the event is the one thing a caller is waiting on.
     if (stopped === undefined) {
       state.queue.push(event(now, "session_error", "failed"));
       state.queue.close();
+      await state.cleanup();
       return { ok: false, reason: "invalid_input" };
     }
     state.queue.push(event(now, "session_finished", "cancelled"));
     state.queue.close();
+    await state.cleanup();
     return {
       ok: true,
       value: { runId: state.run.runId, state: "cancelled", graceful: false },

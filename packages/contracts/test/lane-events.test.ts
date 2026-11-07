@@ -60,6 +60,7 @@ test("the envelope adds no free-text field of its own", () => {
   // what ADR-0009 §6 forbids.
   assert.deepEqual(Object.keys(laneEventEnvelopeSchema.shape).sort(), [
     "agentState",
+    "browserActivity",
     "changedPaths",
     "detail",
     "eventId",
@@ -68,6 +69,20 @@ test("the envelope adds no free-text field of its own", () => {
     "runSequence",
     "type",
   ]);
+  for (const browserActivity of ["started", "finished"]) {
+    assert.equal(
+      laneEventEnvelopeSchema.safeParse({ ...envelope, type: "browser_activity", browserActivity })
+        .success,
+      true,
+    );
+  }
+  assert.ok(
+    rejects(laneEventEnvelopeSchema, {
+      ...envelope,
+      type: "browser_activity",
+      browserActivity: "https://example.test",
+    }),
+  );
 });
 
 test("runIdSchema is an opaque uuid, not a provider session id", () => {

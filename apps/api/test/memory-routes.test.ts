@@ -14,6 +14,7 @@ import type {
   WorkspaceId,
   WorkspaceRole,
 } from "@codehaven/contracts";
+import { memoryContentPayloadSchema } from "@codehaven/contracts";
 import {
   createMemoryMembershipPort,
   createMemoryTokenPort,
@@ -96,6 +97,8 @@ const content = (memoryId: MemoryId, overrides: Record<string, unknown> = {}) =>
 type Api = {
   readonly baseUrl: string;
   readonly signInAs: (userId: UserId, role: WorkspaceRole) => Promise<string>;
+  /** The log a proposal is published to, so a test can read the queue it fills. */
+  readonly activity: ReturnType<typeof createMemoryActivityPort>;
 };
 
 const startApi = async (
@@ -115,7 +118,7 @@ const startApi = async (
   const server = createApiServer({
     ports: { devices, memberships },
     sessionPorts: { sessions, lanes, plan, activity, memberships, audit },
-    ...(options?.withMemory === false ? {} : { memoryPorts: { memory, memberships } }),
+    ...(options?.withMemory === false ? {} : { memoryPorts: { memory, memberships, activity } }),
     now: () => clock,
   });
 
@@ -151,7 +154,7 @@ const startApi = async (
     return token;
   };
 
-  return { baseUrl, signInAs };
+  return { baseUrl, signInAs, activity };
 };
 
 const memoryUrl = (api: Api, suffix = ""): string =>
@@ -178,6 +181,105 @@ test("an editor proposes, and a viewer reads it but may not propose", async (t) 
   const refused = await post(memoryUrl(api), content(MEMORY_B), viewerToken);
   assert.equal(refused.status, 403);
   assert.deepEqual(asObject(refused.body), FORBIDDEN);
+});
+
+test("re-proposing an existing memory id is a conflict, and the original stands", async (t) => {
+  // The `memoryId` rides in the request body, so a caller can aim a new proposal
+  // at a memory that already exists — which the projection used to answer by
+  // quietly replacing it (and resetting an approved memory to `proposed`). The
+  // store now refuses the reuse, and the first proposal is untouched.
+  const api = await startApi(t);
+  const token = await api.signInAs(EDITOR, "editor");
+
+  assert.equal((await post(memoryUrl(api), content(MEMORY_A), token)).status, 201);
+
+  const reused = await post(memoryUrl(api), content(MEMORY_A), token);
+  assert.equal(reused.status, 409);
+  assert.equal(asObject(reused.body).code, "conflict");
+
+  const listed = await get(memoryUrl(api), token);
+  const memories = asObject(listed.body).memories as { memoryId: string }[];
+  assert.equal(memories.length, 1);
+  assert.equal(memories[0]?.memoryId, MEMORY_A);
+});
+
+test("a proposal reaches the queue, so a drain has something to claim", async (t) => {
+  const api = await startApi(t);
+  const token = await api.signInAs(EDITOR, "editor");
+
+  const response = await post(memoryUrl(api), content(MEMORY_A), token);
+  assert.equal(response.status, 201);
+
+  const queued = await api.activity.listOutbox(WORKSPACE, { status: "pending" });
+  assert.equal(queued.length, 1);
+  const [row] = queued;
+  assert.ok(row);
+
+  const event = await api.activity.findEvent(WORKSPACE, row.eventId);
+  assert.ok(event, "the outbox row must name a real activity event");
+  // The type the projection branches on, and the payload it parses. If either
+  // drifts, `projectEvent` answers "nobody" and no notification is written —
+  // silently, because totality is the projection's job.
+  assert.equal(event.type, "memory.proposed");
+  assert.equal(
+    memoryContentPayloadSchema.safeParse(event.payload).success,
+    true,
+    "the queued payload must be the one memoryContentPayloadSchema accepts",
+  );
+  // Session-less on purpose: `activity_events` carries
+  // `check ((session_id is null) = (session_sequence is null))`, and the
+  // per-session cursor belongs to the agent engine. A proposal is a
+  // workspace-level fact.
+  assert.equal(event.sessionId, undefined);
+});
+
+test("a decision reaches the queue, so the drain has it too", async (t) => {
+  // The symmetry defect: `propose` enqueues and `settle` did not, so the
+  // decision that closes a proposal left no activity row and no queue row —
+  // nothing downstream could see it. Same harness as the proposal test above.
+  const api = await startApi(t);
+  const editorToken = await api.signInAs(EDITOR, "editor");
+  const ownerToken = await api.signInAs(OWNER, "owner");
+
+  assert.equal((await post(memoryUrl(api), content(MEMORY_A), editorToken)).status, 201);
+
+  const approved = await post(
+    memoryUrl(api, `/${MEMORY_A}/decision`),
+    { decision: "approve", reasonCode: "user_confirmed" },
+    ownerToken,
+  );
+  assert.equal(approved.status, 200);
+
+  const queued = await api.activity.listOutbox(WORKSPACE, { status: "pending" });
+  assert.equal(queued.length, 2, "the proposal and the decision each own one queue row");
+
+  const decisionEvents = [];
+  for (const row of queued) {
+    const event = await api.activity.findEvent(WORKSPACE, row.eventId);
+    assert.ok(event, "every outbox row must name a real activity event");
+    if (event.type === "memory.approved") {
+      decisionEvents.push(event);
+    }
+  }
+  const [decision] = decisionEvents;
+  assert.ok(decision, "exactly one queue row must name the memory.approved event");
+  assert.equal(decisionEvents.length, 1);
+
+  // The type and payload the rest of the pipeline reads. `projectEvent`
+  // answers "nobody" for `memory.approved` today, and the queue row must
+  // still describe the real event — the drain delivers the row, the
+  // recipient rule is a separate decision (see AGENTS.md §9).
+  assert.equal(decision.type, "memory.approved");
+  assert.equal(
+    memoryContentPayloadSchema.safeParse(decision.payload).success,
+    true,
+    "the queued payload must be the one memoryContentPayloadSchema accepts",
+  );
+  // Session-less on purpose, exactly as the proposal is: `enqueue` carries no
+  // session binding even for a session-scoped memory, because the per-session
+  // cursor belongs to the engine. A decision on a workspace_shared memory is
+  // a workspace-level fact either way.
+  assert.equal(decision.sessionId, undefined);
 });
 
 test("only an owner may approve, and the approval is what the workspace reads", async (t) => {

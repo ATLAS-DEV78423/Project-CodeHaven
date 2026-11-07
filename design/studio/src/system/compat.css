@@ -1,0 +1,56 @@
+/* design/studio/src/system/compat.css
+ * Vendored components ship their own variables. This is the only file allowed
+ * to redefine them, and every value points at a token from
+ * docs/design/design-system.md. */
+
+:root {
+  /* React Bits stepper */
+  --stepper-frame: var(--color-ink-850);
+  --stepper-frame-edge: var(--color-line);
+  --stepper-frame-highlight: rgba(255, 255, 255, 0.05);
+  --stepper-frame-shadow: none;
+  --stepper-tile: var(--color-ink-800);
+  --stepper-tile-edge: var(--color-line);
+  --stepper-tile-highlight: rgba(255, 255, 255, 0.08);
+  --stepper-tile-shadow: none;
+  --stepper-accent: var(--color-violet-500);
+  --stepper-text: var(--color-fg-3);
+  --stepper-text-active: var(--color-fg);
+
+  /* The rest of the stepper's vocabulary, same mapping. */
+  --stepper-well: rgba(255, 255, 255, 0.04);
+  --stepper-track: var(--color-line);
+  --stepper-faint: var(--color-fg-4);
+  --stepper-solid: var(--color-fg);
+  --stepper-solid-ink: var(--color-ink-950);
+  --stepper-hover-fill: rgba(255, 255, 255, 0.06);
+
+  /* Kokonut and Magic UI assume this pair */
+  --background: var(--color-ink-900);
+  --foreground: var(--color-fg);
+  --muted: var(--color-ink-800);
+  --muted-foreground: var(--color-fg-3);
+  --border: var(--color-line);
+  --ring: var(--color-violet-500);
+  --radius: 10px;
+}
+
+/* Clamp the two things libraries always break: radius and weight. */
+[data-vendored] * {
+  border-radius: min(var(--radius, 10px), 24px);
+  font-weight: min(var(--fw, 600), 600);
+}
+
+/* A circle is a shape, not a radius: it survives the clamp. */
+[data-vendored] [data-round] {
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-vendored] *,
+  [data-vendored] *::before,
+  [data-vendored] *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}

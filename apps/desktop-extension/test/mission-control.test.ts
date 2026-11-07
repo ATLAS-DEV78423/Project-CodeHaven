@@ -2,20 +2,27 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type {
   AgentCapabilities,
+  LaneEventRecord,
   LaneId,
   PlanStepId,
   SessionId,
   UserId,
 } from "@codehaven/contracts";
+import { laneEventRecordSchema } from "@codehaven/contracts";
 import {
   deriveMissionControl,
   type MissionControlLane,
   type MissionControlPlanStep,
   type MissionControlPresentation,
+  type MissionControlRow,
   type MissionControlSnapshot,
   signedOutSnapshot,
 } from "../src/session/mission-control.ts";
-import { missionControlFromWire } from "../src/session/mission-control-wire.ts";
+import {
+  applyLaneChange,
+  missionControlFromWire,
+  projectLaneEvent,
+} from "../src/session/mission-control-wire.ts";
 
 const SESSION_ID = "11111111-1111-4111-8111-111111111111" as SessionId;
 const OTHER_SESSION = "22222222-2222-4222-8222-222222222222" as SessionId;
@@ -23,6 +30,7 @@ const OWNER = "33333333-3333-4333-8333-333333333333" as UserId;
 const EDITOR = "44444444-4444-4444-8444-444444444444" as UserId;
 const GONE = "55555555-5555-4555-8555-555555555555" as UserId;
 const LANE = "66666666-6666-4666-8666-666666666666" as LaneId;
+const OTHER_LANE = "99999999-9999-4999-8999-999999999999" as LaneId;
 const STEP_ONE = "77777777-7777-4777-8777-777777777777" as PlanStepId;
 const STEP_TWO = "88888888-8888-4888-8888-888888888888" as PlanStepId;
 
@@ -60,6 +68,18 @@ const storedEvent = (
   recordedAt: AT,
 });
 
+/**
+ * The same row, as a stream frame carries it.
+ *
+ * Parsed through the real contract schema rather than cast, so the fixture can
+ * only be a record the server could actually have stored.
+ */
+const frameEvent = (
+  laneSequence: number,
+  type: "session_started" | "session_finished",
+  agentState: "running" | "completed",
+): LaneEventRecord => laneEventRecordSchema.parse(storedEvent(laneSequence, type, agentState));
+
 const FIRST_EVENT = storedEvent(1, "session_started", "running");
 const LAST_EVENT = storedEvent(2, "session_finished", "completed");
 
@@ -93,6 +113,49 @@ const laneFromReplay = (
   const built = result.snapshot.lanes[0];
   assert.ok(built);
   return built;
+};
+
+/**
+ * A live snapshot with one idle lane and no replay yet: the surface a person is
+ * looking at just before the first frame arrives.
+ */
+const idleLaneSnapshot = (): MissionControlSnapshot => {
+  const result = missionControlFromWire({
+    access: "editor",
+    connection: "live",
+    at: AT,
+    session: {
+      session: {
+        sessionId: SESSION_ID,
+        goal: "Watch the lane",
+        state: "open",
+        baseCommit: BASE_COMMIT,
+      },
+    },
+    lanes: {
+      lanes: [
+        {
+          laneId: LANE,
+          actorId: EDITOR,
+          providerId: "claude-code",
+          agentStatus: "idle",
+          coordinationState: "active",
+        },
+      ],
+    },
+  });
+  assert.equal(result.ok, true, "the idle lane snapshot was refused");
+  if (!result.ok) {
+    return assert.fail("the idle lane snapshot was refused");
+  }
+  return result.snapshot;
+};
+
+/** The one lane row a presentation paints. */
+const laneRow = (presentation: MissionControlPresentation): MissionControlRow => {
+  const row = presentation.sections.find((section) => section.id === "lanes")?.rows[0];
+  assert.ok(row, "the lanes section painted no row");
+  return row;
 };
 
 /** A snapshot with everything settled, so each test can change one thing. */
@@ -543,6 +606,7 @@ test("a replay that is not caught up does not paint its last row as the last eve
   // Two events differ only by cursor. Painting #2 as "the last event" when the
   // lane's highest is #7 would be a wrong fact, not a partial one.
   assert.equal(row.lastEvent, undefined);
+  assert.equal(row.browserActivity, undefined);
   assert.equal(row.agentState, "running");
 });
 
@@ -1043,4 +1107,132 @@ test("a route that has not answered yet is an empty section, not a refusal", () 
   assert.deepEqual(result.snapshot.lanes, []);
   assert.deepEqual(result.snapshot.plan, []);
   assert.deepEqual(result.snapshot.participants, []);
+});
+
+test("a lane frame moves the row, and a repeated sequence does not", () => {
+  const snapshot = idleLaneSnapshot();
+  assert.equal(deriveMissionControl(snapshot).nextAction.id, "nothing-pending");
+
+  const running = applyLaneChange(snapshot, {
+    laneId: LANE,
+    agentStatus: "working",
+    event: frameEvent(1, "session_started", "running"),
+  });
+
+  // The same frame twice is one fact. Returning the same object is what makes a
+  // duplicate free to detect and impossible to paint as a second change.
+  const repeated = applyLaneChange(running, {
+    laneId: LANE,
+    agentStatus: "working",
+    event: frameEvent(1, "session_started", "running"),
+  });
+  assert.equal(repeated, running);
+
+  const settled = applyLaneChange(running, {
+    laneId: LANE,
+    agentStatus: "idle",
+    event: frameEvent(2, "session_finished", "completed"),
+  });
+
+  const before = laneRow(deriveMissionControl(running));
+  const after = laneRow(deriveMissionControl(settled));
+
+  // All four facts the plan names move, and none of them from a read.
+  assert.match(after.description, /Last event: #2 session_finished · completed/);
+  assert.match(after.tooltip, /Last durable event #2 session_finished at/);
+  assert.equal(after.ending, "completed");
+  assert.equal(deriveMissionControl(settled).nextAction.id, "lane-completed");
+
+  assert.equal(before.ending, undefined);
+  assert.equal(deriveMissionControl(running).nextAction.id, "nothing-pending");
+  assert.notEqual(after.description, before.description);
+  assert.notEqual(after.tooltip, before.tooltip);
+
+  // The stream carries no coordination decision, so the record's is untouched.
+  assert.equal(settled.lanes[0]?.coordinationState, "active");
+  assert.equal(settled.at, snapshot.at);
+});
+
+test("browser activity from replay lights the lane detail and projects safely", () => {
+  const browser = laneEventRecordSchema.parse({
+    ...storedEvent(1, "session_started", "running"),
+    type: "browser_activity",
+    browserActivity: "started",
+  });
+  const lane = laneFromReplay({ events: [browser], nextCursor: 1, latest: 1, caughtUp: true });
+  assert.equal(lane.lastEvent?.browserActivity, "started");
+  assert.equal(lane.browserActivity, "started");
+  const row = laneRow(deriveMissionControl({ ...idleLaneSnapshot(), lanes: [lane] }));
+  assert.match(row.description, /Browser: browsing/);
+  assert.match(row.tooltip, /Browser: browsing/);
+  const progress = laneEventRecordSchema.parse({ ...storedEvent(2, "session_started", "running"), type: "progress_summary" });
+  const replayedWithProgress = laneFromReplay({ events: [browser, progress], nextCursor: 2, latest: 2, caughtUp: true });
+  assert.equal(replayedWithProgress.browserActivity, "started");
+  assert.match(laneRow(deriveMissionControl({ ...idleLaneSnapshot(), lanes: [replayedWithProgress] })).description, /Browser: browsing/);
+  const continued = applyLaneChange({ ...idleLaneSnapshot(), lanes: [lane] }, { laneId: LANE, agentStatus: "working", event: progress });
+  assert.equal(continued.lanes[0]?.browserActivity, "started");
+  assert.match(laneRow(deriveMissionControl(continued)).description, /Browser: browsing/);
+  const finished = laneEventRecordSchema.parse({ ...browser, laneSequence: 2, runSequence: 2, browserActivity: "finished" });
+  const idle = laneFromReplay({ events: [browser, finished], nextCursor: 2, latest: 2, caughtUp: true });
+  assert.match(laneRow(deriveMissionControl({ ...idleLaneSnapshot(), lanes: [idle] })).description, /Browser: idle/);
+  assert.equal(idle.browserActivity, "finished");
+});
+
+test("browser activity frames start and finish without duplicate or out-of-order regression", () => {
+  const snapshot = idleLaneSnapshot();
+  const started = laneEventRecordSchema.parse({ ...storedEvent(1, "session_started", "running"), type: "browser_activity", browserActivity: "started" });
+  const finished = laneEventRecordSchema.parse({ ...storedEvent(2, "session_finished", "completed"), type: "browser_activity", browserActivity: "finished" });
+  const browsing = applyLaneChange(snapshot, { laneId: LANE, agentStatus: "working", event: started });
+  assert.equal(browsing.lanes[0]?.browserActivity, "started");
+  const idle = applyLaneChange(browsing, { laneId: LANE, agentStatus: "idle", event: finished });
+  assert.equal(idle.lanes[0]?.browserActivity, "finished");
+  assert.equal(applyLaneChange(idle, { laneId: LANE, agentStatus: "working", event: started }), idle);
+  assert.equal(applyLaneChange(idle, { laneId: LANE, agentStatus: "working", event: finished }), idle);
+});
+
+test("a frame paints the same last event a replay read would, because one projection serves both", () => {
+  const page = { events: [FIRST_EVENT], nextCursor: 1, latest: 1, caughtUp: true };
+  const result = missionControlFromWire({
+    access: "editor",
+    connection: "live",
+    at: AT,
+    lanes: { lanes: [WIRE_LANE] },
+    laneEvents: { [LANE]: page },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) {
+    return assert.fail("the snapshot was refused");
+  }
+
+  const framed = applyLaneChange(result.snapshot, {
+    laneId: LANE,
+    agentStatus: "idle",
+    event: frameEvent(2, "session_finished", "completed"),
+  }).lanes[0];
+
+  // The read path over the same two events. If a second projection existed, this
+  // deep-equal is where the two derivations would part company.
+  const replayed = laneFromReplay({
+    events: [FIRST_EVENT, LAST_EVENT],
+    nextCursor: 2,
+    latest: 2,
+    caughtUp: true,
+  });
+
+  assert.deepEqual(framed?.lastEvent, replayed.lastEvent);
+  assert.deepEqual(
+    framed?.lastEvent,
+    projectLaneEvent(frameEvent(2, "session_finished", "completed")),
+  );
+  assert.equal(framed?.agentState, replayed.agentState);
+});
+
+test("a frame about a lane this surface does not show cannot move a row", () => {
+  const snapshot = idleLaneSnapshot();
+  const ignored = applyLaneChange(snapshot, {
+    laneId: OTHER_LANE,
+    agentStatus: "working",
+    event: frameEvent(1, "session_started", "running"),
+  });
+  assert.equal(ignored, snapshot);
 });

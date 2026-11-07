@@ -766,6 +766,41 @@ test("the fixture-session seam is closed without the flag and open with it", asy
   }
 });
 
+test("the fixture-session seam stays closed in production even when the flag is set", async (t) => {
+  // The seam trusts a body-named identity, so the flag must not be able to
+  // reopen it once `NODE_ENV` says production. A deployment that sets the flag
+  // by mistake — or a caller that treats the flag, not the environment, as the
+  // production guard — still gets `unsupported`, never a session minted from an
+  // unauthenticated request body.
+  const api = await startApi(t);
+  const userId = "11111111-1111-4111-8111-111111111111" as UserId;
+  const body = { userId, workspaceId: OTHER_WORKSPACE, role: "owner" };
+  api.store.memberships.set(membershipKey(userId, OTHER_WORKSPACE), {
+    userId,
+    workspaceId: OTHER_WORKSPACE,
+    role: "owner",
+  });
+
+  const priorFlag = process.env.CODEHAVEN_ALLOW_IDENTITY_HEADERS;
+  const priorNodeEnv = process.env.NODE_ENV;
+  t.after(() => {
+    if (priorFlag === undefined) delete process.env.CODEHAVEN_ALLOW_IDENTITY_HEADERS;
+    else process.env.CODEHAVEN_ALLOW_IDENTITY_HEADERS = priorFlag;
+    if (priorNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = priorNodeEnv;
+  });
+
+  process.env.CODEHAVEN_ALLOW_IDENTITY_HEADERS = "1";
+  process.env.NODE_ENV = "production";
+  const refused = await postJson(`${api.baseUrl}/v1/auth/fixture-session`, body);
+  assert.equal(refused.status, 501);
+  assert.deepEqual(refused.body, {
+    code: "unsupported",
+    message:
+      "fixture-session sign-in is disabled; use POST /v1/auth/sign-in with an email and password",
+  });
+});
+
 test("a server without the account ports answers unsupported, not a half-working route", async (t) => {
   const memberships = createMemoryMembershipPort();
   const devices = createMemoryTokenPort({ memberships: memberships.memberships });

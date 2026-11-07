@@ -105,6 +105,69 @@ The **first integrated iteration** is the CP2–CP4 platform foundation: real Po
 
 The **final MVP** additionally requires CP5 local agents, CP6 Git-backed source synchronization, CP7 collaboration UX, and CP8 security/reliability/release evidence. Do not report the first iteration as the finished application.
 
+### Working-tree update — 2026-11-07 (I9 code `ce570f5b`, committed)
+
+**This subsection supersedes the 2026-10-24 snapshot for current state.** The accepted record is
+`progress.md` §6.55–§6.56; the checklist is `nextsteps.md`; the checkpoint contract is
+`references and planning/development-roadmap-and-checkpoints.md`. The work below is on
+`cp5.7-lane-manifest`, on top of the pushed `71f3b824`, carrying the I3/I7/I8/I9 work.
+
+**Delivered in this increment.**
+
+- **I8 Session wiring:** `design/studio` Session resolves the workspace, picks the newest open session,
+  reads its lanes, plan and lane events, and paints them. Loading, empty, signed-out, no-workspace and
+  refusal states are explicit; the launch card is labelled as the editor's command and the incoming-change
+  card links to the real page.
+- **Browser-activity detection:** a durable `browser_activity` lane event (`started`/`finished`) from
+  OpenCode, Codex, Claude and the fake provider. One pure classifier recognises browser-use, Firecrawl,
+  Playwright, Puppeteer, Selenium, Chrome DevTools, WebSearch/WebFetch, web scrape/search tools,
+  curl/wget/httpie, MCP names and shell wrappers. A per-run tracker handles overlapping calls. The event
+  carries no URL, command, tool output, prompt or transcript. Migration `0020` persists it; the API DTO
+  returns it; Mission Control folds it; Studio shows a **Browsing the web** badge.
+- **I9 front door:** Incoming Changes reads other lanes' snapshots and offers only server-side Review;
+  Collaborative Workspace reads lanes/plan/presence/activity/members; Dashboard reads real counts and
+  labels unavailable history; Workspace creation creates then selects the server-minted id; repository
+  linking is a labelled preview. Studio **221/221**. See `docs/evidence/2026-11-07-i9-front-door.md`.
+- **I10 snapshot transport caller:** Publish Snapshot to Git Remote creates → pushes → publishes the
+  caller's own lane; Incoming Changes fetches a missing commit from `codehaven.gitRemote` and retries
+  the diff. Desktop extension **481 pass / 1 skip**; real bare-remote transport **7/7**. This is a
+  configured remote, not a selected host. See `docs/evidence/2026-11-07-i10-snapshot-transport.md`.
+- **I11 review/apply verbs:** incoming-change rows attach the command they offer; Review calls the real
+  review route, Apply calls the bridge merge then records the result through the real apply route, and
+  a conflict is a warning. Desktop extension **489 pass / 1 skip**. See
+  `docs/evidence/2026-11-07-i11-review-apply.md`.
+- **CP5.6 live probes:** Codex `0.167.0` **3/3 observed**; Claude Code `2.1.238` **1/2** (version and
+  stop pass; normal turn timed out, not observed). The probes fixed Codex's Windows npm resolution and
+  removed Claude's unsupported `--permission-prompts`. See
+  `docs/evidence/2026-11-07-cp56-live-probes.md`.
+- **Verified:** typecheck and Biome (440 files) clean; unit **2353 — 2218 pass / 1 fail / 134 skip** without
+  DB and **2340 / 6 / 7** with the embedded database (five missing-`psql` tests, one Windows SIGTERM timing
+  case); Postgres lane-event live **10/10**; integration **61/62** (one Windows cleanup `EPERM`, focused
+  handshake **12/12**); a real BFF → API → Postgres append/replay of `browser_activity` passed; live stack
+  check **2/2** and smoke-api **55 / 0 / 15**; desktop extension **489 pass / 1 skip** and the real
+  bare-remote transport **7/7**.
+
+**Still open, in order.**
+
+1. **E.3 — a person watching a run.** Manual; no agent can close it.
+2. **A real browser-harness observation.** No browser-use/Firecrawl provider run has been seen; the
+   classifier is proven by fixtures, adapter tests and a live HTTP replay.
+3. **CP5.6 live probes** and **S3b — one selected Git host adapter**; the bare-remote push/fetch now has
+   a product caller, but host auth, branch protection and lease behaviour still need a host choice. See
+   `nextsteps.md` §4.
+4. **Remaining front-door honesty:** Devices is labelled because no device-list/revoke route exists; invite
+   acceptance and parts of onboarding remain partial.
+5. **CP8:** packaging/signing/update, two desktop clients converging, and the security pass.
+6. **A real email provider** and the open `localOnly` / approval-policy decisions remain human calls.
+7. **CP8 is not release-ready:** no `@vscode/vsce`, `.vscodeignore`, Marketplace credential or release
+   decision; no VSIX. The CP8.8 audit's one Important item is the documented Windows session-directory
+   ACL limitation, not a new route/auth defect.
+
+**What the 2026-10-24 list above must not be read as today:** Postgres adapters have run live, CP3
+sessions/replay/realtime are implemented, CP4 indexing/retrieval is implemented, CP5 adapters exist
+(two still unobserved live), and CP6/CP7's server and surface halves have largely landed. It is a
+historical snapshot, not the current state.
+
 ---
 
 ## 3. Dependency Graph and Parallelization Rules

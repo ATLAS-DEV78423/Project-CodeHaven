@@ -69,7 +69,25 @@ test("the manifest contributes exactly the shell's commands", () => {
   assert.deepEqual(contributedCommands().slice().sort(), Object.values(COMMAND_IDS).slice().sort());
 });
 
-test("the manifest contributes the collaboration, mission control and context preview views", () => {
+test("the manifest pins the incoming snapshot verbs", () => {
+  const commands = manifest.contributes?.commands ?? [];
+  const expected = new Set([COMMAND_IDS.reviewSnapshot, COMMAND_IDS.applySnapshot]);
+  assert.deepEqual(
+    commands.filter((entry) =>
+      expected.has(
+        entry.command as
+          | (typeof COMMAND_IDS)["reviewSnapshot"]
+          | (typeof COMMAND_IDS)["applySnapshot"],
+      ),
+    ),
+    [
+      { command: COMMAND_IDS.reviewSnapshot, title: "Review Snapshot", icon: "$(eye)" },
+      { command: COMMAND_IDS.applySnapshot, title: "Apply Snapshot", icon: "$(git-merge)" },
+    ],
+  );
+});
+
+test("the manifest contributes the four surface views", () => {
   const containers = manifest.contributes?.viewsContainers?.activitybar ?? [];
   assert.deepEqual(
     containers.map((entry) => entry.id),
@@ -82,7 +100,12 @@ test("the manifest contributes the collaboration, mission control and context pr
   const views = manifest.contributes?.views?.codehaven ?? [];
   assert.deepEqual(
     views.map((entry) => entry.id),
-    ["codehaven.collaboration", "codehaven.missionControl", "codehaven.contextPreview"],
+    [
+      "codehaven.collaboration",
+      "codehaven.missionControl",
+      "codehaven.contextPreview",
+      "codehaven.incomingChanges",
+    ],
   );
 });
 
@@ -91,6 +114,18 @@ test("the manifest contributes the bridge session file setting", () => {
     manifest.contributes?.configuration?.properties?.["codehaven.bridge.sessionFilePath"];
   assert.ok(property !== undefined, "the manifest has no codehaven.bridge.sessionFilePath setting");
   assert.equal(property.type, "string");
+});
+
+test("the Git transport setting defaults to origin and accepts remote names", () => {
+  const property = manifest.contributes?.configuration?.properties?.["codehaven.gitRemote"] as
+    | { type?: string; default?: string; pattern?: string }
+    | undefined;
+  assert.deepEqual(property, {
+    type: "string",
+    default: "origin",
+    pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+    description: "Git remote name used to push and fetch snapshots.",
+  });
 });
 
 test("the manifest keeps the extension alive in an untrusted workspace", () => {

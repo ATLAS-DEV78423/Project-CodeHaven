@@ -44,6 +44,12 @@ export const createMemoryAccountPort = (): MemoryAccountPort => {
     // map's equality is the case-insensitive uniqueness the database's
     // unique index enforces.
     findByNormalizedEmail: async (normalizedEmail) => accounts.get(normalizedEmail),
+    findById: async (userId) => {
+      for (const account of accounts.values()) {
+        if (account.userId === userId) return account;
+      }
+      return undefined;
+    },
     createAccount: async (input) => {
       const account: StoredAccount = {
         userId: input.userId,
@@ -65,6 +71,18 @@ export const createMemoryAccountPort = (): MemoryAccountPort => {
       // Unreachable through the service: verification consumes a
       // challenge the service issued for an account it had just read.
       throw new Error(`markEmailVerified: no account for user ${userId}`);
+    },
+    updateProfile: async ({ userId, displayName }) => {
+      for (const [key, account] of accounts) {
+        if (account.userId === userId) {
+          const updated: StoredAccount = { ...account, displayName };
+          accounts.set(key, updated);
+          return updated;
+        }
+      }
+      // Unreachable through the route: it authenticates first, so the account
+      // it names is the one that signed in.
+      throw new Error(`updateProfile: no account for user ${userId}`);
     },
   };
 };

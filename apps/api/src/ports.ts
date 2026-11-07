@@ -3,6 +3,7 @@ import type {
   CommentAnchor,
   CommentId,
   DeviceId,
+  EventId,
   LaneEventConflict,
   LaneEventEnvelope,
   LaneEventRecord,
@@ -10,10 +11,18 @@ import type {
   LaneWorktreeMetadata,
   MemoryEvent,
   MemoryItem,
+  MessageRecipient,
+  MessageSender,
+  MessageStatus,
+  NotificationId,
+  NotificationKind,
   PlanStepId,
   PresenceLease,
   ProviderId,
   SessionId,
+  SnapshotConflict,
+  SnapshotId,
+  SnapshotMetadata,
   UserId,
   WorkspaceId,
   WorkspaceRole,
@@ -70,6 +79,8 @@ export type StoredMembership = {
   readonly workspaceId: WorkspaceId;
   readonly role: WorkspaceRole;
   readonly removedAt?: string;
+  /** When the row was created, when the store knows. The members list shows it. */
+  readonly createdAt?: string;
 };
 
 /**
@@ -108,6 +119,19 @@ export type TokenPort = {
     binding: { readonly workspaceId: WorkspaceId; readonly role: WorkspaceRole },
   ) => Promise<void>;
   /**
+   * Rewrite the role snapshot on every device this user holds in one workspace.
+   *
+   * `authenticate` builds the actor from the device row, so a role change that
+   * did not touch these rows would leave a demoted member with their old
+   * permissions until they signed in again — the defect the role-change route
+   * would otherwise make real.
+   */
+  readonly updateRoleForUser: (
+    userId: UserId,
+    workspaceId: WorkspaceId,
+    role: WorkspaceRole,
+  ) => Promise<void>;
+  /**
    * Replace the device's token pair, but only if the row still carries the
    * refresh hash the caller presented. `false` means the presented refresh
    * token was already spent by an earlier rotation.
@@ -132,6 +156,27 @@ export type MembershipPort = {
     userId: UserId,
     workspaceId: WorkspaceId,
   ) => Promise<StoredMembership | undefined>;
+  /**
+   * The live owners of one workspace.
+   *
+   * Owners, not members: `memory.approve` is owner-only
+   * (`packages/collaboration-domain/src/identity/memory-policy.ts`), so an
+   * owner is the only person a proposal can be addressed to. Asking for "all
+   * members" would return people who cannot act, and a notification nobody can
+   * act on is noise that teaches a person to ignore the list.
+   *
+   * `removed_at is null` is the whole point of a separate read. A removed
+   * member's row stays for audit, and a drain that counted it would notify
+   * someone who has no access to the memory it names.
+   */
+  readonly listOwners: (workspaceId: WorkspaceId) => Promise<readonly UserId[]>;
+  /**
+   * Every live membership in one workspace, oldest first.
+   *
+   * A removed row is not a member, so it is excluded here rather than filtered
+   * by the route: two places that decide who is a member is one too many.
+   */
+  readonly listMemberships: (workspaceId: WorkspaceId) => Promise<readonly StoredMembership[]>;
 };
 
 /**
@@ -149,6 +194,17 @@ export type MembershipWritePort = {
     userId: UserId,
     workspaceId: WorkspaceId,
     at: string,
+  ) => Promise<void>;
+  /**
+   * Change one live membership's role.
+   *
+   * Only a live row moves: a removed member has no role to change, and the route
+   * answers `not_found` for one, so this deliberately does not resurrect a row.
+   */
+  readonly updateRole: (
+    userId: UserId,
+    workspaceId: WorkspaceId,
+    role: WorkspaceRole,
   ) => Promise<void>;
 };
 
@@ -462,6 +518,14 @@ export type StoredChallenge = {
  */
 export type AccountPort = {
   readonly findByNormalizedEmail: (normalizedEmail: string) => Promise<StoredAccount | undefined>;
+  /**
+   * One account by id.
+   *
+   * A session carries a user id and never an address, so this is the only way a
+   * signed-in request can read its own profile without the client supplying the
+   * address — which would be a client-supplied identity.
+   */
+  readonly findById: (userId: UserId) => Promise<StoredAccount | undefined>;
   readonly createAccount: (input: {
     readonly userId: UserId;
     readonly normalizedEmail: string;
@@ -469,6 +533,19 @@ export type AccountPort = {
     readonly at: string;
   }) => Promise<StoredAccount>;
   readonly markEmailVerified: (userId: UserId, at: string) => Promise<StoredAccount>;
+  /**
+   * Replace the one profile field the API owns.
+   *
+   * `displayName` is the only editable field: the address is the identity and
+   * `avatar_url` has no upload path, so neither is written here. A missing row
+   * is answered by throwing, the way `markEmailVerified` does — a session always
+   * implies an account, so it is unreachable through the route.
+   */
+  readonly updateProfile: (input: {
+    readonly userId: UserId;
+    readonly displayName: string;
+    readonly at: string;
+  }) => Promise<StoredAccount>;
 };
 
 /**
@@ -866,7 +943,13 @@ export type ActivityAppendResult =
   | { readonly status: "event-id-reused"; readonly event: StoredActivityEvent }
   | { readonly status: "session-sequence"; readonly expected: number };
 
-/** A queued delivery. `pending` is the only status a drain looks at. */
+/**
+ * A queued delivery.
+ *
+ * `pending` and `failed` are the two a drain looks at: a failure is a retry
+ * schedule, not a terminal state, so a row that failed is due again once its
+ * `availableAt` passes. `delivered` and `abandoned` are terminal.
+ */
 export type OutboxStatus = "pending" | "delivered" | "failed" | "abandoned";
 
 /** One outbox row, shaped like `outbox_events`. */
@@ -879,6 +962,15 @@ export type StoredOutboxEvent = {
   readonly availableAt: string;
   readonly deliveredAt?: string;
   readonly lastErrorCode?: string;
+  /**
+   * The lease a drain holds on this row, absent when nobody holds one.
+   *
+   * It is a timestamp rather than a `'claimed'` status because a status would
+   * need a reaper to un-stick it: a consumer that died mid-delivery would hold
+   * the row forever. A lease expires on its own, so the recovery path is time
+   * passing and no process has to notice the death.
+   */
+  readonly claimedUntil?: string;
   readonly createdAt: string;
 };
 
@@ -924,6 +1016,17 @@ export type ActivityPort = {
     workspaceId: WorkspaceId,
     sessionId: SessionId,
   ) => Promise<number>;
+  /**
+   * Every row in one status, in due order.
+   *
+   * A DIAGNOSTIC read, not the drain's. It filters on status alone and carries
+   * no `available_at` predicate, so a row `markFailed` rescheduled is listed
+   * while it is not yet due — which is exactly why a drain must not be built on
+   * it: the old `status = 'pending'` read never saw a failed row again, and the
+   * `status in ('pending', 'failed')` version would re-deliver one before its
+   * backoff had passed. `claimPending` is the consumer's read; this one is for
+   * tests, support and the audit of a queue.
+   */
   readonly listOutbox: (
     workspaceId: WorkspaceId,
     options?: { readonly status?: OutboxStatus },
@@ -951,10 +1054,206 @@ export type ActivityPort = {
     errorCode: string,
     availableAt: string,
   ) => Promise<boolean>;
+  /**
+   * Take a lease on up to `limit` rows that are due.
+   *
+   * `select … for update skip locked` is what lets two drains take disjoint
+   * batches: each row is locked as it is chosen, and a row another transaction
+   * holds is skipped rather than waited for. The lease then covers the window
+   * after this statement commits and before the row is marked — the window in
+   * which the row is owned by a process that might die.
+   *
+   * `status in ('pending', 'failed')` and `available_at <= now()` together are
+   * the retry: `markFailed` writes `'failed'`, so a drain that asked for
+   * `'pending'` alone would never see a failed row again and `available_at`
+   * would be a column nothing reads.
+   */
+  readonly claimPending: (
+    workspaceId: WorkspaceId,
+    limit: number,
+    leaseUntil: string,
+  ) => Promise<readonly StoredOutboxEvent[]>;
+  /**
+   * Give up on a row permanently.
+   *
+   * `attempts` has no ceiling in the table, and a consumer that keeps failing on
+   * one event would otherwise retry it every five seconds for the life of the
+   * process. `abandoned` is the state that ends that, and it exists in the CHECK
+   * since 0010 with no writer until now.
+   */
+  readonly markAbandoned: (
+    workspaceId: WorkspaceId,
+    outboxId: string,
+    errorCode: string,
+  ) => Promise<boolean>;
 };
 
-/** A plan step's state. The `switch` the projection branches on, so it is closed. */
-export type PlanStepState = "pending" | "in_progress" | "done" | "blocked" | "abandoned";
+/**
+ * One notification, shaped like the `notifications` row 0018 adds.
+ *
+ * `readAt` is absent while unread and is `string | undefined` here rather than
+ * `string | null`: the port speaks in optional facts, and the wire's
+ * required-nullable spelling is the route's conversion. An adapter that wrote
+ * `null` into this field would fail the contract's parse at the boundary, which
+ * is the loud failure wanted — an absent field is not a nullable one.
+ *
+ * `subjectId` names the thing to look at and carries none of its content, so a
+ * notification list that only checks the recipient cannot leak a memory's
+ * statement.
+ */
+export type StoredNotification = {
+  readonly notificationId: NotificationId;
+  readonly workspaceId: WorkspaceId;
+  readonly recipientId: UserId;
+  readonly kind: NotificationKind;
+  readonly eventId: EventId;
+  readonly subjectId: string;
+  readonly createdAt: string;
+  readonly readAt?: string;
+};
+
+/**
+ * The notification store.
+ *
+ * `append` is deduped by `(recipient_id, event_id)` and reports whether it
+ * wrote: a consumer that retries after a crash between the write and the queue
+ * mark must be able to run the same append again and have it be a no-op. That
+ * is why it returns `"written" | "duplicate"` rather than `void` — a caller that
+ * cannot tell the two apart cannot count what it delivered.
+ *
+ * Every read names a workspace, including the one that would not need to: 0018's
+ * select policy is the recipient predicate and nothing else, so a lookup by
+ * recipient alone would work. It is not offered, because the route that
+ * acknowledges a row names a workspace, and a call that ignores it can act on a
+ * row in another tenant — the recipient predicate stops you touching somebody
+ * else's row, not your own row through the wrong workspace's URL.
+ */
+export type NotificationPort = {
+  readonly append: (input: {
+    readonly notificationId: NotificationId;
+    readonly workspaceId: WorkspaceId;
+    readonly recipientId: UserId;
+    readonly kind: NotificationKind;
+    readonly eventId: EventId;
+    readonly subjectId: string;
+    readonly createdAt: string;
+  }) => Promise<"written" | "duplicate">;
+  readonly listForRecipient: (
+    workspaceId: WorkspaceId,
+    recipientId: UserId,
+    limit: number,
+  ) => Promise<readonly StoredNotification[]>;
+  readonly findForRecipient: (
+    workspaceId: WorkspaceId,
+    recipientId: UserId,
+    notificationId: NotificationId,
+  ) => Promise<StoredNotification | undefined>;
+  /** `false` when the row is absent, in another workspace, or not this recipient's. */
+  readonly markRead: (
+    workspaceId: WorkspaceId,
+    recipientId: UserId,
+    notificationId: NotificationId,
+    at: string,
+  ) => Promise<boolean>;
+};
+
+/**
+ * One agent-to-agent message, shaped like the `agent_messages` row it will
+ * become.
+ *
+ * The body is here and not in the activity event that announces it: the event
+ * log is a durable index of what happened, every member of the workspace can
+ * read it, and a message body is content. The body travels behind the route
+ * that authorizes the read, and the event carries ids and states only.
+ *
+ * `deliveredAt` and `consumedAt` are absent while the message has not reached
+ * those states, for the same reason the notification's `readAt` is optional:
+ * the port speaks in optional facts and the wire's nullable spelling is the
+ * route's conversion.
+ */
+export type StoredMessage = {
+  readonly messageId: EventId;
+  readonly workspaceId: WorkspaceId;
+  readonly sessionId: SessionId;
+  readonly from: MessageSender;
+  readonly to: MessageRecipient;
+  readonly body: string;
+  readonly status: MessageStatus;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly idempotencyKey: string;
+  readonly deliveredAt?: string;
+  readonly consumedAt?: string;
+};
+
+/**
+ * What a list may narrow to. Every field is optional; absent means "no
+ * narrowing on this axis".
+ *
+ * `laneId` is the lane whose traffic the list is about — addressed to it OR
+ * sent by it. `addressedLaneId` is narrower: only what was addressed to that
+ * lane. The two are separate because a lane's OWN inbox is not the same set
+ * as a lane's traffic: a lane capability may read the first and never the
+ * second.
+ */
+export type MessageScope = {
+  readonly workspaceId: WorkspaceId;
+  readonly limit: number;
+  readonly sessionId?: SessionId;
+  readonly laneId?: LaneId;
+  readonly addressedLaneId?: LaneId;
+};
+
+/**
+ * The message store.
+ *
+ * `append` is deduped by `(workspace_id, idempotency_key)` and reports whether
+ * it wrote, for the reason the notification port does: a sender that retries
+ * after a crash between the write and the acknowledgement must be able to run
+ * the same append again and have it be a no-op. A doubled chat message is
+ * visible to a reader, which is why the key is required rather than optional.
+ *
+ * `markDelivered` and `markConsumed` move a row FORWARD and only forward, so
+ * they are guarded by the status they move from rather than by the caller's
+ * claim about it. They answer with the row they moved, or `undefined` when
+ * nothing moved — which is how the service tells "already there" (a retry)
+ * from "never delivered" (a refusal).
+ *
+ * `expireDue` is the expiry correction, and it exists because there is no
+ * reaper: a row whose time has passed is corrected in the same write that
+ * reports it as `expired`. It is a separate operation rather than a side
+ * effect of `list` because the receipt needs the same correction before it
+ * decides whether a message may move.
+ */
+export type MessagePort = {
+  readonly append: (message: StoredMessage) => Promise<"written" | "duplicate">;
+  readonly find: (
+    workspaceId: WorkspaceId,
+    messageId: EventId,
+  ) => Promise<StoredMessage | undefined>;
+  /** The row that already holds this idempotency key, if any. */
+  readonly findByIdempotencyKey: (
+    workspaceId: WorkspaceId,
+    idempotencyKey: string,
+  ) => Promise<StoredMessage | undefined>;
+  readonly list: (scope: MessageScope) => Promise<readonly StoredMessage[]>;
+  /** Moves a `pending` row to `delivered`; `undefined` when nothing moved. */
+  readonly markDelivered: (
+    workspaceId: WorkspaceId,
+    messageId: EventId,
+    at: string,
+  ) => Promise<StoredMessage | undefined>;
+  /** Moves a `delivered` row to `consumed`; `undefined` when nothing moved. */
+  readonly markConsumed: (
+    workspaceId: WorkspaceId,
+    messageId: EventId,
+    at: string,
+  ) => Promise<StoredMessage | undefined>;
+  /** Corrects every lapsed `pending` row in the workspace; answers how many. */
+  readonly expireDue: (workspaceId: WorkspaceId, at: string) => Promise<number>;
+};
+
+/** A plan step's state. The `switch` the projection branches on, so it is closed. */export type PlanStepState = "pending" | "in_progress" | "done" | "blocked" | "abandoned";
 
 /**
  * One plan step, shaped like the `plan_steps` row it will become.
@@ -1284,6 +1583,21 @@ export type LaneEventPage = {
 };
 
 /**
+ * One stored event, addressed to its lane, with the projection it moved.
+ *
+ * `agentStatus` is the lane's current `lanes.agent_status`, read alongside the
+ * event rather than carried by it: the record has `agentState`, which is the
+ * provider-neutral state on that one event, while the surface's label is the
+ * projection. Sending only the record would move a row's description but leave
+ * its label behind until the next read.
+ */
+export type LaneEventChange = {
+  readonly laneId: LaneId;
+  readonly agentStatus: LaneAgentStatus;
+  readonly event: LaneEventRecord;
+};
+
+/**
  * The durable lane log (ADR-0009).
  *
  * `append` owns the two decisions that cannot be made outside a transaction:
@@ -1303,6 +1617,14 @@ export type LaneEventPage = {
  * `replay` reads `laneSequence > after` ascending, at most `limit`, and reports
  * the lane's latest cursor in the same call so "am I caught up" is one answer —
  * a second round trip could see a newer row and report a page that is not.
+ *
+ * `changedAfter` is a NOTIFICATION read, not a replay, and the two are different
+ * claims. It answers "what was stored since this watermark" in `recorded_at`
+ * order across every lane in the workspace, so a subscriber can be told that a
+ * lane moved; it is not a cursor authority, because `recorded_at` is server time
+ * and a lane's durable position is `laneSequence`. A client that misses a frame
+ * still recovers with `replay` on its own lane cursor, which is why a duplicate
+ * frame from the watermark overlap is harmless and a skipped one is not.
  */
 export type LaneEventPort = {
   readonly append: (input: LaneEventAppendInput) => Promise<LaneEventAppendResult>;
@@ -1312,6 +1634,12 @@ export type LaneEventPort = {
     readonly after: number;
     readonly limit: number;
   }) => Promise<LaneEventPage>;
+  readonly changedAfter: (input: {
+    readonly workspaceId: WorkspaceId;
+    /** ISO `recorded_at`, exclusive: only rows stored strictly after it. */
+    readonly after: string;
+    readonly limit: number;
+  }) => Promise<readonly LaneEventChange[]>;
 };
 
 /**
@@ -1327,6 +1655,122 @@ export type LaneEventPorts = {
   readonly sessions: SessionPort;
   readonly lanes: LanePort;
   readonly memberships: MembershipPort;
+};
+
+/**
+ * What a caller publishes: the bridge's metadata with the server's state.
+ *
+ * The intersection is deliberate: the service stamps `"published"`, so the port
+ * cannot be asked to insert any other state (the table's CHECKs would refuse it
+ * anyway).
+ */
+export type SnapshotPublishInput = {
+  readonly metadata: SnapshotMetadata & { readonly state: "published" };
+};
+
+/**
+ * The answer to a store or a transition.
+ *
+ * `stored` is a first write; `duplicate` is an idempotent retry and returns the
+ * row the first call wrote, so a lost response is safe to replay. `conflict`
+ * carries the contract's closed reason set. `undefined` means the lane (or the
+ * snapshot, for a transition) does not exist in this scope — the same answer a
+ * row in another tenant gets.
+ */
+export type SnapshotStoreResult =
+  | { readonly status: "stored" | "duplicate"; readonly snapshot: SnapshotMetadata }
+  | { readonly status: "conflict"; readonly reason: SnapshotConflict }
+  | undefined;
+
+/** The same answer, with the transition's own verb. */
+export type SnapshotReviewResult =
+  | { readonly status: "reviewed" | "duplicate"; readonly snapshot: SnapshotMetadata }
+  | { readonly status: "conflict"; readonly reason: SnapshotConflict }
+  | undefined;
+
+export type SnapshotApplyRecordResult =
+  | { readonly status: "recorded" | "duplicate"; readonly snapshot: SnapshotMetadata }
+  | { readonly status: "conflict"; readonly reason: SnapshotConflict }
+  | undefined;
+
+export type SnapshotApplyRecordInput = {
+  readonly workspaceId: WorkspaceId;
+  readonly sessionId: SessionId;
+  readonly sourceLaneId: LaneId;
+  readonly snapshotId: SnapshotId;
+  readonly targetLaneId: LaneId;
+  readonly resultCode: "ok" | "conflicted";
+  readonly conflictedPaths: readonly string[];
+};
+
+export type SnapshotResolveResult =
+  | { readonly status: "resolved" | "duplicate"; readonly snapshot: SnapshotMetadata }
+  | { readonly status: "conflict"; readonly reason: SnapshotConflict }
+  | undefined;
+
+/**
+ * Settling a conflict a snapshot left in the target lane.
+ *
+ * No result code and no paths: the resolution is one fact. The conditional
+ * write matches only `state = 'conflicted'` with `resolved_at is null`, so a
+ * second resolution is a `duplicate` rather than a second timestamp — the first
+ * person to say it is settled is the record, and a retry reads that record back.
+ */
+export type SnapshotResolveInput = {
+  readonly workspaceId: WorkspaceId;
+  readonly sessionId: SessionId;
+  readonly sourceLaneId: LaneId;
+  readonly snapshotId: SnapshotId;
+  readonly targetLaneId: LaneId;
+};
+
+/**
+ * The published-snapshot store.
+ *
+ * Every method is scoped by workspace (and the transitions by session and lane
+ * too), because a row's tenant is a query condition, not a service check. The
+ * transitions are conditional writes: `review` matches only `published`, and
+ * `recordApply` only `reviewed`, so two concurrent callers cannot both move the
+ * same row. A zero-row update is resolved by reading the row back and naming
+ * why — that is what makes `already_reviewed` a fact about the store rather
+ * than a race the service lost.
+ */
+export type SnapshotPort = {
+  readonly publish: (input: SnapshotPublishInput) => Promise<SnapshotStoreResult>;
+  readonly find: (input: {
+    readonly workspaceId: WorkspaceId;
+    readonly laneId: LaneId;
+    readonly snapshotId: SnapshotId;
+  }) => Promise<SnapshotMetadata | undefined>;
+  readonly list: (input: {
+    readonly workspaceId: WorkspaceId;
+    readonly laneId: LaneId;
+    readonly limit: number;
+  }) => Promise<readonly SnapshotMetadata[]>;
+  readonly review: (input: {
+    readonly workspaceId: WorkspaceId;
+    readonly sessionId: SessionId;
+    readonly laneId: LaneId;
+    readonly snapshotId: SnapshotId;
+    readonly reviewerId: UserId;
+  }) => Promise<SnapshotReviewResult>;
+  readonly recordApply: (input: SnapshotApplyRecordInput) => Promise<SnapshotApplyRecordResult>;
+  readonly resolve: (input: SnapshotResolveInput) => Promise<SnapshotResolveResult>;
+};
+
+/**
+ * The ports the snapshot surface needs.
+ *
+ * `sessions` and `lanes` prove the path names a lane in the named session of
+ * the named workspace; `audit` receives the two access-affecting decisions
+ * (review and apply), never a publish.
+ */
+export type SnapshotPorts = {
+  readonly snapshots: SnapshotPort;
+  readonly sessions: SessionPort;
+  readonly lanes: LanePort;
+  readonly memberships: MembershipPort;
+  readonly audit: AuditPort;
 };
 
 /**
@@ -1357,7 +1801,8 @@ export type MemoryStoreRejection =
   | "event_id_reuse"
   | "sequence_gap"
   | "out_of_order"
-  | "private_scope";
+  | "private_scope"
+  | "memory_id_reuse";
 
 /**
  * The store's answer to an append.
@@ -1407,4 +1852,13 @@ export type MemoryPort = {
 export type MemoryPorts = {
   readonly memory: MemoryPort;
   readonly memberships: MembershipPort;
+  /**
+   * The durable log a proposal is published to, and therefore the queue the
+   * notification drain reads.
+   *
+   * Required, not optional: a memory store with no log would accept proposals
+   * nobody is ever told about, and "the notification silently does not happen"
+   * is the failure this field exists to make unrepresentable.
+   */
+  readonly activity: ActivityPort;
 };

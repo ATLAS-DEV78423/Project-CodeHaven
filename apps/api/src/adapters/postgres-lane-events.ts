@@ -4,12 +4,15 @@ import type {
   AgentState,
   LaneEventEnvelope,
   LaneEventRecord,
+  LaneId,
 } from "@codehaven/contracts";
 import type { Pool, PoolClient } from "pg";
 import { sameLaneEventEnvelope } from "../lane-events.ts";
 import type {
+  LaneAgentStatus,
   LaneEventAppendInput,
   LaneEventAppendResult,
+  LaneEventChange,
   LaneEventPage,
   LaneEventPort,
 } from "../ports.ts";
@@ -57,11 +60,17 @@ type EventRow = {
   readonly agent_state: AgentState;
   readonly detail: string | null;
   readonly changed_paths: readonly string[];
+  readonly browser_activity: "started" | "finished" | null;
   readonly occurred_at: Date;
   readonly recorded_at: Date;
 };
 
-const EVENT_COLUMNS = `event_id, run_id, run_sequence, lane_sequence, type, agent_state, detail, changed_paths, occurred_at, recorded_at`;
+const EVENT_COLUMNS = `event_id, run_id, run_sequence, lane_sequence, type, agent_state, detail, changed_paths, browser_activity, occurred_at, recorded_at`;
+
+type ChangeRow = EventRow & {
+  readonly lane_id: LaneId;
+  readonly agent_status: LaneAgentStatus;
+};
 
 const toEnvelope = (row: EventRow): LaneEventEnvelope => ({
   eventId: row.event_id as never,
@@ -72,6 +81,7 @@ const toEnvelope = (row: EventRow): LaneEventEnvelope => ({
   occurredAt: row.occurred_at.toISOString(),
   ...(row.detail === null ? {} : { detail: row.detail }),
   ...(row.changed_paths.length === 0 ? {} : { changedPaths: [...row.changed_paths] }),
+  ...(row.browser_activity === null ? {} : { browserActivity: row.browser_activity }),
 });
 
 const toRecord = (row: EventRow): LaneEventRecord => ({
@@ -134,8 +144,8 @@ const appendIn = async (
   const inserted = await client.query<{ recorded_at: Date }>(
     `insert into lane_events
        (id, workspace_id, session_id, lane_id, event_id, run_id, run_sequence,
-        lane_sequence, type, agent_state, detail, changed_paths, occurred_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        lane_sequence, type, agent_state, detail, changed_paths, browser_activity, occurred_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      returning recorded_at`,
     [
       randomUUID(),
@@ -150,6 +160,7 @@ const appendIn = async (
       input.envelope.agentState,
       input.envelope.detail ?? null,
       JSON.stringify(input.envelope.changedPaths ?? []),
+      input.envelope.browserActivity ?? null,
       input.envelope.occurredAt,
     ],
   );
@@ -190,5 +201,27 @@ export const createPostgresLaneEventPort = (pool: Pool): LaneEventPort => ({
         events: rows.rows.map(toRecord),
         latest: Number(latest.rows[0]?.latest ?? 0),
       };
+    }),
+
+  // Same scope as every other read here. A query outside the transaction-local
+  // workspace context returns nothing at all rather than failing, which is the
+  // shape of the bug this repository has already had once.
+  changedAfter: (input) =>
+    inWorkspace(pool, input.workspaceId, async (client): Promise<readonly LaneEventChange[]> => {
+      const rows = await client.query<ChangeRow>(
+        `select e.lane_id, l.agent_status, e.event_id, e.run_id, e.run_sequence, e.lane_sequence,
+                e.type, e.agent_state, e.detail, e.changed_paths, e.browser_activity, e.occurred_at, e.recorded_at
+           from lane_events e
+           join lanes l on l.id = e.lane_id and l.workspace_id = e.workspace_id
+          where e.workspace_id = $1 and e.recorded_at > $2
+          order by e.recorded_at asc, e.lane_id asc, e.lane_sequence asc
+          limit $3`,
+        [input.workspaceId, input.after, input.limit],
+      );
+      return rows.rows.map((row) => ({
+        laneId: row.lane_id,
+        agentStatus: row.agent_status,
+        event: toRecord(row),
+      }));
     }),
 });

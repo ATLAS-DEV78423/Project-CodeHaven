@@ -300,3 +300,34 @@ test("a run this adapter never started cannot be read or written", async () => {
     reason: "unknown_run",
   });
 });
+
+test("a non-empty mcpServers input is refused as an unsupported capability", async () => {
+  const provider = createFakeAdapter({ script: fakeScripts.completion() });
+
+  const result = await provider.adapter.start({
+    ...START,
+    mcpServers: [{ name: "codehaven", command: "node", args: ["server.js"] }],
+  });
+
+  assert.deepEqual(result, { ok: false, reason: "unsupported_capability" });
+});
+
+test("undefined and empty mcpServers inputs still start", async () => {
+  const withUndefined = createFakeAdapter({ script: fakeScripts.completion() });
+  assert.equal((await withUndefined.adapter.start(START)).ok, true);
+
+  const withEmpty = createFakeAdapter({ script: fakeScripts.completion() });
+  assert.equal((await withEmpty.adapter.start({ ...START, mcpServers: [] })).ok, true);
+});
+
+test("browser fixture emits only the structured browsing lifecycle", async () => {
+  const { run, provider } = await open(fakeScripts.browser());
+  const events = await collect(provider.adapter.events(run));
+  assert.deepEqual(events.map((item) => [item.type, item.browserActivity]), [
+    ["session_started", undefined],
+    ["browser_activity", "started"],
+    ["progress_summary", undefined],
+    ["browser_activity", "finished"],
+    ["session_finished", undefined],
+  ]);
+});

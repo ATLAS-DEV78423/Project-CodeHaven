@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -14,7 +15,12 @@ const LIVE_TIMEOUT_MS = 120_000;
 
 const workspace = (t: TestContext): string => {
   const directory = mkdtempSync(path.join(tmpdir(), "codehaven-opencode-live-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  // The removal waits for the condition it checks: the directory becoming
+  // removable. OpenCode's own backend outlives the process the registry
+  // stopped by a moment, and Windows refuses to remove a directory a live
+  // process still holds. The retry is the platform's, and the removal still
+  // fails loudly when the directory never becomes removable.
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return directory;
 };
 
@@ -66,9 +72,12 @@ const requireExecutable = (): string => {
 };
 
 const liveAdapter = (t: TestContext) => {
-  const root = workspace(t);
   const registry = new ProcessRegistry();
+  // The children must be dead before their working directory is removed: a
+  // live `opencode.exe` holds the directory open, and Windows refuses to
+  // delete a directory a live process still holds (EPERM).
   t.after(() => registry.terminateAll());
+  const root = workspace(t);
   const launches: AgentProcessLaunch[] = [];
   const bridgePort = createAgentProcessPort({ registry, logger: createLogger(() => {}) });
   const processPort: AgentProcessPort = {

@@ -81,6 +81,13 @@ export const createMemoryTokenPort = (options?: {
       }
       devices.set(deviceId, { ...current, ...binding });
     },
+    updateRoleForUser: async (userId, workspaceId, role) => {
+      for (const [id, device] of devices) {
+        if (device.userId === userId && device.workspaceId === workspaceId) {
+          devices.set(id, { ...device, role });
+        }
+      }
+    },
     rotateDevice: async (device, expected) => {
       const current = devices.get(device.deviceId);
       // The compare-and-swap: the row moves only while the refresh hash the
@@ -108,5 +115,24 @@ export const createMemoryMembershipPort = (): MemoryMembershipPort => {
     memberships,
     findMembership: async (userId, workspaceId) =>
       memberships.get(membershipKey(userId, workspaceId)),
+    // Sorted by user id, the same order the Postgres adapter's `order by
+    // user_id` produces, so a caller comparing two reads sees the same list.
+    listOwners: async (workspaceId) =>
+      [...memberships.values()]
+        .filter(
+          (entry) =>
+            entry.workspaceId === workspaceId &&
+            entry.role === "owner" &&
+            entry.removedAt === undefined,
+        )
+        .map((entry) => entry.userId)
+        .sort(),
+    // Insertion order is creation order, so the map's own order is "oldest
+    // first"; a removed row is not a member and is excluded here.
+    listMemberships: async (workspaceId) =>
+      [...memberships.values()].filter(
+        (membership) =>
+          membership.workspaceId === workspaceId && membership.removedAt === undefined,
+      ),
   };
 };

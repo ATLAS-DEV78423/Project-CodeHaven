@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import test from "node:test";
 import { type AgentEvent, agentEventSchema } from "@codehaven/contracts";
-import { type CodexAdapterOptions, createCodexAdapter } from "../src/codex.ts";
+import { type CodexAdapterOptions, createCodexAdapter, resolveCodexExecutable } from "../src/codex.ts";
 import type { AgentProcess, AgentProcessLaunch, AgentProcessPort } from "../src/process.ts";
 
 const LANE_ID = "66666666-6666-4666-8666-666666666666" as never;
@@ -131,6 +132,24 @@ const startInput = {
   instructions: "approved memory instructions",
 };
 
+test("Windows resolver finds the npm package vendor executable after PATH lookup", () => {
+  const pathDirectory = "C:/project";
+  const packageRoot = join(pathDirectory, "node_modules", "@openai", "codex");
+  const entrypoint = join(packageRoot, "bin", "codex.js");
+  const executable = join(packageRoot, "node_modules", "@openai/codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe");
+  const existing = new Set([entrypoint, executable]);
+
+  assert.equal(
+    resolveCodexExecutable({
+      platform: "win32",
+      arch: "x64",
+      env: { PATH: pathDirectory },
+      fileExists: (candidate) => existing.has(candidate),
+    }),
+    executable,
+  );
+});
+
 test("detection runs the version command through the port and never guesses a version", async () => {
   const versioned = fakeProcess();
   versioned.feedRaw("codex-cli 0.163.0\n");
@@ -229,6 +248,37 @@ test("a normal run maps the documented events and finishes only on a clean exit"
     assert.equal(serialized.includes(secret), false, `${secret} never travels in an event`);
   }
   assert.equal(serialized.includes("usage"), false);
+});
+
+test("web search emits browser activity while an ordinary command remains generic", async () => {
+  const process = fakeProcess();
+  const adapter = adapterOver(process);
+  const started = await adapter.start(startInput);
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  process.feed({ type: "item.started", item: { type: "web_search", query: "private query" } });
+  process.feed({ type: "item.completed", item: { type: "web_search", query: "private query" } });
+  process.feed({ type: "item.started", item: { type: "command_execution", command: "npm run build" } });
+  process.end(0);
+  const events = await collect(adapter.events(started.value));
+  assert.deepEqual(events.filter((item) => item.type === "browser_activity").map((item) => item.browserActivity), ["started", "finished"]);
+  assert.equal(JSON.stringify(events).includes("private query"), false);
+});
+
+test("overlapping Codex browser items stay active until the last item completes", async () => {
+  const process = fakeProcess();
+  const adapter = adapterOver(process);
+  const started = await adapter.start(startInput);
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  process.feed({ type: "item.started", item: { id: "A", type: "web_search" } });
+  process.feed({ type: "item.started", item: { id: "B", type: "web_search" } });
+  process.feed({ type: "item.completed", item: { id: "A", type: "web_search" } });
+  process.feed({ type: "item.completed", item: { id: "B", type: "web_search" } });
+  process.feed({ type: "turn.completed" });
+  process.end(0);
+  const events = await collect(adapter.events(started.value));
+  assert.deepEqual(events.filter((item) => item.type === "browser_activity").map((item) => item.browserActivity), ["started", "finished"]);
 });
 
 test("a provider error ends the stream without a finish", async () => {
@@ -490,4 +540,56 @@ test("a rejected stdin close does not fail the start", async () => {
   assert.equal(started.ok, true);
   assert.equal(process.calls.filter((call) => call === "endInput").length, 1);
   process.end(0);
+});
+
+const MCP_SERVERS = [
+  { name: "codehaven", command: "node", args: ["server.js"] },
+  { name: "aux_server-1", command: "python3", args: ["aux.py", "--flag"] },
+];
+
+test("start adds one -c command/args pair per MCP server", async () => {
+  const process = fakeProcess();
+  const { port, launches } = portOf([process]);
+  const adapter = createCodexAdapter({
+    process: port,
+    platform: "linux",
+    executablePath: "/usr/bin/codex",
+    fileExists: () => true,
+  });
+  const started = await adapter.start({ ...startInput, mcpServers: MCP_SERVERS });
+  assert.equal(started.ok, true);
+  assert.deepEqual(launches[0]?.args, [
+    "exec",
+    "--json",
+    "-s",
+    "workspace-write",
+    "-c",
+    'mcp_servers.codehaven.command="node"',
+    "-c",
+    'mcp_servers.codehaven.args=["server.js"]',
+    "-c",
+    'mcp_servers.aux_server-1.command="python3"',
+    "-c",
+    'mcp_servers.aux_server-1.args=["aux.py","--flag"]',
+    "--",
+    "approved memory instructions",
+  ]);
+  if (started.ok) await adapter.stop({ run: started.value });
+});
+
+test("an invalid MCP server name refuses the start and launches nothing", async () => {
+  const process = fakeProcess();
+  const { port, launches } = portOf([process]);
+  const adapter = createCodexAdapter({
+    process: port,
+    platform: "linux",
+    executablePath: "/usr/bin/codex",
+    fileExists: () => true,
+  });
+  const result = await adapter.start({
+    ...startInput,
+    mcpServers: [{ name: "a.b", command: "node", args: [] }],
+  });
+  assert.deepEqual(result, { ok: false, reason: "invalid_input" });
+  assert.equal(launches.length, 0, "no provider process is launched");
 });

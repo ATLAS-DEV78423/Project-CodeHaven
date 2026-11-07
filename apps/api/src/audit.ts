@@ -17,12 +17,17 @@ export type AuditAction =
   | "invite.revoke"
   | "member.remove"
   | "member.add"
+  | "member.role.update"
   | "workspace.create"
   | "repository.link"
   | "session.create"
   | "session.end"
   | "session.participant.add"
-  | "session.participant.remove";
+  | "session.participant.remove"
+  | "snapshot.review"
+  | "snapshot.apply"
+  | "snapshot.resolve"
+  | "notification.read";
 
 /**
  * What an event is about. The id is absent when the action has no target row.
@@ -39,7 +44,9 @@ export type AuditTargetType =
   | "workspace"
   | "repository"
   | "session"
-  | "participant";
+  | "participant"
+  | "snapshot"
+  | "notification";
 
 export type AuditInput = {
   readonly workspaceId: WorkspaceId;

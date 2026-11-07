@@ -9,6 +9,7 @@ import {
 } from "../src/adapters/memory.ts";
 import { createTokenService, type TokenService } from "../src/auth/tokens.ts";
 import { UNAUTHORIZED_MESSAGE } from "../src/errors.ts";
+import type { MembershipPort } from "../src/ports.ts";
 import {
   mintRealtimeTicket,
   type RealtimeTicket,
@@ -245,19 +246,22 @@ type Api = {
   readonly tokens: TokenService;
 };
 
-const startApi = async (t: TestContext, realtimeSecret?: string): Promise<Api> => {
+const startApi = async (
+  t: TestContext,
+  realtimeSecret?: string,
+  membershipPort?: MembershipPort,
+): Promise<Api> => {
   const memberships = createMemoryMembershipPort();
-  // The device store is deliberately NOT wired to the membership map. With
-  // that projection `authenticate` refuses a removed member's device before
-  // any route runs — the first half of the guarantee — so leaving it out is
-  // what lets the removed-member test reach, and prove, the ticket route's
-  // own membership re-read.
+  // The device store is deliberately NOT wired to the membership map, so the
+  // device row carries no removal and the refusal has to come from a live
+  // read somewhere. It comes from two: the authentication, which resolves
+  // the actor's role from the membership, and the route's own re-read.
   const devices = createMemoryTokenPort();
   const clock = new Date(START);
   let counter = 0;
 
   const server = createApiServer({
-    ports: { devices, memberships },
+    ports: { devices, memberships: membershipPort ?? memberships },
     now: () => clock,
     nextId: () => {
       counter += 1;
@@ -368,23 +372,52 @@ test("a user-scoped session is refused a ticket: there is no workspace to scope 
   assert.deepEqual(result.body, FORBIDDEN);
 });
 
-test("a member who was removed, or never was one, is refused at mint time", async (t) => {
+test("a member who was removed, or never was one, is refused before the route runs", async (t) => {
   const api = await startApi(t, SECRET);
   const session = await mintSession(api, { workspaceId: WORKSPACE, role: "editor" });
 
-  // No membership row at all: the device still authenticates, because the
-  // device store here does not project removals — the route's own read is
-  // the gate.
+  // No membership row at all: the session is refused at authentication,
+  // because the actor's role is read live and there is no row to read.
   const never = await requestTicket(api, session.accessToken);
-  assert.equal(never.status, 403);
-  assert.deepEqual(never.body, FORBIDDEN);
+  assert.equal(never.status, 401);
+  assert.deepEqual(never.body, UNAUTHORIZED);
 
   // A removed membership is the same answer, byte for byte: the caller
   // cannot learn whether the membership existed and was revoked.
   addMembership(api, START);
   const removed = await requestTicket(api, session.accessToken);
-  assert.equal(removed.status, 403);
+  assert.equal(removed.status, 401);
   assert.deepEqual(removed.body, never.body);
+});
+
+test("a membership that disappears between authentication and the mint is refused by the route", async (t) => {
+  const store = createMemoryMembershipPort();
+  let reads = 0;
+  // The first read is the authentication's; the second is the route's own
+  // re-read. Answering the first and withholding the second is the only way
+  // to reach that gate over HTTP now that authentication reads the live
+  // membership too — and it is the case the gate exists for: the membership
+  // died in the window between the two reads.
+  const vanishing: MembershipPort = {
+    findMembership: async (userId, workspaceId) => {
+      reads += 1;
+      return reads === 1 ? store.findMembership(userId, workspaceId) : undefined;
+    },
+    listOwners: (workspaceId) => store.listOwners(workspaceId),
+    listMemberships: (workspaceId) => store.listMemberships(workspaceId),
+  };
+  const api = await startApi(t, SECRET, vanishing);
+  const session = await mintSession(api, { workspaceId: WORKSPACE, role: "editor" });
+  store.memberships.set(membershipKey(USER, WORKSPACE), {
+    userId: USER,
+    workspaceId: WORKSPACE,
+    role: "editor",
+  });
+
+  const result = await requestTicket(api, session.accessToken);
+
+  assert.equal(result.status, 403);
+  assert.deepEqual(result.body, FORBIDDEN);
 });
 
 test("a server built without a realtime secret answers unsupported instead of minting", async (t) => {

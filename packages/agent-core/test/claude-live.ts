@@ -125,14 +125,13 @@ test("Claude Code reports its version and finishes a documented stream run", asy
     firstEvents.some((event) => event.type === "session_error"),
     false,
   );
-  assert.deepEqual(launches[0]?.args.slice(0, 7), [
+  assert.deepEqual(launches[0]?.args.slice(0, 6), [
     "--print",
     "--output-format",
     "stream-json",
     "--verbose",
     "--permission-mode",
     "acceptEdits",
-    "--permission-prompts",
   ]);
   assert.equal(launches[0]?.executable, executable);
   assert.equal(launches[0]?.cwd, root);

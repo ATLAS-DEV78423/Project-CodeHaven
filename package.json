@@ -13,11 +13,15 @@
     "typecheck": "tsc --build --force && tsc -p tsconfig.test.json",
     "test": "node --test \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
     "test:opencode-live": "node --test packages/agent-core/test/opencode-live.ts",
+    "test:browser-live": "node --test packages/agent-core/test/browser-live.ts",
     "test:opencode-bridge-live": "node --test apps/desktop-extension/test/opencode-bridge-live.ts",
+    "test:lane-seam-live": "node --test apps/desktop-extension/test/lane-run-seam-live.ts",
     "test:integration": "node --test \"tests/integration/**/*.test.ts\"",
     "test:e2e": "node -e \"require('node:fs').existsSync('tests/e2e')||(console.error('No e2e suite yet (CP1.5). Create tests/e2e/extension-shell/.'),process.exit(1))\" && node --test \"tests/e2e/**/*.test.ts\"",
     "db:up": "node scripts/live-db.mjs up",
     "db:down": "node scripts/live-db.mjs down",
+    "dev": "node scripts/dev.mjs",
+    "dev:check": "node scripts/dev.mjs --check",
     "build": "tsc --build"
   },
   "devDependencies": {

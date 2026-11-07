@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 import {
   BRIDGE_MAX_MESSAGE_BYTES,
@@ -10,6 +11,8 @@ import {
   bridgeRequestSchema,
   bridgeResponseSchema,
   bridgeSessionDirectoryName,
+  bridgeSessionDirectoryPath,
+  bridgeSessionDirectoryRoot,
   bridgeSessionFileSchema,
   gitDiffPayloadSchema,
   gitStatusResultSchema,
@@ -22,6 +25,7 @@ import {
   worktreeListPayloadSchema,
   worktreeRemovePayloadSchema,
 } from "../src/bridge.ts";
+import { laneStateResultSchema } from "../src/git.ts";
 
 const UUID = "3f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
 const TOKEN = "0123456789abcdef0123456789abcdef";
@@ -410,6 +414,300 @@ test("the session directory belongs to one user", () => {
   assert.equal(bridgeSessionDirectoryName("ada"), "codehaven-bridge-ada");
 });
 
+test("the Windows session root is the local app-data directory, not the temp directory", () => {
+  const tempDirectory = "X:\\Users\\ada\\AppData\\Local\\Temp";
+  const root = bridgeSessionDirectoryRoot({
+    platform: "win32",
+    localAppData: "X:\\Users\\ada\\AppData\\Local",
+    homeDirectory: "X:\\Users\\ada",
+    tempDirectory,
+  });
+
+  assert.equal(root, "X:\\Users\\ada\\AppData\\Local");
+  // The reason this rule exists: `%TEMP%`'s security descriptor can name other accounts on the
+  // machine and a fresh directory inherits it, so a token written there is readable by another
+  // local account. The app-data root is the directory Windows restricts to this user.
+  assert.notEqual(root, tempDirectory);
+});
+
+/**
+ * The win32 root for a machine whose home directory is `X:\Users\ada`, with `LOCALAPPDATA` handed in
+ * exactly as the environment would carry it.
+ */
+const win32Root = (localAppData: string | undefined): string =>
+  bridgeSessionDirectoryRoot({
+    platform: "win32",
+    localAppData,
+    homeDirectory: "X:\\Users\\ada",
+    tempDirectory: "X:\\Users\\ada\\AppData\\Local\\Temp",
+  });
+
+/** The home fallback, spelled as a literal rather than re-joined by the test. */
+const WIN32_HOME_FALLBACK = "X:\\Users\\ada\\AppData\\Local";
+
+test("a Windows machine with no local app data falls back to app data under the home directory", () => {
+  const root = win32Root(undefined);
+
+  // The fallback is joined with the win32 separator by the rule itself, so this compares to a
+  // literal: a win32 input evaluated on a POSIX host must read exactly as it does here.
+  assert.equal(root, WIN32_HOME_FALLBACK);
+  assert.notEqual(root, "X:\\Users\\ada\\AppData\\Local\\Temp");
+});
+
+test("an empty local app data is no root at all, so it falls back", () => {
+  // `"" ?? fallback` is `""`, and `path.join("", "codehaven-bridge-ada")` is the RELATIVE
+  // `codehaven-bridge-ada` — which `main.ts` resolves against the process's cwd. The bridge would
+  // mkdir a token-bearing directory into the repository the person pointed it at, where `git add -A`,
+  // a backup or a sync folder can carry the token out.
+  assert.equal(win32Root(""), WIN32_HOME_FALLBACK);
+});
+
+test("a blank local app data falls back too", () => {
+  // `||` would keep this one: whitespace is truthy and joins to a relative directory all the same.
+  assert.equal(win32Root("   "), WIN32_HOME_FALLBACK);
+});
+
+test("a relative local app data falls back rather than naming a directory under the cwd", () => {
+  assert.equal(win32Root("AppData\\Local"), WIN32_HOME_FALLBACK);
+});
+
+test("a local app data that is the temp directory falls back too", () => {
+  // The rule exists because of the temp directory's descriptor, so a `LOCALAPPDATA` that points at it
+  // is the environment asking for the accounts that can read the token: measured here, the temp
+  // directory hands `Modify` to two further account SIDs. Being absolute is not enough.
+  const tempDirectory = "X:\\Users\\ada\\AppData\\Local\\Temp";
+  const root = bridgeSessionDirectoryRoot({
+    platform: "win32",
+    localAppData: tempDirectory,
+    homeDirectory: "X:\\Users\\ada",
+    tempDirectory,
+  });
+
+  assert.notEqual(root, tempDirectory, "the token's root must not be the temp directory");
+  assert.equal(root, WIN32_HOME_FALLBACK);
+  // Windows path comparison is case-insensitive, so a differently cased spelling of the same
+  // directory is the same directory and falls back the same way.
+  assert.equal(
+    bridgeSessionDirectoryRoot({
+      platform: "win32",
+      localAppData: tempDirectory.toLowerCase(),
+      homeDirectory: "X:\\Users\\ada",
+      tempDirectory,
+    }),
+    WIN32_HOME_FALLBACK,
+  );
+});
+
+test("a local app data redirected to a network share is refused", () => {
+  // Absolute AND a share, so absolute-ness alone accepts it: the token would sit on a server, which
+  // leaves the machine (AGENTS.md §5.3), and the descriptor the bridge depends on is the share's
+  // rather than this account's.
+  assert.equal(win32Root("\\\\file.corp\\Users$\\ada\\AppData\\Local"), WIN32_HOME_FALLBACK);
+});
+
+test("a local app data inside the temp directory is refused, not just one equal to it", () => {
+  // A child inherits the descriptor it is accused of, so pointing `LOCALAPPDATA` at a subdirectory of
+  // temp buys nothing: measured on this machine, `Modify` on the temp directory propagates down
+  // `(OI)(CI)`. The tree, not the one directory, is what the root has to stay out of.
+  const tempDirectory = "X:\\Users\\ada\\AppData\\Local\\Temp";
+  for (const candidate of [`${tempDirectory}\\codehaven`, `${tempDirectory}\\a\\b\\c`]) {
+    assert.equal(
+      bridgeSessionDirectoryRoot({
+        platform: "win32",
+        localAppData: candidate,
+        homeDirectory: "X:\\Users\\ada",
+        tempDirectory,
+      }),
+      WIN32_HOME_FALLBACK,
+      `${candidate} is inside the temp tree`,
+    );
+  }
+});
+
+test("the home fallback is held to the same rule, and a machine with no clean root is refused", () => {
+  // Checking only `LOCALAPPDATA` left the fallback unguarded: a profile whose temp directory IS its
+  // app data — or a `TEMP` set to a whole drive — has no root outside the temp tree at all. Writing
+  // the token there anyway is the defect arriving after the rule said it would not, so the rule
+  // refuses and the bridge reports it as a startup failure.
+  const appDataRoot = "X:\\Users\\ada\\AppData\\Local";
+  assert.throws(
+    () =>
+      bridgeSessionDirectoryRoot({
+        platform: "win32",
+        localAppData: undefined,
+        homeDirectory: "X:\\Users\\ada",
+        tempDirectory: appDataRoot,
+      }),
+    /no session directory root this platform restricts to this user/,
+  );
+  assert.throws(
+    () =>
+      bridgeSessionDirectoryRoot({
+        platform: "win32",
+        localAppData: undefined,
+        homeDirectory: "X:\\Users\\ada",
+        tempDirectory: "X:\\",
+      }),
+    /no session directory root this platform restricts to this user/,
+  );
+});
+
+test("a home directory on a network share is refused, not composed into the fallback", () => {
+  // A domain-joined machine's `os.homedir()` answers the roaming profile — a UNC path — and
+  // `path.win32.isAbsolute` accepts it, so checking the fallback only for temp-containment returned
+  // a share root the rule says it refuses: the token would sit where this account's descriptor does
+  // not govern, which leaves the machine (AGENTS.md §5.3).
+  assert.throws(
+    () =>
+      bridgeSessionDirectoryRoot({
+        platform: "win32",
+        localAppData: undefined,
+        homeDirectory: "\\\\file.corp\\Users$\\ada",
+        tempDirectory: "X:\\Users\\ada\\AppData\\Local\\Temp",
+      }),
+    /no session directory root this platform restricts to this user/,
+  );
+  // A current-drive-rooted spelling is refused the same way: a leading backslash is not a local disk.
+  assert.throws(
+    () =>
+      bridgeSessionDirectoryRoot({
+        platform: "win32",
+        localAppData: undefined,
+        homeDirectory: "\\users\\ada",
+        tempDirectory: "X:\\Users\\ada\\AppData\\Local\\Temp",
+      }),
+    /no session directory root this platform restricts to this user/,
+  );
+});
+
+test("a relative home directory is refused: the rule has no local root to substitute", () => {
+  const rootForHome = (homeDirectory: string): string =>
+    bridgeSessionDirectoryRoot({
+      platform: "win32",
+      localAppData: undefined,
+      homeDirectory,
+      tempDirectory: "X:\\Users\\ada\\AppData\\Local\\Temp",
+    });
+
+  // The fallback used to be checked only for temp-containment, so these two composed a RELATIVE root
+  // and left the refusal to the create site — where `path.resolve` anchors the value at the
+  // process's working directory, the repository the person pointed the bridge at, and the token
+  // lands somewhere a `git add -A` can carry out. There is no local root to fall back to when the
+  // home directory itself is relative, so the rule now refuses it here.
+  for (const homeDirectory of ["", "   ", "Users\\ada", "AppData\\Local"]) {
+    assert.throws(
+      () => rootForHome(homeDirectory),
+      /no session directory root this platform restricts to this user/,
+      `${JSON.stringify(homeDirectory)} composes no local absolute root`,
+    );
+  }
+});
+
+test("the composition both processes call refuses a directory it cannot make absolute", () => {
+  // The writer (`apps/local-agent-bridge/src/main.ts`) and the reader
+  // (`apps/desktop-extension/src/extension.ts`) both compose through this one function, so the
+  // refusal lives here and covers both: a relative composition reached the caller's
+  // `path.resolve`, which anchors it at the process's cwd — the repository — where a planted
+  // `session.json` would be read as the bridge's own and its token honoured. The message names no
+  // path (AGENTS.md §5.3).
+  for (const tempDirectory of ["", "   ", "var/tmp"]) {
+    assert.throws(
+      () =>
+        bridgeSessionDirectoryPath({
+          platform: "linux",
+          localAppData: undefined,
+          homeDirectory: "/home/ada",
+          tempDirectory,
+          username: "ada",
+        }),
+      /no session directory root this platform restricts to this user/,
+      `${JSON.stringify(tempDirectory)} composes no absolute directory`,
+    );
+  }
+  // Windows gets the same answer from the root it composes through: an empty temp directory with a
+  // relative home has no local root on this machine, and the path rule refuses it too.
+  assert.throws(
+    () =>
+      bridgeSessionDirectoryPath({
+        platform: "win32",
+        localAppData: "",
+        homeDirectory: "Users\\ada",
+        tempDirectory: "X:\\Users\\ada\\AppData\\Local\\Temp",
+        username: "ada",
+      }),
+    /no session directory root this platform restricts to this user/,
+  );
+});
+
+test("an absolute root composes an absolute directory on every platform", () => {
+  // The refusal above is only half the guarantee the create site used to carry alone; this is the
+  // other half — a machine with a clean root still gets its directory, on both platforms, so the
+  // bridge and the extension keep working where they worked before.
+  assert.equal(
+    bridgeSessionDirectoryPath({
+      platform: "linux",
+      localAppData: undefined,
+      homeDirectory: "/home/ada",
+      tempDirectory: "/tmp",
+      username: "ada",
+    }),
+    "/tmp/codehaven-bridge-ada",
+  );
+  assert.equal(
+    path.win32.isAbsolute(
+      bridgeSessionDirectoryPath({
+        platform: "win32",
+        localAppData: undefined,
+        homeDirectory: "X:\\Users\\ada",
+        tempDirectory: "X:\\Users\\ada\\AppData\\Local\\Temp",
+        username: "ada",
+      }),
+    ),
+    true,
+  );
+});
+
+test("outside Windows the session root is the temp directory", () => {
+  for (const platform of ["aix", "darwin", "freebsd", "linux", "sunos"] as const) {
+    assert.equal(
+      bridgeSessionDirectoryRoot({
+        platform,
+        localAppData: "/home/ada/.config",
+        homeDirectory: "/home/ada",
+        tempDirectory: "/tmp",
+      }),
+      "/tmp",
+      `the ${platform} bridge sets 0700 on the directory it makes, so its root needs no descriptor`,
+    );
+  }
+});
+
+test("the session directory path is the private root with one user's name under it", () => {
+  // The composition both call sites use, checked against literals rather than re-joined by the test:
+  // this is the drift check for the separator rule, so a win32 platform on a POSIX host still names
+  // the string a Windows machine sees, and the other way round.
+  assert.equal(
+    bridgeSessionDirectoryPath({
+      platform: "win32",
+      localAppData: "C:\\Users\\ada\\AppData\\Local",
+      homeDirectory: "C:\\Users\\ada",
+      tempDirectory: "C:\\Users\\ada\\AppData\\Local\\Temp",
+      username: "ada",
+    }),
+    "C:\\Users\\ada\\AppData\\Local\\codehaven-bridge-ada",
+  );
+  assert.equal(
+    bridgeSessionDirectoryPath({
+      platform: "linux",
+      homeDirectory: "/home/ada",
+      localAppData: undefined,
+      tempDirectory: "/tmp",
+      username: "ada",
+    }),
+    "/tmp/codehaven-bridge-ada",
+  );
+});
+
 test("a handshake result parses", () => {
   const result = handshakeResultSchema.parse({
     protocolVersion: 1,
@@ -463,6 +761,104 @@ test("a git status result needs a lowercase commit hash", () => {
   assert.equal(result.success, false);
 });
 
+test("the lane-state command is in both lists and its payload is strict", () => {
+  // `bridgeCommandSchema` and the request union live in one file, and a name in
+  // only one is a command the server can never receive.
+  assert.equal(bridgeCommandSchema.safeParse("git.lane.state").success, true);
+  const payload = { workspaceId: UUID, sessionId: UUID, laneId: UUID };
+  assert.equal(
+    bridgeRequestSchema.safeParse({ id: "r1", command: "git.lane.state", payload }).success,
+    true,
+  );
+  // A caller cannot smuggle a commit in: the read describes a worktree, and a
+  // commit in the payload would be a request for something else.
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.lane.state",
+      payload: { ...payload, baseCommit: COMMIT },
+    }).success,
+    false,
+  );
+});
+
+test("a lane-state result carries both facts and nothing else", () => {
+  const result = {
+    workspaceId: UUID,
+    sessionId: UUID,
+    laneId: UUID,
+    conflictedPaths: ["src/index.ts"],
+    mergePending: true,
+  };
+  assert.equal(laneStateResultSchema.safeParse(result).success, true);
+  // An empty path list is a real answer: the files were resolved, or nothing
+  // was ever unmerged. It is not an absence.
+  assert.equal(laneStateResultSchema.safeParse({ ...result, conflictedPaths: [] }).success, true);
+  assert.equal(
+    laneStateResultSchema.safeParse({ ...result, mergePending: undefined }).success,
+    false,
+  );
+  // Strict: a field the contract does not name is a field no client can read,
+  // so it is refused rather than carried along.
+  assert.equal(laneStateResultSchema.safeParse({ ...result, extra: 1 }).success, false);
+});
+
+test("the snapshot and apply commands have strict bridge request payloads", () => {
+  const snapshotPayload = {
+    workspaceId: UUID,
+    sessionId: UUID,
+    laneId: UUID,
+    snapshotId: UUID,
+    baseCommit: COMMIT,
+    authorId: UUID,
+    deviceId: UUID,
+    idempotencyKey: "snapshot-1",
+  };
+  const applyPayload = {
+    workspaceId: UUID,
+    sessionId: UUID,
+    sourceLaneId: UUID,
+    targetLaneId: UUID,
+    baseCommit: COMMIT,
+    snapshotCommit: "c".repeat(40),
+  };
+
+  // Both names must be in `bridgeCommandSchema` and in `bridgeRequestSchema`:
+  // the two lists live in one file and a name in only one is a command the
+  // server can never receive.
+  assert.equal(bridgeCommandSchema.safeParse("git.snapshot.create").success, true);
+  assert.equal(bridgeCommandSchema.safeParse("git.apply").success, true);
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.snapshot.create",
+      payload: snapshotPayload,
+    }).success,
+    true,
+  );
+  assert.equal(
+    bridgeRequestSchema.safeParse({ id: "r1", command: "git.apply", payload: applyPayload })
+      .success,
+    true,
+  );
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.apply",
+      payload: { ...applyPayload, conflictedPaths: ["src/index.ts"] },
+    }).success,
+    false,
+  );
+  assert.equal(
+    bridgeRequestSchema.safeParse({
+      id: "r1",
+      command: "git.apply",
+      payload: { ...snapshotPayload },
+    }).success,
+    false,
+  );
+});
+
 test("Git/worktree commands have strict bridge request payloads", () => {
   const common = {
     workspaceId: UUID,
@@ -482,7 +878,7 @@ test("Git/worktree commands have strict bridge request payloads", () => {
     bridgeRequestSchema.safeParse({
       id: "r1",
       command: "git.worktree.create",
-      payload: { ...common, label: "lane-one" },
+      payload: common,
     }).success,
     true,
   );
@@ -503,9 +899,14 @@ test("Git/worktree commands have strict bridge request payloads", () => {
     true,
   );
   assert.equal(gitDiffPayloadSchema.safeParse({ ...common, prompt: "secret" }).success, false);
+  // A caller label is refused on the wire, not read and then overridden: the
+  // bridge derives the label and `listWorktrees` reconstructs it from the path.
   assert.equal(
-    worktreeCreatePayloadSchema.safeParse({ ...common, label: "lane-one", stderr: "secret" })
-      .success,
+    worktreeCreatePayloadSchema.safeParse({ ...common, label: "lane-one" }).success,
+    false,
+  );
+  assert.equal(
+    worktreeCreatePayloadSchema.safeParse({ ...common, stderr: "secret" }).success,
     false,
   );
   assert.equal(

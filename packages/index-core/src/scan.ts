@@ -84,6 +84,10 @@ export const scanRepository = async (options: ScanOptions): Promise<ScanResult> 
   const skipped: ScanSkip[] = [];
   let truncated = false;
 
+  /** How many stat+read jobs run at once. Bounded so a huge repo does not open
+   * a thousand files at the same time. */
+  const BATCH = 16;
+
   /** Directories still to visit, as absolute paths. */
   const pending: string[] = [root];
 
@@ -106,6 +110,9 @@ export const scanRepository = async (options: ScanOptions): Promise<ScanResult> 
       });
       continue;
     }
+
+    const candidates: { readonly entry: Dirent; readonly absolute: string; readonly relativePath: string }[] =
+      [];
 
     for (const entry of entries.sort((left, right) => compare(left.name, right.name))) {
       const absolute = path.join(directory, entry.name);
@@ -132,46 +139,64 @@ export const scanRepository = async (options: ScanOptions): Promise<ScanResult> 
         continue;
       }
 
+      candidates.push({ entry, absolute, relativePath: relative.path });
+    }
+
+    for (let start = 0; start < candidates.length; start += BATCH) {
       if (files.length >= maxFiles) {
         truncated = true;
         pending.length = 0;
         break;
       }
+      const remaining = maxFiles - files.length;
+      const batch = candidates.slice(start, start + Math.min(BATCH, remaining));
+      const results = await Promise.all(
+        batch.map(async ({ entry, absolute, relativePath }) => {
+          let info: Stats;
+          try {
+            info = await stat(absolute);
+          } catch {
+            return { skip: { path: relativePath, reason: "not_a_regular_file" as const } };
+          }
 
-      let info: Stats;
-      try {
-        info = await stat(absolute);
-      } catch {
-        skipped.push({ path: relative.path, reason: "not_a_regular_file" });
-        continue;
+          const reason = ignoredFile({
+            path: relativePath,
+            name: entry.name,
+            size: info.size,
+            ...(options.maxFileBytes === undefined ? {} : { maxFileBytes: options.maxFileBytes }),
+          });
+          if (reason !== undefined) {
+            return { skip: { path: relativePath, reason } };
+          }
+
+          let bytes: Buffer;
+          try {
+            bytes = await readFile(absolute);
+          } catch {
+            return { skip: { path: relativePath, reason: "not_a_regular_file" as const } };
+          }
+
+          return {
+            file: {
+              path: relativePath,
+              size: bytes.byteLength,
+              contentHash: sha256(bytes),
+              modifiedAt: Math.trunc(info.mtimeMs),
+            },
+          };
+        }),
+      );
+      for (const result of results) {
+        if ("file" in result) files.push(result.file);
+        else skipped.push(result.skip);
       }
-
-      const reason = ignoredFile({
-        path: relative.path,
-        name: entry.name,
-        size: info.size,
-        ...(options.maxFileBytes === undefined ? {} : { maxFileBytes: options.maxFileBytes }),
-      });
-      if (reason !== undefined) {
-        skipped.push({ path: relative.path, reason });
-        continue;
+      if (start + batch.length < candidates.length && files.length >= maxFiles) {
+        truncated = true;
+        pending.length = 0;
+        break;
       }
-
-      let bytes: Buffer;
-      try {
-        bytes = await readFile(absolute);
-      } catch {
-        skipped.push({ path: relative.path, reason: "not_a_regular_file" });
-        continue;
-      }
-
-      files.push({
-        path: relative.path,
-        size: bytes.byteLength,
-        contentHash: sha256(bytes),
-        modifiedAt: Math.trunc(info.mtimeMs),
-      });
     }
+    if (truncated) break;
   }
 
   return {

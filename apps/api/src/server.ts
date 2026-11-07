@@ -1,7 +1,7 @@
 // TypeScript 6 no longer auto-includes @types packages, and this package's tsconfig does
 // not opt into them; reference them here so node:http and Buffer resolve.
 /// <reference types="node" />
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { authorize } from "@codehaven/collaboration-domain";
 import {
@@ -12,6 +12,7 @@ import {
   LANE_EVENT_PAGE_LIMIT,
   type LaneEventRecord,
   type LaneId,
+  laneCapabilityResultSchema,
   laneIdSchema,
   laneWorktreeMetadataSchema,
   type MemoryAnchor,
@@ -24,13 +25,25 @@ import {
   memoryIdSchema,
   memoryKindSchema,
   memoryScopeSchema,
+  messageListResultSchema,
+  messageReceiptResultSchema,
+  messageSendResultSchema,
+  NOTIFICATION_PAGE_LIMIT,
+  type NotificationId,
+  notificationIdSchema,
+  notificationListResultSchema,
+  notificationReadResultSchema,
   type PlanStepId,
   type PresenceLease,
   planStepIdSchema,
   repositoryBranchSchema,
   repositoryCommitSchema,
   type SessionId,
+  type SnapshotId,
   sessionIdSchema,
+  snapshotIdSchema,
+  snapshotListResultSchema,
+  snapshotResultSchema,
   type UserId,
   userIdSchema,
   uuidSchema,
@@ -71,23 +84,35 @@ import { createArgon2Hasher } from "./credentials/password.ts";
 import { type ApiError, apiError, unauthorized } from "./errors.ts";
 import { type CreatedInvitation, createInvitationService } from "./invitations.ts";
 import { createLaneEventService, type LaneEventRejection } from "./lane-events.ts";
+import {
+  createMessageService,
+  type MessageCaller,
+  type MessageRejection,
+} from "./messages.ts";
 import { authenticate } from "./middleware/authenticate.ts";
+import { DRAIN_LIMIT, type NotificationService } from "./notifications.ts";
 import type {
   AccountPorts,
+  ActivityPort,
   AuditPort,
   CommentPorts,
   InvitationId,
   InvitationPort,
   LaneEventPorts,
+  LanePort,
   MembershipPort,
   MembershipWritePort,
   MemoryPorts,
   MemoryStoreRejection,
+  MessagePort,
   PresencePorts,
   RepositoryLinkPort,
+  SessionPort,
   SessionPorts,
+  SnapshotPorts,
   StoredActivityEvent,
   StoredLane,
+  StoredNotification,
   StoredPlanStep,
   StoredRepositoryLink,
   StoredSession,
@@ -99,6 +124,7 @@ import type {
 import { createRateLimiter, type RateLimitConfig } from "./ratelimit.ts";
 import { mintRealtimeTicket, verifyRealtimeTicket } from "./realtime.ts";
 import { createRealtimeStream, type RealtimeStreamConfig } from "./realtime-stream.ts";
+import { createSnapshotService, type SnapshotRejection } from "./snapshots.ts";
 
 /** Requests are three small JSON fields; anything larger is not a client. */
 const MAX_BODY_BYTES = 64 * 1024;
@@ -121,6 +147,44 @@ export type InvitationPorts = {
   readonly membershipWrites: MembershipWritePort;
   readonly audit: AuditPort;
   readonly repositoryLinks: RepositoryLinkPort;
+};
+
+/**
+ * The notification surface: the built consumer and the trail it writes to.
+ *
+ * The service is built by the composition root rather than here, because the
+ * drain and the memory route's producer must share ONE activity port — a
+ * second instance would publish a proposal into a queue the drain never reads,
+ * which is an empty list that looks like "no news" rather than a wiring bug.
+ * Building it beside the port group is how that sharing is made visible.
+ *
+ * `audit` is required for the same reason it is required in the other groups:
+ * an acknowledgement that is not recorded is an access decision that did not
+ * happen. Omit the group and both routes answer `unsupported`.
+ */
+export type NotificationPorts = {
+  readonly service: NotificationService;
+  readonly audit: AuditPort;
+};
+
+/**
+ * The ports the message surface (I7) needs.
+ *
+ * The group carries the stores rather than a built service, unlike the
+ * notification group, because the message service signs lane capabilities:
+ * the secret and the clock are the server's, so the service is built once
+ * inside `createApiServer` and no caller can hand in a service signed with a
+ * different key. `sessions` travels with the group because a message lives in
+ * a session — the composition root wires the same instance the coordination
+ * surface uses, and a future session-addressed check must not need a second
+ * store to be introduced at the call site.
+ */
+export type MessagePorts = {
+  readonly messages: MessagePort;
+  readonly sessions: SessionPort;
+  readonly lanes: LanePort;
+  readonly memberships: MembershipPort;
+  readonly activity: ActivityPort;
 };
 
 /**
@@ -223,6 +287,18 @@ const LANE_EVENT_INVALID_MESSAGE = "the lane event request is not valid";
 const LANE_EVENT_CONFLICT_MESSAGE = "the event conflicts with the lane log";
 
 /**
+ * The snapshot messages (CP6.7).
+ *
+ * A conflict carries one message and a `details.reason`, like the lane log: the
+ * reason is the machine-readable part and a client branches on it rather than
+ * on prose. A refused snapshot keeps the generic message — the value that
+ * failed is never echoed.
+ */
+const SNAPSHOT_UNSUPPORTED_MESSAGE = "snapshots are not available on this server";
+const SNAPSHOT_INVALID_MESSAGE = "the snapshot request is not valid";
+const SNAPSHOT_CONFLICT_MESSAGE = "the snapshot request conflicts with its recorded state";
+
+/**
  * The memory messages.
  *
  * A refused event keeps the store's own words: the store reports the contract's
@@ -233,6 +309,24 @@ const MEMORY_UNSUPPORTED_MESSAGE = "memory is not available on this server";
 const MEMORY_INVALID_MESSAGE = "the memory request is not valid";
 const ACTIVITY_ID_REUSED_MESSAGE = "the event id is already used by a different event";
 const ACTIVITY_SEQUENCE_MESSAGE = "the event sequence is not the next one in this session";
+
+/**
+ * What a server without migration 0018 answers, rather than accepting an
+ * acknowledgement it cannot store.
+ */
+const NOTIFICATION_UNSUPPORTED_MESSAGE = "notifications are not available on this server";
+
+/**
+ * The message messages (I7).
+ *
+ * `MESSAGE_STATE_MESSAGE` covers every status that cannot move — backwards,
+ * repeated, and expired — with one honest answer: the row is not where the
+ * caller asked to move it from. Which of the three it is cannot be said
+ * without describing a message the caller may not own.
+ */
+const MESSAGES_UNSUPPORTED_MESSAGE = "messages are not available on this server";
+const MESSAGE_INVALID_MESSAGE = "the message request is not valid";
+const MESSAGE_STATE_MESSAGE = "the message state does not allow this change";
 
 /**
  * The one message a server with no realtime secret produces.
@@ -278,6 +372,15 @@ const OTP_REQUEST_RATE_LIMIT: RateLimitConfig = { windowMs: 60 * 60 * 1000, limi
 const RESET_REQUEST_RATE_LIMIT: RateLimitConfig = { windowMs: 60 * 60 * 1000, limit: 5 };
 
 /**
+ * Federated sign-ins are throttled per address, like sign-in itself.
+ *
+ * The caller holds the federation key, so this is not an anti-abuse
+ * boundary against strangers — it bounds a loop in a trusted peer and
+ * keeps one address from minting devices without limit.
+ */
+const FEDERATION_RATE_LIMIT: RateLimitConfig = { windowMs: 60 * 1000, limit: 20 };
+
+/**
  * The one message every identity throttle produces.
  *
  * It names no route and no account state: a throttled register, a
@@ -318,6 +421,16 @@ export type ApiServerOptions = {
   readonly workspacePorts?: WorkspacePorts;
   readonly accountPorts?: AccountPorts;
   /**
+   * The shared key a trusted peer presents to mint a federated session
+   * (ADR-0010).
+   *
+   * Absent means the route answers `unsupported`, which is the same rule the
+   * HMAC key follows: a deployment that has not decided who its trusted peers
+   * are does not get a route that mints sessions on an assertion. It is a
+   * secret, so it is never echoed, never logged, and never stored.
+   */
+  readonly federationKey?: string;
+  /**
    * The CP3 session surface.
    *
    * Optional like the other groups, and for the same reason: a deployment that
@@ -357,6 +470,13 @@ export type ApiServerOptions = {
    */
   readonly laneEventPorts?: LaneEventPorts;
   /**
+   * The published-snapshot surface (CP6.7).
+   *
+   * Optional like the others: a deployment without migration 0016 answers
+   * `unsupported` rather than accepting a snapshot it cannot store.
+   */
+  readonly snapshotPorts?: SnapshotPorts;
+  /**
    * The memory surface.
    *
    * Optional like the others: a deployment without migration 0013 answers
@@ -365,6 +485,25 @@ export type ApiServerOptions = {
    * degraded one.
    */
   readonly memoryPorts?: MemoryPorts;
+  /**
+   * The notification surface.
+   *
+   * Optional like the others: a deployment without migration 0018 answers
+   * `unsupported` rather than accepting an acknowledgement it cannot store.
+   * The service is built by the composition root (see `NotificationPorts`), so
+   * the drain and the memory route's producer share one activity port.
+   */
+  readonly notificationPorts?: NotificationPorts;
+  /**
+   * The message surface (I7).
+   *
+   * Optional like the others: a deployment without migration 0019 answers
+   * `unsupported` rather than accepting a message it cannot store. A server
+   * with the ports but no `realtimeSecret` also answers `unsupported`: the
+   * capability is a signed credential, and a signer with no key would mint
+   * tokens it cannot check.
+   */
+  readonly messagePorts?: MessagePorts;
   /**
    * The bounded progressive delay a refused credential sign-in sleeps.
    *
@@ -399,6 +538,7 @@ export type ApiServerOptions = {
     readonly register?: RateLimitConfig;
     readonly otpRequest?: RateLimitConfig;
     readonly resetRequest?: RateLimitConfig;
+    readonly federated?: RateLimitConfig;
   };
 };
 
@@ -443,13 +583,22 @@ const IDENTITY_HEADERS_FLAG = "CODEHAVEN_ALLOW_IDENTITY_HEADERS";
 /**
  * Whether the fixture-session seam is open.
  *
- * Production never sets the flag, so the route that trusts request-body
- * identity is closed there — the real path is the first-party sign-in,
- * which reads the account, the credential and the role from storage and
- * never from the request — and this gate is what keeps the fixture seam
- * from being a production hole.
+ * Production never opens it, and the flag cannot be used to override that. The
+ * seam trusts a request-body identity — account, credential and role read from
+ * the request instead of storage — so a deployment that both sets the flag and
+ * still trusts `NODE_ENV` to mean production would otherwise be an
+ * unauthenticated path to every tenant. A single `production` check makes the
+ * seam a test-only affordance by construction, not by the operator's memory:
+ * the real path is first-party sign-in, which reads identity from storage and
+ * never from the request, and closing the seam in production cannot turn that
+ * real path off.
  */
 const identityHeadersAllowed = (): boolean => {
+  // Read in the one place the seam is opened, so no caller re-derives it and a
+  // future route cannot widen the seam by re-reading only the flag.
+  if (process.env.NODE_ENV === "production") {
+    return false;
+  }
   const value = process.env[IDENTITY_HEADERS_FLAG];
   return value !== undefined && value.length > 0;
 };
@@ -677,6 +826,56 @@ const parseOtpVerify = (
   return { email, code: record.code, purpose: record.purpose };
 };
 
+/**
+ * The providers a federated sign-in may name (ADR-0010).
+ *
+ * A closed set, checked at runtime: the route does not branch on it today, and a
+ * set that grows by a string nobody reviewed is how "provider" becomes a field
+ * that means whatever the caller says.
+ */
+const FEDERATION_PROVIDERS = ["github"] as const;
+type FederationProvider = (typeof FEDERATION_PROVIDERS)[number];
+
+const isFederationProvider = (value: unknown): value is FederationProvider =>
+  typeof value === "string" && (FEDERATION_PROVIDERS as readonly string[]).includes(value);
+
+const parseFederated = (
+  value: unknown,
+): { readonly email: string; readonly provider: FederationProvider } | undefined => {
+  const record = asBoundedRecord(value, ["email", "provider"], []);
+  if (record === undefined) {
+    return undefined;
+  }
+  const email = boundedString(record.email, MAX_EMAIL_LENGTH);
+  if (email === undefined || !isFederationProvider(record.provider)) {
+    return undefined;
+  }
+  return { email, provider: record.provider };
+};
+
+/**
+ * Whether the caller presented the federation key.
+ *
+ * Length first, then a constant-time comparison, and neither failure says which
+ * check it was: a route that distinguished "no key" from "wrong key" would tell
+ * a prober whether the deployment has one at all.
+ */
+const federationKeyMatches = (presented: string | undefined, expected: string): boolean => {
+  if (presented === undefined) return false;
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || a.length === 0) return false;
+  return timingSafeEqual(a, b);
+};
+
+/** The bearer of an `Authorization` header, or `undefined`. */
+const bearerOf = (request: IncomingMessage): string | undefined => {
+  const header = request.headers.authorization;
+  const value = Array.isArray(header) ? header[0] : header;
+  if (value === undefined || !value.startsWith("Bearer ")) return undefined;
+  return value.slice("Bearer ".length);
+};
+
 const parseResetRequest = (value: unknown): { readonly email: string } | undefined => {
   const record = asBoundedRecord(value, ["email"], []);
   if (record === undefined) {
@@ -809,6 +1008,12 @@ const laneIdOf = (matched: MatchedRoute): LaneId | undefined => {
   return parsed?.success === true ? (parsed.data as LaneId) : undefined;
 };
 
+const snapshotIdOf = (matched: MatchedRoute): SnapshotId | undefined => {
+  const raw = matched.params?.snapshotId;
+  const parsed = raw === undefined ? undefined : snapshotIdSchema.safeParse(raw);
+  return parsed?.success === true ? parsed.data : undefined;
+};
+
 const participantIdOf = (matched: MatchedRoute): UserId | undefined => {
   const raw = matched.params?.userId;
   const parsed = raw === undefined ? undefined : userIdSchema.safeParse(raw);
@@ -897,6 +1102,15 @@ const memoryIdOf = (value: string | undefined): MemoryId | undefined => {
     return undefined;
   }
   const parsed = memoryIdSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
+
+/** A notification id, from the acknowledgement's path segment. */
+const notificationIdOf = (value: string | undefined): NotificationId | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const parsed = notificationIdSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
 };
 
@@ -1154,6 +1368,46 @@ const parseAddMember = (
   return { userId: userId.data, role: role.data };
 };
 
+/** The profile body: `{ displayName }` and nothing else. */
+const MAX_DISPLAY_NAME_LENGTH = 80;
+
+const parseUpdateAccount = (value: unknown): { readonly displayName: string } | undefined => {
+  const record = asRecord(value, ["displayName"]);
+  if (record === undefined) {
+    return undefined;
+  }
+  const displayName = record.displayName;
+  if (typeof displayName !== "string") {
+    return undefined;
+  }
+  // Trimmed before it is stored, and refused when the trim leaves nothing: a
+  // name of spaces is a name nobody has.
+  const trimmed = displayName.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_DISPLAY_NAME_LENGTH) {
+    return undefined;
+  }
+  return { displayName: trimmed };
+};
+
+/**
+ * The role-change body: `{ role }`.
+ *
+ * `owner` is refused for the same reason `parseAddMember` refuses it: ownership
+ * is created with the workspace and is not transferable through this route. A
+ * body that named it would be asking for a second owner.
+ */
+const parseRoleChange = (value: unknown): { readonly role: WorkspaceRole } | undefined => {
+  const record = asRecord(value, ["role"]);
+  if (record === undefined) {
+    return undefined;
+  }
+  const role = workspaceRoleSchema.safeParse(record.role);
+  if (!role.success || role.data === "owner") {
+    return undefined;
+  }
+  return { role: role.data };
+};
+
 const sessionBody = (issued: IssuedTokens): JsonObject => ({
   deviceId: issued.device.deviceId,
   userId: issued.device.userId,
@@ -1211,6 +1465,8 @@ const WORKSPACES_PREFIX = "/v1/workspaces/";
 const INVITATION_ACTION_TAIL = new RegExp(`^(${UUID_SEGMENT})/(revoke|regenerate)$`);
 const MEMBER_TAIL = new RegExp(`^(${UUID_SEGMENT})/remove$`);
 const WORKSPACE_MEMBERS_TAIL = new RegExp(`^(${UUID_SEGMENT})/members$`);
+/** `/workspaces/:id/members/:userId/role` — the one member mutation with two ids. */
+const WORKSPACE_MEMBER_ROLE_TAIL = new RegExp(`^(${UUID_SEGMENT})/members/(${UUID_SEGMENT})/role$`);
 const WORKSPACE_SELECT_TAIL = new RegExp(`^(${UUID_SEGMENT})/select$`);
 const WORKSPACE_REPOSITORY_TAIL = new RegExp(`^(${UUID_SEGMENT})/repository$`);
 
@@ -1249,6 +1505,18 @@ const WORKSPACE_SESSION_LANE_EVENTS_TAIL = new RegExp(
 );
 
 /**
+ * The snapshot routes. Two tails: a collection (`GET`, `POST`) and one action on
+ * a snapshot (`review`, `apply`). The action tail is tried first, because
+ * `/snapshots/<id>/review` also matches the collection prefix.
+ */
+const WORKSPACE_SESSION_LANE_SNAPSHOT_ACTION_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/snapshots/(${UUID_SEGMENT})/(review|apply|resolve)$`,
+);
+const WORKSPACE_SESSION_LANE_SNAPSHOTS_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/sessions/(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/snapshots$`,
+);
+
+/**
  * The plan routes, longest tail first for the same reason as the lane ones:
  * `/plan/dependencies/remove` must not be read as `/plan/dependencies`.
  */
@@ -1261,6 +1529,36 @@ const WORKSPACE_ACTIVITY_TAIL = new RegExp(`^(${UUID_SEGMENT})/activity$`);
  * and the same route answers both.
  */
 const WORKSPACE_PRESENCE_TAIL = new RegExp(`^(${UUID_SEGMENT})/presence$`);
+
+/**
+ * The notification routes.
+ *
+ * One tail for both: the collection and the one acknowledgement address the
+ * same workspace, and the optional group keeps `/notifications/:id/read` from
+ * being read as a notification whose id is the literal string "read".
+ *
+ * The workspace is in the path rather than taken from the caller's device row,
+ * for the reason every other workspace route gives — and here it is also what
+ * makes an acknowledgement name a tenant, so a row outside it is `not_found`
+ * rather than a row to write through the wrong URL.
+ */
+const WORKSPACE_NOTIFICATION_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/notifications(?:/(${UUID_SEGMENT})/read)?$`,
+);
+
+/**
+ * The message routes (I7).
+ *
+ * One tail for the collection and the receipt: `receipt` is a literal segment,
+ * not an id, so the optional group cannot be read as a message whose id is the
+ * word "receipt". The capability tail is separate because it addresses a lane,
+ * not the collection: a person mints it under the lane's id, and the minted
+ * token then addresses the message routes by header.
+ */
+const WORKSPACE_MESSAGES_TAIL = new RegExp(`^(${UUID_SEGMENT})/messages(?:/(receipt))?$`);
+const WORKSPACE_LANE_CAPABILITY_TAIL = new RegExp(
+  `^(${UUID_SEGMENT})/lanes/(${UUID_SEGMENT})/capability$`,
+);
 
 /**
  * The memory routes.
@@ -1472,6 +1770,7 @@ const laneEventDto = (event: LaneEventRecord): JsonObject => ({
   occurredAt: event.occurredAt,
   recordedAt: event.recordedAt,
   ...(event.detail === undefined ? {} : { detail: event.detail }),
+  ...(event.browserActivity === undefined ? {} : { browserActivity: event.browserActivity }),
   ...(event.changedPaths === undefined ? {} : { changedPaths: event.changedPaths }),
 });
 
@@ -1497,6 +1796,32 @@ const laneEventError = (reason: LaneEventRejection | "conflict", conflict?: stri
       return apiError(
         "conflict",
         LANE_EVENT_CONFLICT_MESSAGE,
+        conflict === undefined ? undefined : { reason: conflict },
+      );
+  }
+};
+
+/**
+ * A snapshot refusal, as a wire error.
+ *
+ * A conflict is `409` with `details.reason` — the contract's closed set — so a
+ * client can branch without matching prose. There is deliberately no
+ * `snapshotDto`: the four cases answer through `snapshotResultSchema` and
+ * `snapshotListResultSchema`, which are the wire shape, and a second mapping
+ * beside them would be a second implementation that can drift.
+ */
+const snapshotError = (reason: SnapshotRejection | "conflict", conflict?: string): ApiError => {
+  switch (reason) {
+    case "forbidden":
+      return apiError("forbidden", FORBIDDEN_MESSAGE);
+    case "not_found":
+      return apiError("not_found", NOT_FOUND_MESSAGE);
+    case "invalid":
+      return apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE);
+    case "conflict":
+      return apiError(
+        "conflict",
+        SNAPSHOT_CONFLICT_MESSAGE,
         conflict === undefined ? undefined : { reason: conflict },
       );
   }
@@ -1887,6 +2212,31 @@ const memoryDto = (item: MemoryItem): JsonObject => ({
 });
 
 /**
+ * A notification as the wire carries it.
+ *
+ * `readAt` is `undefined` on the port and `null` on the wire, and the
+ * conversion is here rather than in the adapter because the two are different
+ * statements: the port says "this row has no read time", the contract says
+ * "unread is a known state". `notificationSchema` is a strict object with the
+ * field required-nullable, so an absent one would fail to parse rather than
+ * ship a field the client has to guess at.
+ *
+ * Nothing else is projected: a notification carries the id of the thing to look
+ * at, never its content, and the route that authorizes a read of that content
+ * is a different route.
+ */
+const notificationDto = (row: StoredNotification): JsonObject => ({
+  notificationId: row.notificationId,
+  workspaceId: row.workspaceId,
+  recipientId: row.recipientId,
+  kind: row.kind,
+  eventId: row.eventId,
+  subjectId: row.subjectId,
+  createdAt: row.createdAt,
+  readAt: row.readAt ?? null,
+});
+
+/**
  * A memory refusal, as a wire error.
  *
  * `store_refused` splits by what the refusal means to a caller: a reused event id
@@ -1926,7 +2276,10 @@ const memoryFailure = (
     : memoryError(result.reason);
 
 const memoryStoreError = (code: MemoryStoreRejection, message: string): ApiError =>
-  code === "event_id_reuse" || code === "sequence_gap" || code === "out_of_order"
+  code === "event_id_reuse" ||
+  code === "memory_id_reuse" ||
+  code === "sequence_gap" ||
+  code === "out_of_order"
     ? apiError("conflict", message)
     : apiError("invalid_request", message);
 
@@ -1956,7 +2309,29 @@ const activityError = (reason: ActivityRejection, expected?: number): ApiError =
   }
 };
 
-/** The dependency body: `{ stepId, dependsOnStepId }`, for both add and remove. */ const parseDependencyBody =
+/**
+ * A message refusal, as a wire error.
+ *
+ * One fixed sentence per reason and nothing else: the reason codes are
+ * `forbidden`, `not_found`, `invalid` and `conflict`, and the detail of which
+ * message, which lane or which body tripped the rule is exactly what a caller
+ * must not be able to read out of an error.
+ */
+const messageError = (reason: MessageRejection): ApiError => {
+  switch (reason) {
+    case "forbidden":
+      return apiError("forbidden", FORBIDDEN_MESSAGE);
+    case "not_found":
+      return apiError("not_found", NOT_FOUND_MESSAGE);
+    case "invalid":
+      return apiError("invalid_request", MESSAGE_INVALID_MESSAGE);
+    case "conflict":
+      return apiError("conflict", MESSAGE_STATE_MESSAGE);
+  }
+};
+
+/**
+ * The dependency body: `{ stepId, dependsOnStepId }`, for both add and remove. */ const parseDependencyBody =
   (value: unknown): { stepId: PlanStepId; dependsOnStepId: PlanStepId } | undefined => {
     const record = asRecord(value, ["stepId", "dependsOnStepId"]);
     if (record === undefined) {
@@ -2073,6 +2448,39 @@ const matchRoute = (method: string, path: string): MatchedRoute => {
       return { key: `${method} /v1/workspaces/:id/presence`, id: presenceTail[1] };
     }
 
+    const notifications = WORKSPACE_NOTIFICATION_TAIL.exec(tail);
+    if (notifications?.[1] !== undefined) {
+      // The acknowledgement is the only member with a second id, and it is the
+      // one the switch names — a collection key here would make `/read` fall
+      // through to the collection case and answer a list to a POST.
+      return notifications[2] === undefined
+        ? { key: `${method} /v1/workspaces/:id/notifications`, id: notifications[1] }
+        : {
+            key: `${method} /v1/workspaces/:id/notifications/:notificationId/read`,
+            id: notifications[1],
+            params: { notificationId: notifications[2] },
+          };
+    }
+
+    const messages = WORKSPACE_MESSAGES_TAIL.exec(tail);
+    if (messages?.[1] !== undefined) {
+      // The receipt is the only member with the second segment, and it names
+      // a different route: a collection key here would answer a list to a
+      // `POST .../messages/receipt`.
+      return messages[2] === undefined
+        ? { key: `${method} /v1/workspaces/:id/messages`, id: messages[1] }
+        : { key: `${method} /v1/workspaces/:id/messages/receipt`, id: messages[1] };
+    }
+
+    const laneCapability = WORKSPACE_LANE_CAPABILITY_TAIL.exec(tail);
+    if (laneCapability?.[1] !== undefined && laneCapability[2] !== undefined) {
+      return {
+        key: `${method} /v1/workspaces/:id/lanes/:laneId/capability`,
+        id: laneCapability[1],
+        params: { laneId: laneCapability[2] },
+      };
+    }
+
     const memoryAgentStart = WORKSPACE_MEMORY_AGENT_START_TAIL.exec(tail);
     if (memoryAgentStart?.[1] !== undefined) {
       return { key: `${method} /v1/workspaces/:id/memory/agent-start`, id: memoryAgentStart[1] };
@@ -2150,6 +2558,34 @@ const matchRoute = (method: string, path: string): MatchedRoute => {
       };
     }
 
+    const snapshotAction = WORKSPACE_SESSION_LANE_SNAPSHOT_ACTION_TAIL.exec(tail);
+    if (
+      snapshotAction?.[1] !== undefined &&
+      snapshotAction[2] !== undefined &&
+      snapshotAction[3] !== undefined &&
+      snapshotAction[4] !== undefined &&
+      snapshotAction[5] !== undefined
+    ) {
+      return {
+        key: `${method} /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots/:snapshotId/${snapshotAction[5]}`,
+        id: snapshotAction[1],
+        params: {
+          sessionId: snapshotAction[2],
+          laneId: snapshotAction[3],
+          snapshotId: snapshotAction[4],
+        },
+      };
+    }
+
+    const snapshots = WORKSPACE_SESSION_LANE_SNAPSHOTS_TAIL.exec(tail);
+    if (snapshots?.[1] !== undefined && snapshots[2] !== undefined && snapshots[3] !== undefined) {
+      return {
+        key: `${method} /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots`,
+        id: snapshots[1],
+        params: { sessionId: snapshots[2], laneId: snapshots[3] },
+      };
+    }
+
     const participant = WORKSPACE_SESSION_PARTICIPANT_TAIL.exec(tail);
     if (
       participant?.[1] !== undefined &&
@@ -2190,6 +2626,18 @@ const matchRoute = (method: string, path: string): MatchedRoute => {
       return { key: `${method} /v1/workspaces/:id/sessions`, id: sessions[1] };
     }
 
+    // The role tail is longer than `/members`, so it is matched first — the
+    // reverse order would read `/members/:userId/role` as `/members` with a
+    // trailing segment nobody checked.
+    const memberRole = WORKSPACE_MEMBER_ROLE_TAIL.exec(tail);
+    if (memberRole !== null && memberRole[1] !== undefined && memberRole[2] !== undefined) {
+      return {
+        key: `${method} /v1/workspaces/:id/members/:userId/role`,
+        id: memberRole[1],
+        params: { userId: memberRole[2] },
+      };
+    }
+
     const members = WORKSPACE_MEMBERS_TAIL.exec(tail);
     if (members !== null && members[1] !== undefined) {
       return { key: `${method} /v1/workspaces/:id/members`, id: members[1] };
@@ -2222,6 +2670,16 @@ export const createApiServer = (options: ApiServerOptions): Server => {
   const nextId = options.nextId ?? randomUUID;
   const realtimeSecret = options.realtimeSecret;
   const tokens = createTokenService({ port: options.ports.devices, now });
+  /**
+   * `authenticate` plus the one membership store this server owns.
+   *
+   * The actor's role is resolved from the live membership on every request, so
+   * a demotion applies to the next call rather than the next sign-in. Wiring it
+   * here means no route can authenticate against a different membership store
+   * than the services authorize with.
+   */
+  const authenticateRequest = (request: IncomingMessage) =>
+    authenticate(request, { tokens, memberships: options.ports.memberships });
   const sessions = createSessionService({
     devices: options.ports.devices,
     memberships: options.ports.memberships,
@@ -2298,9 +2756,53 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           memberships: laneEventPorts.memberships,
         });
 
+  const snapshotPorts = options.snapshotPorts;
+  const snapshotServices =
+    snapshotPorts === undefined
+      ? undefined
+      : createSnapshotService({
+          snapshots: snapshotPorts.snapshots,
+          sessions: snapshotPorts.sessions,
+          lanes: snapshotPorts.lanes,
+          memberships: snapshotPorts.memberships,
+          audit: createAuditRecorder({ port: snapshotPorts.audit, now, nextId }),
+        });
+
   const memoryPorts = options.memoryPorts;
   const memoryServices =
     memoryPorts === undefined ? undefined : createCollaborationMemoryService(memoryPorts);
+
+  // The consumer arrives built, because its `activity` must be the SAME
+  // instance the memory route publishes through — two instances would drain a
+  // queue nobody fills. The recorder beside it is built here, from the port the
+  // group carries, so every audit row goes through one `nextId`.
+  const notificationPorts = options.notificationPorts;
+  const notificationServices =
+    notificationPorts === undefined
+      ? undefined
+      : {
+          service: notificationPorts.service,
+          audit: createAuditRecorder({ port: notificationPorts.audit, now, nextId }),
+        };
+
+  // The message service is built here rather than arriving built like the
+  // notification consumer, because it signs lane capabilities: the secret is
+  // the deployment's realtime key and the clock is the server's, and a service
+  // minted beside a different key would verify against nothing. Without a
+  // secret the group is inert — an unsigned capability is a forgeable one.
+  const messagePorts = options.messagePorts;
+  const messageServices =
+    messagePorts === undefined || realtimeSecret === undefined
+      ? undefined
+      : createMessageService({
+          messages: messagePorts.messages,
+          activity: messagePorts.activity,
+          memberships: messagePorts.memberships,
+          lanes: messagePorts.lanes,
+          secret: realtimeSecret,
+          now,
+          nextId,
+        });
 
   // The stream needs the log to read and the membership store to re-check. It
   // also needs the signing key, because the only credential it accepts is a
@@ -2312,6 +2814,9 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           activity: sessionPorts.activity,
           memberships: sessionPorts.memberships,
           serialize: activityEventDto,
+          // Absent when the deployment has no lane-event port; the stream then
+          // announces `lanes: false` and the client keeps its own reads.
+          ...(laneEventPorts === undefined ? {} : { laneTail: laneEventPorts.laneEvents }),
           ...(options.realtimeStreamConfig === undefined
             ? {}
             : { config: options.realtimeStreamConfig }),
@@ -2327,8 +2832,8 @@ export const createApiServer = (options: ApiServerOptions): Server => {
    *
    * It deliberately does NOT authorize. The service does, against the caller's
    * live membership, and a second check here is how the two copies drift apart —
-   * the route would be authorizing from the device row's snapshot role while the
-   * service authorizes from the membership.
+   * the route would be authorizing from the actor's role while the service
+   * authorizes from the membership it resolves for itself.
    */
   const sessionCaller = async (
     request: IncomingMessage,
@@ -2354,7 +2859,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
         response: apiError("unsupported", "sessions are not available on this server"),
       };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2381,7 +2886,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
    * Authenticates and resolves the two path ids; it does NOT authorize. The
    * service authorizes against the caller's live membership, so a second check
    * here would be a second copy of the rule — and the one in the route would be
-   * reading the device row's snapshot role.
+   * reading a role the service resolves for itself.
    */
   const commentCaller = async (
     request: IncomingMessage,
@@ -2399,7 +2904,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     if (commentServices === undefined) {
       return { ok: false, response: apiError("unsupported", COMMENTS_UNSUPPORTED_MESSAGE) };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2442,7 +2947,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     if (presenceServices === undefined) {
       return { ok: false, response: apiError("unsupported", PRESENCE_UNSUPPORTED_MESSAGE) };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2481,7 +2986,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     if (laneEventServices === undefined) {
       return { ok: false, response: apiError("unsupported", LANE_EVENT_UNSUPPORTED_MESSAGE) };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2498,6 +3003,52 @@ export const createApiServer = (options: ApiServerOptions): Server => {
       ok: true,
       service: laneEventServices,
       actorUserId: auth.actor.userId,
+      workspaceId,
+      sessionId,
+      laneId,
+    };
+  };
+
+  /**
+   * The preamble the snapshot routes share.
+   *
+   * Authenticates and resolves all three path ids; it does NOT authorize. The
+   * service authorizes against the caller's live membership and proves the
+   * session and lane belong to the workspace and to each other.
+   */
+  const snapshotCaller = async (
+    request: IncomingMessage,
+    matched: MatchedRoute,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly service: NonNullable<typeof snapshotServices>;
+        readonly actorUserId: UserId;
+        readonly deviceId: DeviceId;
+        readonly workspaceId: WorkspaceId;
+        readonly sessionId: SessionId;
+        readonly laneId: LaneId;
+      }
+    | { readonly ok: false; readonly response: ApiError }
+  > => {
+    if (snapshotServices === undefined) {
+      return { ok: false, response: apiError("unsupported", SNAPSHOT_UNSUPPORTED_MESSAGE) };
+    }
+    const auth = await authenticateRequest(request);
+    if (!auth.ok) {
+      return { ok: false, response: auth.response };
+    }
+    const workspaceId = workspaceIdOf(matched.id);
+    const sessionId = sessionIdOf(matched);
+    const laneId = laneIdOf(matched);
+    if (workspaceId === undefined || sessionId === undefined || laneId === undefined) {
+      return { ok: false, response: apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE) };
+    }
+    return {
+      ok: true,
+      service: snapshotServices,
+      actorUserId: auth.actor.userId,
+      deviceId: auth.deviceId,
       workspaceId,
       sessionId,
       laneId,
@@ -2527,7 +3078,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     if (memoryServices === undefined) {
       return { ok: false, response: apiError("unsupported", MEMORY_UNSUPPORTED_MESSAGE) };
     }
-    const auth = await authenticate(request, { tokens });
+    const auth = await authenticateRequest(request);
     if (!auth.ok) {
       return { ok: false, response: auth.response };
     }
@@ -2541,7 +3092,137 @@ export const createApiServer = (options: ApiServerOptions): Server => {
     return { ok: true, service: memoryServices, actorUserId: auth.actor.userId, workspaceId };
   };
 
+  /**
+   * The preamble both notification routes share.
+   *
+   * It DOES authorize, unlike the callers above, and the action is
+   * `activity.read` against `kind: "activity"`. That is not a shortcut: a
+   * notification is delivered from this workspace's activity log, so the
+   * question is "may this person read this workspace's activity", which is
+   * membership. There is deliberately no `notification.read` action and no
+   * `notification` resource kind — `authorize` validates the kind against the
+   * contracts' `AUTHORIZABLE_RESOURCE_KINDS`, so a new one is a contracts
+   * change with a wider blast radius than this route needs.
+   *
+   * The per-person narrowing is not the matrix's job and must not be pushed
+   * into it: it is the recipient predicate in the query and in the table's
+   * policies. `authorize` answers "may you read here", the store answers "is
+   * this yours", and the second route test is what holds the second half.
+   */
+  const notificationCaller = async (
+    request: IncomingMessage,
+    matched: MatchedRoute,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly service: NonNullable<typeof notificationServices>["service"];
+        readonly audit: NonNullable<typeof notificationServices>["audit"];
+        readonly actorUserId: UserId;
+        readonly workspaceId: WorkspaceId;
+      }
+    | { readonly ok: false; readonly response: ApiError }
+  > => {
+    if (notificationServices === undefined) {
+      return {
+        ok: false,
+        response: apiError("unsupported", NOTIFICATION_UNSUPPORTED_MESSAGE),
+      };
+    }
+    const auth = await authenticateRequest(request);
+    if (!auth.ok) {
+      return { ok: false, response: auth.response };
+    }
+    const workspaceId = workspaceIdOf(matched.id);
+    if (workspaceId === undefined) {
+      return {
+        ok: false,
+        response: apiError("invalid_request", "the workspace id is not valid"),
+      };
+    }
+    const decision = authorize(auth.actor, "activity.read", { kind: "activity", workspaceId });
+    if (!decision.allowed) {
+      return { ok: false, response: apiError("forbidden", FORBIDDEN_MESSAGE) };
+    }
+    return {
+      ok: true,
+      service: notificationServices.service,
+      audit: notificationServices.audit,
+      actorUserId: auth.actor.userId,
+      workspaceId,
+    };
+  };
+
+  /**
+   * The preamble the three message routes share.
+   *
+   * It resolves WHO is asking but does not authorize WHAT they may do: the
+   * service authorizes a person against the live membership and a lane against
+   * the lane's continued existence, and a second copy of either rule here is
+   * how the two drift apart.
+   *
+   * The two credential kinds never mix. `X-Codehaven-lane-capability` speaks
+   * for a lane and only a lane; a person's token is in `Authorization` alone.
+   * When the capability header is present it is the credential this route
+   * answers to — falling through to the bearer token on a failed capability
+   * would let one lane's refusal be answered with another caller's authority.
+   * A rejected capability leaves through the same fixed `forbidden` whichever
+   * check failed (a bad signature, a lapsed expiry, a foreign workspace, a
+   * deleted lane), and the path's workspace, not the token's claim, is what
+   * the credential is checked against: a capability does not get to move the
+   * URL it is presented at.
+   */
+  const messageCaller = async (
+    request: IncomingMessage,
+    matched: MatchedRoute,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly service: NonNullable<typeof messageServices>;
+        readonly caller: MessageCaller;
+        readonly workspaceId: WorkspaceId;
+      }
+    | { readonly ok: false; readonly response: ApiError }
+  > => {
+    if (messageServices === undefined) {
+      return {
+        ok: false,
+        response: apiError("unsupported", MESSAGES_UNSUPPORTED_MESSAGE),
+      };
+    }
+    const workspaceId = workspaceIdOf(matched.id);
+    if (workspaceId === undefined) {
+      return {
+        ok: false,
+        response: apiError("invalid_request", "the workspace id is not valid"),
+      };
+    }
+    const header = request.headers["x-codehaven-lane-capability"];
+    if (typeof header === "string" && header.length > 0) {
+      const verified = await messageServices.verifyCapability({ token: header, workspaceId });
+      if (!verified.ok) {
+        return { ok: false, response: apiError("forbidden", FORBIDDEN_MESSAGE) };
+      }
+      return {
+        ok: true,
+        service: messageServices,
+        caller: { kind: "lane", laneId: verified.laneId },
+        workspaceId,
+      };
+    }
+    const auth = await authenticateRequest(request);
+    if (!auth.ok) {
+      return { ok: false, response: auth.response };
+    }
+    return {
+      ok: true,
+      service: messageServices,
+      caller: { kind: "person", userId: auth.actor.userId },
+      workspaceId,
+    };
+  };
+
   const accountPorts = options.accountPorts;
+  const federationKey = options.federationKey;
   const accountService =
     accountPorts === undefined
       ? undefined
@@ -2584,6 +3265,10 @@ export const createApiServer = (options: ApiServerOptions): Server => {
   });
   const resetRequestLimiter = createRateLimiter({
     ...(options.rateLimits?.resetRequest ?? RESET_REQUEST_RATE_LIMIT),
+    now: () => now().getTime(),
+  });
+  const federatedLimiter = createRateLimiter({
+    ...(options.rateLimits?.federated ?? FEDERATION_RATE_LIMIT),
     now: () => now().getTime(),
   });
 
@@ -2735,7 +3420,10 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           sendError(response, apiError("invalid_request", "the sign-in body is not valid"));
           return;
         }
-        const result = await accountService.signIn(parsed);
+        const result = await accountService.signIn({
+          ...parsed,
+          address: clientAddressOf(request),
+        });
         if (result.status === "rejected") {
           // One code for everything: unknown email, wrong password,
           // unverified account, locked account and a throttled address
@@ -2745,6 +3433,74 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           sendError(response, unauthorized());
           return;
         }
+        sendJson(response, 200, sessionBody(await issueUserSession(result.account.userId)));
+        return;
+      }
+
+      case "POST /v1/auth/federated": {
+        // ADR-0010: a session minted on a peer's assertion that a provider
+        // confirmed an address. The shared key is the whole authorization —
+        // there is no user token to read and no membership to check, because
+        // the caller is asserting an identity rather than acting as one.
+        if (accountService === undefined || federationKey === undefined) {
+          // No key configured means no federation, the same convention as the
+          // OTP HMAC key: no half-feature, and no default anyone could know.
+          sendError(
+            response,
+            apiError("unsupported", "federated sign-in is not available on this server"),
+          );
+          return;
+        }
+        if (!federationKeyMatches(bearerOf(request), federationKey)) {
+          // No key, a short key and a wrong key leave through one door. The
+          // key never appears in the response, and the failure does not say
+          // whether the deployment has one at all.
+          sendError(response, unauthorized());
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", "the body is not valid JSON"));
+          return;
+        }
+        const parsed = parseFederated(body.value);
+        if (parsed === undefined) {
+          sendError(
+            response,
+            apiError("invalid_request", "the federated sign-in body is not valid"),
+          );
+          return;
+        }
+        // Keyed by address rather than by caller: the caller is always the
+        // same trusted peer, so keying by it would rate-limit the BFF and
+        // never the address.
+        if (
+          !federatedLimiter.check(`federated ${normalizeEmail(parsed.email)} ${parsed.provider}`)
+        ) {
+          sendError(response, apiError("rate_limited", IDENTITY_RATE_LIMITED_MESSAGE));
+          return;
+        }
+        const result = await accountService.federate({ email: parsed.email });
+        if (result.status === "rejected") {
+          if (result.code === "credential-exists") {
+            // The account-takeover guard, and the one refusal that is worth
+            // naming: the address has a password, so a provider assertion is
+            // not enough to enter it. Anything else is the caller's own
+            // malformed input and says nothing about any account.
+            sendError(
+              response,
+              apiError("conflict", "this address already has a password; sign in with it"),
+            );
+            return;
+          }
+          sendError(
+            response,
+            apiError("invalid_request", "the federated sign-in body is not valid"),
+          );
+          return;
+        }
+        // Byte-identical to a password sign-in's answer: the BFF cannot tell
+        // the two apart afterwards, which is the point.
         sendJson(response, 200, sessionBody(await issueUserSession(result.account.userId)));
         return;
       }
@@ -2999,7 +3755,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
       }
 
       case "POST /v1/auth/sign-out": {
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3010,7 +3766,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
       }
 
       case "GET /v1/me": {
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3033,6 +3789,67 @@ export const createApiServer = (options: ApiServerOptions): Server => {
         return;
       }
 
+      case "GET /v1/account": {
+        if (accountPorts === undefined) {
+          sendError(response, apiError("unsupported", "accounts are not available on this server"));
+          return;
+        }
+        const auth = await authenticateRequest(request);
+        if (!auth.ok) {
+          sendError(response, auth.response);
+          return;
+        }
+        // The id comes from the session, never the request: a client-supplied
+        // user id would be a client-supplied identity.
+        const account = await accountPorts.accounts.findById(auth.actor.userId);
+        if (account === undefined) {
+          sendError(response, apiError("not_found", NOT_FOUND_MESSAGE));
+          return;
+        }
+        sendJson(response, 200, {
+          userId: account.userId,
+          email: account.normalizedEmail,
+          displayName: account.displayName ?? null,
+          emailVerified: account.emailVerifiedAt !== undefined,
+        });
+        return;
+      }
+
+      case "PATCH /v1/account": {
+        if (accountPorts === undefined) {
+          sendError(response, apiError("unsupported", "accounts are not available on this server"));
+          return;
+        }
+        const auth = await authenticateRequest(request);
+        if (!auth.ok) {
+          sendError(response, auth.response);
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", "the body is not valid JSON"));
+          return;
+        }
+        const parsed = parseUpdateAccount(body.value);
+        if (parsed === undefined) {
+          sendError(response, apiError("invalid_request", "the profile request is not valid"));
+          return;
+        }
+        // `displayName` is the only editable field. The address is the identity
+        // and an avatar has no upload path, so neither is accepted here — a
+        // body carrying them is refused by `asRecord` before this point.
+        const account = await accountPorts.accounts.updateProfile({
+          userId: auth.actor.userId,
+          displayName: parsed.displayName,
+          at: now().toISOString(),
+        });
+        sendJson(response, 200, {
+          userId: account.userId,
+          displayName: account.displayName ?? null,
+        });
+        return;
+      }
+
       case "GET /v1/workspaces": {
         if (workspacePorts === undefined) {
           sendError(
@@ -3041,7 +3858,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3063,7 +3880,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3125,7 +3942,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3160,7 +3977,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3246,7 +4063,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3293,7 +4110,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           sendError(response, apiError("unsupported", REALTIME_UNSUPPORTED_MESSAGE));
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3342,6 +4159,138 @@ export const createApiServer = (options: ApiServerOptions): Server => {
         return;
       }
 
+      case "GET /v1/workspaces/:id/members": {
+        if (workspacePorts === undefined) {
+          sendError(
+            response,
+            apiError("unsupported", "workspaces are not available on this server"),
+          );
+          return;
+        }
+        const auth = await authenticateRequest(request);
+        if (!auth.ok) {
+          sendError(response, auth.response);
+          return;
+        }
+        const workspaceId = workspaceIdOf(matched.id);
+        if (workspaceId === undefined) {
+          sendError(response, apiError("invalid_request", "the workspace id is not valid"));
+          return;
+        }
+        // Any member may see the roster; only an owner may change it. Reading it
+        // is `workspace.read`, which every role carries.
+        const decision = authorize(auth.actor, "workspace.read", {
+          kind: "workspace",
+          workspaceId,
+        });
+        if (!decision.allowed) {
+          sendError(response, apiError("forbidden", FORBIDDEN_MESSAGE));
+          return;
+        }
+        const workspace = await workspacePorts.workspaces.findWorkspace(workspaceId);
+        if (workspace === undefined) {
+          sendError(response, apiError("not_found", NOT_FOUND_MESSAGE));
+          return;
+        }
+        const memberships = await options.ports.memberships.listMemberships(workspaceId);
+        // The account store is optional: without it the roster still lists ids
+        // and roles, and the names are simply unknown rather than invented.
+        const accounts = accountPorts?.accounts;
+        // A member's email is disclosed only to the role that administers the
+        // roster — `owner`, the same role that alone may change membership. Any
+        // role carries `workspace.read`, so without this a `viewer` could harvest
+        // every other member's address from a roster read. The id, role and
+        // display name stay visible to all members; only the address narrows.
+        const emailsAreDisclosed = auth.actor.role === "owner";
+        const members = await Promise.all(
+          memberships.map(async (membership) => {
+            const account =
+              accounts === undefined ? undefined : await accounts.findById(membership.userId);
+            return {
+              userId: membership.userId,
+              role: membership.role,
+              displayName: account?.displayName ?? null,
+              email: emailsAreDisclosed ? (account?.normalizedEmail ?? null) : null,
+              joinedAt: membership.createdAt ?? null,
+            };
+          }),
+        );
+        sendJson(response, 200, { workspaceId, members });
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/members/:userId/role": {
+        if (workspacePorts === undefined || workspaceAudit === undefined) {
+          sendError(
+            response,
+            apiError("unsupported", "workspaces are not available on this server"),
+          );
+          return;
+        }
+        const auth = await authenticateRequest(request);
+        if (!auth.ok) {
+          sendError(response, auth.response);
+          return;
+        }
+        const workspaceId = workspaceIdOf(matched.id);
+        const targetUserId = participantIdOf(matched);
+        if (workspaceId === undefined || targetUserId === undefined) {
+          sendError(response, apiError("invalid_request", "the member request is not valid"));
+          return;
+        }
+        // Owner-only, and checked before the target is read: a non-owner learns
+        // nothing about who exists in a workspace they cannot administer.
+        const decision = authorize(auth.actor, "member.role.update", {
+          kind: "workspace",
+          workspaceId,
+        });
+        if (!decision.allowed) {
+          sendError(response, apiError("forbidden", FORBIDDEN_MESSAGE));
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", "the body is not valid JSON"));
+          return;
+        }
+        const parsed = parseRoleChange(body.value);
+        if (parsed === undefined) {
+          sendError(response, apiError("invalid_request", "the role request is not valid"));
+          return;
+        }
+        const workspace = await workspacePorts.workspaces.findWorkspace(workspaceId);
+        if (workspace === undefined) {
+          sendError(response, apiError("not_found", NOT_FOUND_MESSAGE));
+          return;
+        }
+        const target = await options.ports.memberships.findMembership(targetUserId, workspaceId);
+        if (target === undefined || target.removedAt !== undefined) {
+          sendError(response, apiError("not_found", NOT_FOUND_MESSAGE));
+          return;
+        }
+        // Ownership is created with the workspace and is not transferable here;
+        // demoting the only owner would leave nobody who can administer it.
+        if (target.role === "owner") {
+          sendError(response, apiError("conflict", "the owner's role cannot be changed"));
+          return;
+        }
+        await workspacePorts.membershipWrites.updateRole(targetUserId, workspaceId, parsed.role);
+        // `authenticate` reads the role from the device row, so the snapshot has
+        // to move with the membership or the new role would not take effect
+        // until the member signed in again.
+        await options.ports.devices.updateRoleForUser(targetUserId, workspaceId, parsed.role);
+        await workspaceAudit.record({
+          workspaceId,
+          actorUserId: auth.actor.userId,
+          action: "member.role.update",
+          targetType: "member",
+          targetId: targetUserId,
+          metadata: { from: target.role, to: parsed.role },
+        });
+        sendJson(response, 200, { workspaceId, userId: targetUserId, role: parsed.role });
+        return;
+      }
+
       case "POST /v1/workspaces/:id/members": {
         if (workspacePorts === undefined || workspaceAudit === undefined) {
           sendError(
@@ -3350,7 +4299,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -3437,9 +4386,9 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           return;
         }
         // No authorization here: the service resolves the caller's live
-        // membership and decides. Re-checking in the route would authorize from
-        // the device row's snapshot role instead, which is the defect D2 exists
-        // to avoid.
+        // membership and decides. Re-checking in the route would be a second
+        // copy of the rule, and the copy that drifts is always the one in the
+        // hot path.
         const result = await caller.services.createSession({
           actorUserId: caller.actorUserId,
           workspaceId: caller.workspaceId,
@@ -3647,6 +4596,167 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           latest: result.value.latest,
           caughtUp: result.value.caughtUp,
         });
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots": {
+        const caller = await snapshotCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.publish({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          deviceId: caller.deviceId,
+          sessionId: caller.sessionId,
+          laneId: caller.laneId,
+          snapshot: body.value,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            snapshotError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        // `201` for a first store and for an idempotent retry: the body is the
+        // stored row either way, exactly as the lane-event append does.
+        sendJson(response, 201, snapshotResultSchema.parse({ snapshot: result.value }));
+        return;
+      }
+
+      case "GET /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots": {
+        const caller = await snapshotCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const limit = parseCursor(queryOf(request).get("limit"), 50);
+        if (limit === undefined) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.list({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId: caller.sessionId,
+          laneId: caller.laneId,
+          limit,
+        });
+        if (!result.ok) {
+          // `list` cannot answer a conflict, so there is no reason to carry one.
+          sendError(response, snapshotError(result.reason));
+          return;
+        }
+        // The service owns the clamp (`SNAPSHOT_PAGE_LIMIT`), and its test
+        // proves it with 101 stored rows; a second slice here would be a
+        // second implementation that can silently differ.
+        sendJson(response, 200, snapshotListResultSchema.parse({ snapshots: result.value }));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots/:snapshotId/review": {
+        const caller = await snapshotCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const snapshotId = snapshotIdOf(matched);
+        if (snapshotId === undefined) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.review({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId: caller.sessionId,
+          laneId: caller.laneId,
+          snapshotId,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            snapshotError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        sendJson(response, 200, snapshotResultSchema.parse({ snapshot: result.value }));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots/:snapshotId/apply": {
+        const caller = await snapshotCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const snapshotId = snapshotIdOf(matched);
+        if (snapshotId === undefined) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.recordApply({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId: caller.sessionId,
+          sourceLaneId: caller.laneId,
+          snapshotId,
+          body: body.value,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            snapshotError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        sendJson(response, 200, snapshotResultSchema.parse({ snapshot: result.value }));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/sessions/:sessionId/lanes/:laneId/snapshots/:snapshotId/resolve": {
+        const caller = await snapshotCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const snapshotId = snapshotIdOf(matched);
+        if (snapshotId === undefined) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", SNAPSHOT_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.resolve({
+          actorUserId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          sessionId: caller.sessionId,
+          sourceLaneId: caller.laneId,
+          snapshotId,
+          body: body.value,
+        });
+        if (!result.ok) {
+          sendError(
+            response,
+            snapshotError(result.reason, "conflict" in result ? result.conflict : undefined),
+          );
+          return;
+        }
+        sendJson(response, 200, snapshotResultSchema.parse({ snapshot: result.value }));
         return;
       }
 
@@ -4109,6 +5219,196 @@ export const createApiServer = (options: ApiServerOptions): Server => {
         return;
       }
 
+      case "GET /v1/workspaces/:id/notifications": {
+        const caller = await notificationCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        // The drain is the delivery, and it is best-effort by design: the
+        // person asked for their list, and a failed delivery is already
+        // recorded on the queue row as `last_error_code` — which is more
+        // durable than a 500. `drain` swallows per-row failures itself, but
+        // `claimPending` and `listOwners` can still throw, and a queue problem
+        // must not cost the caller the list they asked for.
+        try {
+          await caller.service.drain({ workspaceId: caller.workspaceId, limit: DRAIN_LIMIT });
+        } catch {
+          // Deliberately not surfaced. The row's `last_error_code` is where a
+          // failure is diagnosed; this response is not a log.
+        }
+        const result = await caller.service.list({
+          recipientId: caller.actorUserId,
+          workspaceId: caller.workspaceId,
+          limit: NOTIFICATION_PAGE_LIMIT,
+        });
+        sendJson(
+          response,
+          200,
+          notificationListResultSchema.parse({ notifications: result.map(notificationDto) }),
+        );
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/notifications/:notificationId/read": {
+        const caller = await notificationCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const notificationId = notificationIdOf(matched.params?.notificationId);
+        if (notificationId === undefined) {
+          sendError(response, apiError("invalid_request", "the notification id is not valid"));
+          return;
+        }
+        const result = await caller.service.markRead({
+          workspaceId: caller.workspaceId,
+          recipientId: caller.actorUserId,
+          notificationId,
+        });
+        if (!result.ok) {
+          // Absent, another person's, and another workspace's are one answer:
+          // a caller must not be able to tell a row that is not theirs from a
+          // row that does not exist, because the difference is information
+          // about somebody else's list.
+          sendError(response, apiError("not_found", NOT_FOUND_MESSAGE));
+          return;
+        }
+        // `{ kind }` and nothing else. The subject id would name a record the
+        // caller may already know, and the statement would put a memory's
+        // content into a table whose retention nobody chose for it.
+        await caller.audit.record({
+          workspaceId: caller.workspaceId,
+          actorUserId: caller.actorUserId,
+          action: "notification.read",
+          targetType: "notification",
+          metadata: { kind: result.value.kind },
+        });
+        sendJson(
+          response,
+          200,
+          notificationReadResultSchema.parse({ notification: notificationDto(result.value) }),
+        );
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/messages": {
+        const caller = await messageCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", MESSAGE_INVALID_MESSAGE));
+          return;
+        }
+        // The payload travels unparsed. The service is where the contract is
+        // validated, so the route holds no rule of its own — and a rejected
+        // value leaves through the one fixed sentence, never echoed.
+        const result = await caller.service.send({
+          caller: caller.caller,
+          workspaceId: caller.workspaceId,
+          payload: body.value,
+        });
+        if (!result.ok) {
+          sendError(response, messageError(result.reason));
+          return;
+        }
+        // `201` on the dedupe path too: what the caller asked for exists, and
+        // a retry that saw `409` would be pushed into a second code path for
+        // the outcome the key exists to make identical.
+        sendJson(response, 201, messageSendResultSchema.parse(result.value));
+        return;
+      }
+
+      case "GET /v1/workspaces/:id/messages": {
+        const caller = await messageCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const query = queryOf(request);
+        const sessionId = query.get("sessionId");
+        const laneId = query.get("laneId");
+        const limit = query.get("limit");
+        // The names the query may carry, and only these; the service's
+        // strict schema is what refuses an unknown one, and an unparseable
+        // `limit` reaches it as `NaN` and is refused the same way.
+        const result = await caller.service.list({
+          caller: caller.caller,
+          workspaceId: caller.workspaceId,
+          query: {
+            ...(sessionId === null || sessionId === "" ? {} : { sessionId }),
+            ...(laneId === null || laneId === "" ? {} : { laneId }),
+            ...(limit === null || limit === "" ? {} : { limit: Number(limit) }),
+          },
+        });
+        if (!result.ok) {
+          sendError(response, messageError(result.reason));
+          return;
+        }
+        sendJson(response, 200, messageListResultSchema.parse(result.value));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/messages/receipt": {
+        const caller = await messageCaller(request, matched);
+        if (!caller.ok) {
+          sendError(response, caller.response);
+          return;
+        }
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          sendError(response, apiError("invalid_request", MESSAGE_INVALID_MESSAGE));
+          return;
+        }
+        const result = await caller.service.receipt({
+          caller: caller.caller,
+          workspaceId: caller.workspaceId,
+          payload: body.value,
+        });
+        if (!result.ok) {
+          sendError(response, messageError(result.reason));
+          return;
+        }
+        sendJson(response, 200, messageReceiptResultSchema.parse(result.value));
+        return;
+      }
+
+      case "POST /v1/workspaces/:id/lanes/:laneId/capability": {
+        if (messageServices === undefined) {
+          sendError(response, apiError("unsupported", MESSAGES_UNSUPPORTED_MESSAGE));
+          return;
+        }
+        // A person only. The header the message routes read is deliberately
+        // not consulted here: a lane that could mint a capability could mint
+        // one for ANOTHER lane, which is the escalation the capability exists
+        // to prevent.
+        const auth = await authenticateRequest(request);
+        if (!auth.ok) {
+          sendError(response, auth.response);
+          return;
+        }
+        const workspaceId = workspaceIdOf(matched.id);
+        const laneId = laneIdOf(matched);
+        if (workspaceId === undefined || laneId === undefined) {
+          sendError(response, apiError("invalid_request", "the lane id is not valid"));
+          return;
+        }
+        const result = await messageServices.mintCapability({
+          actorUserId: auth.actor.userId,
+          workspaceId,
+          laneId,
+        });
+        if (!result.ok) {
+          sendError(response, messageError(result.reason));
+          return;
+        }
+        sendJson(response, 201, laneCapabilityResultSchema.parse(result.value));
+        return;
+      }
+
       case "POST /v1/workspaces/:id/memory": {
         const caller = await memoryCaller(request, matched);
         if (!caller.ok) {
@@ -4310,9 +5610,11 @@ export const createApiServer = (options: ApiServerOptions): Server => {
 
       case "GET /v1/workspaces/:id/events": {
         // The one route that authenticates with a ticket instead of a bearer
-        // token. `EventSource` cannot set a header, so the credential travels in
-        // the query string — which is why it is a short-lived signed ticket
-        // rather than the access token itself, and why it is never logged.
+        // token. The ticket travels in the `Authorization` header for a client
+        // that can set one, because a credential in a URL is a credential in a
+        // log; the query string stays for `EventSource`, which cannot set a
+        // header. Either way it is a short-lived signed ticket rather than the
+        // access token itself.
         if (realtimeSecret === undefined || realtimeStream === undefined) {
           sendError(response, apiError("unsupported", REALTIME_UNSUPPORTED_MESSAGE));
           return;
@@ -4323,7 +5625,15 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           return;
         }
         const query = queryOf(request);
-        const ticket = query.get("ticket");
+        const authorization = request.headers.authorization;
+        const headerTicket =
+          typeof authorization === "string" && authorization.startsWith("Bearer ")
+            ? authorization.slice("Bearer ".length)
+            : undefined;
+        // The header wins, and a bad header is a 401 rather than a fall back to
+        // the query: a client that sent one credential must not be served under
+        // another it happened to leave in the URL.
+        const ticket = headerTicket ?? query.get("ticket");
         if (ticket === null || ticket.length === 0) {
           sendError(response, unauthorized());
           return;
@@ -4390,7 +5700,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -4454,7 +5764,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -4480,7 +5790,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -4527,7 +5837,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -4580,7 +5890,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -4618,7 +5928,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;
@@ -4673,7 +5983,7 @@ export const createApiServer = (options: ApiServerOptions): Server => {
           );
           return;
         }
-        const auth = await authenticate(request, { tokens });
+        const auth = await authenticateRequest(request);
         if (!auth.ok) {
           sendError(response, auth.response);
           return;

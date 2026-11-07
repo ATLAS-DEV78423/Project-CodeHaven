@@ -9,8 +9,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createConnection } from "node:net";
@@ -18,19 +16,30 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import {
+  applyResultSchema,
   type BridgeResponse,
   createLogger,
   gitStatusResultSchema,
   handshakeResultSchema,
   processLaunchResultSchema,
   processStopResultSchema,
+  snapshotCreateResultSchema,
   worktreeCreateResultSchema,
   worktreeListResultSchema,
 } from "@codehaven/contracts";
+import { bridgeEndpoint, isNamedPipe } from "../src/endpoint.ts";
 import { ProcessRegistry } from "../src/process-registry.ts";
 import { createBridgeServer } from "../src/server.ts";
 import { readSessionFile } from "../src/session-file.ts";
 import { createWorkspaceRegistry } from "../src/workspace.ts";
+import {
+  assertPrivateDirectory,
+  assertPrivateFile,
+  isReachable,
+  permissionsOf,
+  plantDirectoryLink,
+  privateRoot,
+} from "./platform-privacy.ts";
 
 const TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const CLIENT_VERSION = "1.0.0";
@@ -40,9 +49,45 @@ const ANSWER_TIMEOUT_MS = 5000;
 /** A launch declares its whole environment; this is the least a child needs. */
 const LAUNCH_ENV = { PATH: process.env.PATH ?? "" };
 
+/**
+ * Remove a temp base, waiting for the condition the removal needs.
+ *
+ * Windows keeps a process's current directory locked a moment past the close
+ * event, so the base a launched child ran in can answer EPERM right after the
+ * registry reports the child gone. POSIX has no such lock and removes at once.
+ */
+const removeTempDir = async (base: string): Promise<void> => {
+  const attempts = process.platform === "win32" ? 50 : 1;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      rmSync(base, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+  throw lastError;
+};
+
 const tempDir = (t: TestContext): string => {
   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTempDir(base));
+  return base;
+};
+
+/**
+ * A base whose directory the platform keeps to this user.
+ *
+ * A session file carries a live token, and the guarantee that only this user reads it is a mode bit
+ * outside Windows and an inherited security descriptor inside them. `privateRoot()` names the root
+ * that carries it here, which is not the temp directory on a Windows machine with a second local
+ * account.
+ */
+const privateTempDir = (t: TestContext): string => {
+  const base = mkdtempSync(path.join(privateRoot(), "codehaven-bridge-"));
+  t.after(() => removeTempDir(base));
   return base;
 };
 
@@ -169,7 +214,7 @@ interface RunningBridge {
 const startBridge = async (t: TestContext, roots: string[]): Promise<RunningBridge> => {
   const base = mkdtempSync(path.join(tmpdir(), "codehaven-bridge-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
-  const socketPath = path.join(base, "bridge.sock");
+  const socketPath = bridgeEndpoint(base);
   const registry = createWorkspaceRegistry(roots);
   const server = createBridgeServer({
     token: TOKEN,
@@ -257,14 +302,22 @@ interface BridgeProcess {
   stderr: Promise<string>;
 }
 
-/** Start the real bridge as a child process. */
+/**
+ * Start the real bridge as a child process.
+ *
+ * `cwd` defaults to the test runner's own, which is what every case here has used; the cases that
+ * hand the bridge a *relative* path pass a base, so a regression writes into that base instead of
+ * into the repository the runner is standing in.
+ */
 const startBridgeProcess = (
   t: TestContext,
   args: string[],
   nodeArgs: string[] = [],
+  cwd: string = process.cwd(),
 ): BridgeProcess => {
   const child = spawn(process.execPath, [...nodeArgs, MAIN, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
+    cwd,
   });
   t.after(() => {
     child.kill("SIGKILL");
@@ -575,7 +628,7 @@ test("a launch through a symlink that leaves the workspace is refused", async (t
   const root = workspaceRoot(t);
   const outside = path.join(tempDir(t), "outside");
   mkdirSync(outside);
-  symlinkSync(outside, path.join(root, "escape"));
+  plantDirectoryLink(outside, path.join(root, "escape"));
   const bridge = await startBridge(t, [root]);
   const client = connectClient(bridge.socketPath);
   await handshake(client);
@@ -696,7 +749,7 @@ test("Git/worktree commands return bounded metadata and keep the connection usab
   client.send({
     id: "create",
     command: "git.worktree.create",
-    payload: { workspaceId, sessionId, laneId, label: "lane-one", baseCommit: base },
+    payload: { workspaceId, sessionId, laneId, baseCommit: base },
   });
   const createdResponse = await client.next();
   assert.equal(createdResponse.status, "ok");
@@ -802,7 +855,6 @@ test("Git/worktree commands reject unknown workspaces and map Git failures safel
       workspaceId: bridge.workspaceId(0),
       sessionId: "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
       laneId: "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55",
-      label: "lane-one",
       baseCommit: execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: root,
         encoding: "utf8",
@@ -820,6 +872,12 @@ test("Git/worktree commands reject unknown workspaces and map Git failures safel
 });
 
 test("stopping a child that ignores SIGTERM settles on the kill deadline", async (t) => {
+  if (process.platform === "win32") {
+    t.skip(
+      "Windows terminates a process outright, so a child cannot ignore SIGTERM and the escalation has no trigger to observe",
+    );
+    return;
+  }
   const root = workspaceRoot(t);
   const pidFile = path.join(root, "grandchild.pid");
   const registry = new ProcessRegistry();
@@ -906,17 +964,10 @@ test("the registry passes the declared environment and nothing else", async (t) 
 });
 
 test("the bridge keeps its session file in a private session directory", async (t) => {
-  const base = tempDir(t);
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
   const root = workspaceRoot(t);
-  const bridge = startBridgeProcess(t, [
-    "--socket",
-    path.join(sessionDirectory, "bridge.sock"),
-    "--session-dir",
-    sessionDirectory,
-    "--workspace",
-    root,
-  ]);
+  const bridge = startBridgeProcess(t, ["--session-dir", sessionDirectory, "--workspace", root]);
 
   const sessionFile = await withTimeout(
     bridge.stdout,
@@ -925,29 +976,76 @@ test("the bridge keeps its session file in a private session directory", async (
   );
 
   assert.equal(sessionFile, path.join(sessionDirectory, "session.json"));
-  assert.equal(statSync(sessionDirectory).mode & 0o777, 0o700);
-  assert.equal(statSync(sessionFile).mode & 0o777, 0o600);
+  assertPrivateDirectory(sessionDirectory);
+  assertPrivateFile(sessionFile);
+
+  if (process.platform === "win32") {
+    // The privacy of the token has just been asserted here, against the file the real bridge wrote.
+    // What follows is the signal class: `kill("SIGTERM")` on Windows terminates the process outright,
+    // no handler runs, so the clean shutdown these three assertions read the effects of never happens
+    // — the same ruling that skips the two other signal cases in this file.
+    t.skip(
+      "Windows has no deliverable SIGTERM: the bridge dies with its default disposition, so its shutdown cannot be observed (the private-directory and private-file assertions above this line did run)",
+    );
+    return;
+  }
 
   bridge.child.kill("SIGTERM");
   assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 0);
   assert.equal(existsSync(sessionFile), false);
-  assert.equal(existsSync(path.join(sessionDirectory, "bridge.sock")), false);
+  // The guarantee under the old `existsSync(socket)` was "the address is free again", stated
+  // platform-neutrally. That the POSIX socket *file* is the thing removed is proven once in
+  // "a clean close unlinks the socket file" below.
+  assert.equal(await isReachable(bridgeEndpoint(sessionDirectory)), false);
+});
+
+test("a clean close unlinks the socket file", {
+  skip:
+    process.platform === "win32"
+      ? "a named pipe has no file to unlink; this proves the bridge removes the POSIX socket file it bound"
+      : false,
+}, async (t) => {
+  // The base holds a live token: this bridge writes its session file before the signal removes it.
+  const base = privateTempDir(t);
+  const sessionDirectory = path.join(base, "session");
+  const workspace = path.join(base, "workspace");
+  mkdirSync(workspace);
+  const bridge = startBridgeProcess(t, [
+    "--session-dir",
+    sessionDirectory,
+    "--workspace",
+    workspace,
+  ]);
+  const sessionFile = await withTimeout(
+    bridge.stdout,
+    ANSWER_TIMEOUT_MS,
+    "the bridge never printed its session file",
+  );
+  const socketPath = readSessionFile(sessionFile).socketPath;
+
+  bridge.child.kill("SIGTERM");
+  assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 0);
+  assert.equal(existsSync(socketPath), false);
 });
 
 test("a signal that arrives right after the bridge announces itself still cleans up", async (t) => {
+  if (process.platform === "win32") {
+    t.skip(
+      "Windows has no deliverable SIGTERM: the process dies with its default disposition, so no handler runs",
+    );
+    return;
+  }
   // The bridge used to register its signal handlers after it printed the
   // session file, so a signal that arrived in that window killed the process
   // with the default disposition and left a session file with a live token
   // and a stale socket behind. The race is narrow, so it is run repeatedly.
   for (let round = 0; round < 10; round += 1) {
-    const base = tempDir(t);
+    // A signal in this window is the case that used to leave a live token's file behind.
+    const base = privateTempDir(t);
     const sessionDirectory = path.join(base, "session");
-    const socketPath = path.join(sessionDirectory, "bridge.sock");
     const workspace = path.join(base, "workspace");
     mkdirSync(workspace);
     const bridge = startBridgeProcess(t, [
-      "--socket",
-      socketPath,
       "--session-dir",
       sessionDirectory,
       "--workspace",
@@ -966,24 +1064,18 @@ test("a signal that arrives right after the bridge announces itself still cleans
       `round ${round}`,
     );
     assert.equal(existsSync(path.join(sessionDirectory, "session.json")), false, `round ${round}`);
-    assert.equal(existsSync(socketPath), false, `round ${round}`);
+    // The address a clean close is supposed to free is the bridge's own endpoint, not a file path.
+    assert.equal(await isReachable(bridgeEndpoint(sessionDirectory)), false, `round ${round}`);
   }
 });
 
 test("the bridge starts again after a crash and refuses the old token", async (t) => {
-  const base = tempDir(t);
+  // The crash leaves the session file — and the live token in it — behind on purpose.
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
-  const socketPath = path.join(sessionDirectory, "bridge.sock");
   const workspace = path.join(base, "workspace");
   mkdirSync(workspace);
-  const bridgeArguments = [
-    "--socket",
-    socketPath,
-    "--session-dir",
-    sessionDirectory,
-    "--workspace",
-    workspace,
-  ];
+  const bridgeArguments = ["--session-dir", sessionDirectory, "--workspace", workspace];
 
   const first = startBridgeProcess(t, bridgeArguments);
   const firstSession = await withTimeout(
@@ -991,15 +1083,20 @@ test("the bridge starts again after a crash and refuses the old token", async (t
     ANSWER_TIMEOUT_MS,
     "the bridge never printed its session file",
   );
+  const socketPath = readSessionFile(firstSession).socketPath;
   const firstToken = readSessionFile(firstSession).token;
 
-  // A crash leaves the socket file behind: the process is killed, so nothing
-  // cleans up after it.
+  // A crash leaves the socket behind: the process is killed, so nothing cleans
+  // up after it. On POSIX that is the file; a named pipe leaves no file, so the
+  // neutral fact both share is that nothing still answers on the address.
   first.child.kill("SIGKILL");
   await withTimeout(first.code, ANSWER_TIMEOUT_MS, "the bridge never died");
-  assert.equal(existsSync(socketPath), true);
+  if (!isNamedPipe(socketPath)) {
+    assert.equal(existsSync(socketPath), true);
+  }
+  assert.equal(await isReachable(socketPath), false);
 
-  // The new bridge takes the socket path over and starts again.
+  // The new bridge takes the address over and starts again.
   const second = startBridgeProcess(t, bridgeArguments);
   const secondSession = await withTimeout(
     second.stdout,
@@ -1022,22 +1119,21 @@ test("the bridge starts again after a crash and refuses the old token", async (t
 });
 
 test("a second bridge refuses to take over a live bridge's socket", async (t) => {
-  const base = tempDir(t);
+  // The live bridge's session file, and the live token inside it, sit in this base for the whole
+  // case; the second bridge refuses before it writes anything.
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
-  const socketPath = path.join(sessionDirectory, "bridge.sock");
   const workspace = path.join(base, "workspace");
   mkdirSync(workspace);
-  const bridgeArguments = [
-    "--socket",
-    socketPath,
-    "--session-dir",
-    sessionDirectory,
-    "--workspace",
-    workspace,
-  ];
+  const bridgeArguments = ["--session-dir", sessionDirectory, "--workspace", workspace];
 
   const first = startBridgeProcess(t, bridgeArguments);
-  await withTimeout(first.stdout, ANSWER_TIMEOUT_MS, "the bridge never printed its session file");
+  const firstSession = await withTimeout(
+    first.stdout,
+    ANSWER_TIMEOUT_MS,
+    "the bridge never printed its session file",
+  );
+  const socketPath = readSessionFile(firstSession).socketPath;
 
   // The second bridge finds a live socket and refuses to start.
   const second = startBridgeProcess(t, bridgeArguments);
@@ -1061,22 +1157,20 @@ test("a second bridge refuses to take over a live bridge's socket", async (t) =>
 });
 
 test("a bridge that refused to start leaves the live bridge's socket alone", async (t) => {
-  const base = tempDir(t);
+  // The live bridge holds a session file with a live token in this base.
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
-  const socketPath = path.join(sessionDirectory, "bridge.sock");
   const workspace = path.join(base, "workspace");
   mkdirSync(workspace);
-  const bridgeArguments = [
-    "--socket",
-    socketPath,
-    "--session-dir",
-    sessionDirectory,
-    "--workspace",
-    workspace,
-  ];
+  const bridgeArguments = ["--session-dir", sessionDirectory, "--workspace", workspace];
 
   const live = startBridgeProcess(t, bridgeArguments);
-  await withTimeout(live.stdout, ANSWER_TIMEOUT_MS, "the bridge never printed its session file");
+  const liveSession = await withTimeout(
+    live.stdout,
+    ANSWER_TIMEOUT_MS,
+    "the bridge never printed its session file",
+  );
+  const socketPath = readSessionFile(liveSession).socketPath;
 
   // The second bridge finds the live socket and refuses to start. It is held
   // in that state, so the signal below reaches a bridge that never bound the
@@ -1091,8 +1185,8 @@ test("a bridge that refused to start leaves the live bridge's socket alone", asy
   second.child.kill("SIGTERM");
   await withTimeout(second.code, ANSWER_TIMEOUT_MS, "the second bridge never exited");
 
-  // The live bridge keeps its socket and still answers its clients.
-  assert.equal(existsSync(socketPath), true);
+  // The live bridge keeps its address and still answers its clients.
+  assert.equal(await isReachable(socketPath), true);
   const client = connectClient(socketPath);
   client.send({
     id: "r1",
@@ -1106,6 +1200,30 @@ test("a bridge that refused to start leaves the live bridge's socket alone", asy
   const response = await client.next();
 
   assert.equal(response.status, "ok");
+});
+
+test("the bridge refuses a relative session directory before it creates one", async (t) => {
+  // The default is the shared rule's output and that rule refuses a composition it cannot make
+  // absolute (`packages/contracts/test/bridge.test.ts` carries that half). What is still the bridge's
+  // own to refuse is the operator's value: `path.resolve` anchors a relative one at the process's
+  // cwd, and `assertSessionDirectory` answers quietly for a path that does not exist yet, so nothing
+  // downstream would catch it. The refusal has to come before the directory holding the token exists.
+  const base = tempDir(t);
+  const workspace = path.join(base, "workspace");
+  mkdirSync(workspace);
+  const bridge = startBridgeProcess(
+    t,
+    ["--session-dir", "relative-session-dir", "--workspace", workspace],
+    [],
+    base,
+  );
+
+  assert.equal(await withTimeout(bridge.code, ANSWER_TIMEOUT_MS, "the bridge never exited"), 1);
+  const stderr = await bridge.stderr;
+  assert.match(stderr, /a session directory must be an absolute path/);
+  assert.equal(existsSync(path.join(base, "relative-session-dir")), false);
+  // The refusal is the bridge's own message and it names no path (AGENTS.md §5.3).
+  assert.equal(stderr.includes(base), false);
 });
 
 test("a startup failure names the reason without naming a path", async (t) => {
@@ -1156,6 +1274,10 @@ test("the bridge refuses a socket outside the session directory", async (t) => {
   const shared = path.join(base, "shared");
   mkdirSync(shared);
   chmodSync(shared, 0o755);
+  const permissionsBefore = permissionsOf(shared);
+  // The loose mode this case starts from is a POSIX fact: `chmodSync` sets no bit a reader can see
+  // here, so on Windows the claim below rests on the descriptor comparison alone.
+  if (process.platform !== "win32") assert.equal(permissionsBefore, "755");
 
   const bridge = startBridgeProcess(t, [
     "--socket",
@@ -1171,8 +1293,13 @@ test("the bridge refuses a socket outside the session directory", async (t) => {
     1,
   );
   assert.match(await bridge.stderr, /session directory/);
-  // The bridge never locks down a directory it does not own.
-  assert.equal(statSync(shared).mode & 0o777, 0o755);
+  // The bridge never locks down a directory it does not own. What that state is made of is the
+  // platform's own: the mode bits outside Windows, the security descriptor inside them.
+  assert.equal(
+    permissionsOf(shared),
+    permissionsBefore,
+    "the bridge changed a directory it does not own",
+  );
 });
 
 test("the bridge refuses a session directory that is a symbolic link", async (t) => {
@@ -1180,8 +1307,12 @@ test("the bridge refuses a session directory that is a symbolic link", async (t)
   const target = path.join(base, "target");
   mkdirSync(target);
   chmodSync(target, 0o755);
+  const permissionsBefore = permissionsOf(target);
+  if (process.platform !== "win32") assert.equal(permissionsBefore, "755");
   const link = path.join(base, "session");
-  symlinkSync(target, link);
+  // A junction is the link Windows hands out without Developer Mode: `lstat` reports it as the same
+  // symbolic link the guard reads, and `realpath` sends it to the same foreign directory.
+  plantDirectoryLink(target, link);
 
   const bridge = startBridgeProcess(t, [
     "--socket",
@@ -1197,8 +1328,12 @@ test("the bridge refuses a session directory that is a symbolic link", async (t)
     1,
   );
   assert.match(await bridge.stderr, /symbolic link/);
-  // The target of the link is never touched.
-  assert.equal(statSync(target).mode & 0o777, 0o755);
+  // The target of the link is never touched — neither its permission state nor a session file in it.
+  assert.equal(
+    permissionsOf(target),
+    permissionsBefore,
+    "the bridge changed the directory behind the link",
+  );
   assert.equal(existsSync(path.join(target, "session.json")), false);
 });
 
@@ -1239,7 +1374,7 @@ test("the bridge refuses a socket inside a symlinked subdirectory", async (t) =>
   mkdirSync(sessionDirectory);
   const outside = path.join(base, "outside");
   mkdirSync(outside);
-  symlinkSync(outside, path.join(sessionDirectory, "link"));
+  plantDirectoryLink(outside, path.join(sessionDirectory, "link"));
 
   const bridge = startBridgeProcess(t, [
     "--socket",
@@ -1260,15 +1395,19 @@ test("the bridge refuses a socket inside a symlinked subdirectory", async (t) =>
 });
 
 test("the bridge accepts a socket in a nested directory of the session directory", async (t) => {
-  const base = tempDir(t);
+  // This one starts: its session file carries a live token for the whole case.
+  const base = privateTempDir(t);
   const sessionDirectory = path.join(base, "session");
   mkdirSync(sessionDirectory);
   const nested = path.join(sessionDirectory, "nested");
   mkdirSync(nested);
+  // The nested address is not the bridge's default (that would be derived from
+  // the session directory itself), so the socket is named here on purpose.
+  const socketPath = bridgeEndpoint(nested);
 
   const bridge = startBridgeProcess(t, [
     "--socket",
-    path.join(nested, "bridge.sock"),
+    socketPath,
     "--session-dir",
     sessionDirectory,
     "--workspace",
@@ -1282,7 +1421,7 @@ test("the bridge accepts a socket in a nested directory of the session directory
   );
 
   assert.equal(sessionFile, path.join(sessionDirectory, "session.json"));
-  assert.equal(existsSync(path.join(nested, "bridge.sock")), true);
+  assert.equal(await isReachable(socketPath), true);
 });
 
 test("agent.endInput closes the child's stdin, and an unknown agent is refused", async (t) => {
@@ -1347,4 +1486,187 @@ test("agent.endInput closes the child's stdin, and an unknown agent is refused",
   const exit = await until((frame) => frame.event === "agent.exit");
   assert.equal(exit.agentId, agentId);
   assert.equal(exit.exitCode, 0);
+});
+
+test("a snapshot and a clean apply cross the wire and commit nothing", async (t) => {
+  const { root, base } = gitRepository(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+  const workspaceId = bridge.workspaceId(0);
+  const sessionId = "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const sourceLane = "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const targetLane = "6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const snapshotId = "7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const authorId = "8f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const deviceId = "9f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+
+  const lanePath = async (laneId: string): Promise<string> => {
+    client.send({
+      id: `create-${laneId}`,
+      command: "git.worktree.create",
+      payload: { workspaceId, sessionId, laneId, baseCommit: base },
+    });
+    const response = await client.next();
+    assert.equal(response.status, "ok");
+    return worktreeCreateResultSchema.parse(response.payload).path;
+  };
+
+  const sourcePath = await lanePath(sourceLane);
+  const targetPath = await lanePath(targetLane);
+  writeFileSync(path.join(sourcePath, "README.md"), "base\nsource\n");
+
+  client.send({
+    id: "snapshot",
+    command: "git.snapshot.create",
+    payload: {
+      workspaceId,
+      sessionId,
+      laneId: sourceLane,
+      snapshotId,
+      baseCommit: base,
+      authorId,
+      deviceId,
+      idempotencyKey: "wire-snapshot-1",
+    },
+  });
+  const snapshotResponse = await client.next();
+  assert.equal(snapshotResponse.status, "ok");
+  const snapshot = snapshotCreateResultSchema.parse(snapshotResponse.payload);
+  assert.notEqual(snapshot.metadata.commit, base);
+  assert.equal(snapshot.metadata.ref.startsWith("refs/cosession/"), true);
+  assert.equal("path" in snapshot, false);
+
+  const commitsBefore = execFileSync("git", ["rev-list", "--count", "HEAD"], {
+    cwd: targetPath,
+    encoding: "utf8",
+  }).trim();
+
+  client.send({
+    id: "apply",
+    command: "git.apply",
+    payload: {
+      workspaceId,
+      sessionId,
+      sourceLaneId: sourceLane,
+      targetLaneId: targetLane,
+      baseCommit: base,
+      snapshotCommit: snapshot.metadata.commit,
+    },
+  });
+  const applyResponse = await client.next();
+  assert.equal(applyResponse.status, "ok");
+  const applied = applyResultSchema.parse(applyResponse.payload);
+  assert.equal(applied.resultCode, "ok");
+  assert.deepEqual(applied.conflictedPaths, []);
+  assert.equal(readFileSync(path.join(targetPath, "README.md"), "utf8").includes("source"), true);
+  // The apply stages the change and leaves the branch exactly where it was.
+  assert.equal(
+    execFileSync("git", ["rev-list", "--count", "HEAD"], {
+      cwd: targetPath,
+      encoding: "utf8",
+    }).trim(),
+    commitsBefore,
+  );
+});
+
+test("a conflicting apply over the wire is a result with the paths, not an error", async (t) => {
+  const { root, base } = gitRepository(t);
+  const bridge = await startBridge(t, [root]);
+  const client = connectClient(bridge.socketPath);
+  await handshake(client);
+  const workspaceId = bridge.workspaceId(0);
+  const sessionId = "4f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const sourceLane = "5f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const targetLane = "6f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const snapshotId = "7f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const authorId = "8f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+  const deviceId = "9f1c1a52-6b3d-4c1e-9a70-0f2f9b8c1d55";
+
+  const lanePath = async (laneId: string): Promise<string> => {
+    client.send({
+      id: `create-${laneId}`,
+      command: "git.worktree.create",
+      payload: { workspaceId, sessionId, laneId, baseCommit: base },
+    });
+    const response = await client.next();
+    assert.equal(response.status, "ok");
+    return worktreeCreateResultSchema.parse(response.payload).path;
+  };
+
+  const sourcePath = await lanePath(sourceLane);
+  const targetPath = await lanePath(targetLane);
+  writeFileSync(path.join(sourcePath, "README.md"), "base\nsource\n");
+  client.send({
+    id: "snapshot",
+    command: "git.snapshot.create",
+    payload: {
+      workspaceId,
+      sessionId,
+      laneId: sourceLane,
+      snapshotId,
+      baseCommit: base,
+      authorId,
+      deviceId,
+      idempotencyKey: "wire-snapshot-2",
+    },
+  });
+  const snapshot = snapshotCreateResultSchema.parse((await client.next()).payload);
+
+  writeFileSync(path.join(targetPath, "README.md"), "base\ntarget\n");
+  execFileSync("git", ["add", "README.md"], { cwd: targetPath });
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.email=bridge@example.com",
+      "-c",
+      "user.name=Bridge",
+      "commit",
+      "--quiet",
+      "-m",
+      "target",
+    ],
+    { cwd: targetPath },
+  );
+
+  client.send({
+    id: "apply",
+    command: "git.apply",
+    payload: {
+      workspaceId,
+      sessionId,
+      sourceLaneId: sourceLane,
+      targetLaneId: targetLane,
+      baseCommit: base,
+      snapshotCommit: snapshot.metadata.commit,
+    },
+  });
+  const applyResponse = await client.next();
+  assert.equal(applyResponse.status, "ok");
+  const applied = applyResultSchema.parse(applyResponse.payload);
+  assert.equal(applied.resultCode, "conflicted");
+  assert.deepEqual(applied.conflictedPaths, ["README.md"]);
+  const conflicted = readFileSync(path.join(targetPath, "README.md"), "utf8");
+  assert.equal(conflicted.includes("<<<<<<<"), true);
+  assert.equal(conflicted.includes(">>>>>>>"), true);
+
+  // `applyResponse` above is the conflicted first apply. Ask again: the target
+  // is still mid-merge and the record is still there.
+  client.send({
+    id: "apply-again",
+    command: "git.apply",
+    payload: {
+      workspaceId,
+      sessionId,
+      sourceLaneId: sourceLane,
+      targetLaneId: targetLane,
+      baseCommit: base,
+      snapshotCommit: snapshot.metadata.commit,
+    },
+  });
+  const again = await client.next();
+  assert.equal(again.status, "error");
+  assert.equal(again.error?.code, "conflict");
+  assert.equal(again.error?.details?.gitCode, "git_recovery_required");
 });

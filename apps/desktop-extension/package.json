@@ -51,6 +51,10 @@
         {
           "id": "codehaven.contextPreview",
           "name": "Context Preview"
+        },
+        {
+          "id": "codehaven.incomingChanges",
+          "name": "Incoming Changes"
         }
       ]
     },
@@ -94,6 +98,26 @@
         "command": "codehaven.startLane",
         "title": "Start Lane (Launch Agent)",
         "icon": "$(git-branch)"
+      },
+      {
+        "command": "codehaven.openIncomingChanges",
+        "title": "Open Incoming Changes",
+        "icon": "$(inbox)"
+      },
+      {
+        "command": "codehaven.publishSnapshot",
+        "title": "Publish Snapshot to Git Remote",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "codehaven.reviewSnapshot",
+        "title": "Review Snapshot",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "codehaven.applySnapshot",
+        "title": "Apply Snapshot",
+        "icon": "$(git-merge)"
       }
     ],
     "configuration": {
@@ -108,6 +132,22 @@
           "type": "string",
           "default": "",
           "description": "Base URL of the CodeHaven API, for example http://127.0.0.1:8787. Empty means this build is not connected to a server, and sign-in is unavailable."
+        },
+        "codehaven.provider": {
+          "type": "string",
+          "default": "opencode",
+          "enum": [
+            "opencode",
+            "codex",
+            "claude-code"
+          ],
+          "description": "The agent provider a lane is started for. A lane declares what the selected provider's adapter can do, so its surface offers only the controls that provider performs. A provider that is not installed on this machine fails at launch, not at activation."
+        },
+        "codehaven.gitRemote": {
+          "type": "string",
+          "default": "origin",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "description": "Git remote name used to push and fetch snapshots."
         }
       }
     },

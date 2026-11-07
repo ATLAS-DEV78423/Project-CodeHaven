@@ -2,7 +2,7 @@
 // not opt into them; reference them here so process resolves.
 /// <reference types="node" />
 import { randomUUID } from "node:crypto";
-import type { LaneId, SessionId, WorkspaceId } from "@codehaven/contracts";
+import type { LaneId, SessionId, UserId, WorkspaceId } from "@codehaven/contracts";
 import { createAuditRecorder } from "./audit.ts";
 import { createCollaborationSessionService } from "./collaboration-sessions.ts";
 import { createAccountService } from "./credentials/accounts.ts";
@@ -179,17 +179,38 @@ const verificationCodeFrom = (delivered: RecordingEmailPort, to: string): string
 };
 
 /**
- * Create the account, the workspace and the open session, or refuse.
+ * Create the account, the workspace and the open session, or reuse them, or refuse.
  *
  * The order is the contract. Production is refused before the first read, so a
  * refusal leaves no account, no mail and no session behind; then the account is
  * registered and verified through the real service; then the workspace its owner
  * membership hangs off; then the session, opened by the same service the session
  * routes call.
+ *
+ * THE SECOND RUN (Task 3b)
+ *
+ * The seed is idempotent. When the address is already registered it reuses the
+ * account, its seeded workspace, its open seed session and that session's live
+ * lane — returning the FIRST run's ids, so the lines `main.ts` prints are the
+ * lines `dev.mjs` parses, unchanged. Reuse never mints a second set, and it
+ * never rotates the password: the caller supplies the password that already
+ * opens the account, and the seed proves that claim by signing in with it.
+ * An account that exists without its seeded workspace is a broken half-state,
+ * reported as one — not papered over with a second workspace beside it.
+ *
+ * THE BASE COMMIT MOVES (Task 3c)
+ *
+ * The session is reused only when its stored base commit is the one this call
+ * was given. A session opened at a commit the checkout has moved past cannot
+ * start a lane — the bridge's preflight refuses it with `stale_base` — so the
+ * seed opens a new session and lane at the current base and leaves the old
+ * session where it is. Sessions are append-only, and the port has no update
+ * precisely because inventing one for a dev fixture would be the wrong layer.
+ *
+ * The refusal messages name states, never values: no address, no password, no
+ * code appears in any of them (AGENTS.md §5.3).
  */
-export const seedDevelopment = async (
-  input: DevelopmentSeedInput,
-): Promise<SeededDevelopment> => {
+export const seedDevelopment = async (input: DevelopmentSeedInput): Promise<SeededDevelopment> => {
   const env = input.env ?? process.env;
   if (env.NODE_ENV === "production") {
     throw new DevelopmentSeedRefused();
@@ -216,61 +237,98 @@ export const seedDevelopment = async (
 
   const address = normalizeEmail(DEVELOPMENT_SEED_EMAIL);
   const registered = await accounts.register({ email: address, password: input.password });
-  if (registered.status === "rejected") {
-    // The code is one of `invalid-email`, `weak-password`, `email-taken` — the
+  const isNewAccount = registered.status === "ok";
+  let userId: UserId;
+  if (isNewAccount) {
+    userId = registered.account.userId;
+
+    const code = verificationCodeFrom(email, address);
+    if (code === undefined) {
+      throw new Error(
+        "the development seed could not read a verification code from the delivered mail",
+      );
+    }
+    const verified = await accounts.verifyEmail({ email: address, code });
+    if (verified.status === "rejected") {
+      throw new Error("the development seed could not verify the account it just registered");
+    }
+  } else if (registered.code === "email-taken") {
+    // Reuse. The account exists — read it back through the one lookup the
+    // service itself used — and the password on this call must be the one that
+    // opens it. It is not rotated: `dev.mjs` keeps the password of the run
+    // that created the account, and a mismatch is a refusal, not a repair.
+    const existing = await ports.accounts.findByNormalizedEmail(address);
+    if (existing === undefined) {
+      throw new Error(
+        "the development seed found the account already registered but could not read it back",
+      );
+    }
+    userId = existing.userId;
+    const signedIn = await accounts.signIn({ email: address, password: input.password });
+    if (signedIn.status === "rejected") {
+      throw new Error(
+        "the development seed found the account already registered and the supplied password does not open it: seed-credential-mismatch",
+      );
+    }
+  } else {
+    // The remaining codes are `invalid-email` and `weak-password` — the
     // service's closed vocabulary, which names no value.
     throw new Error(`the development seed could not register the account: ${registered.code}`);
   }
-  const userId = registered.account.userId;
 
-  const code = verificationCodeFrom(email, address);
-  if (code === undefined) {
+  const knownWorkspaces = await ports.workspaces.listWorkspacesForUser(userId);
+  const existingWorkspace = knownWorkspaces.find(
+    (workspace) => workspace.name === SEED_WORKSPACE_NAME,
+  );
+  let workspaceId: WorkspaceId;
+  if (existingWorkspace !== undefined) {
+    workspaceId = existingWorkspace.workspaceId;
+  } else if (!isNewAccount) {
+    // The half-state the brief forbids fabricating past: the account is there
+    // and its seeded workspace is not. Creating one here would put a second
+    // workspace next to whatever this account really has.
     throw new Error(
-      "the development seed could not read a verification code from the delivered mail",
+      "the development seed found the account already registered without its seeded workspace: seed-workspace-missing",
     );
-  }
-  const verified = await accounts.verifyEmail({ email: address, code });
-  if (verified.status === "rejected") {
-    throw new Error("the development seed could not verify the account it just registered");
-  }
+  } else {
+    workspaceId = randomUUID() as WorkspaceId;
+    await ports.workspaces.createWorkspace({
+      workspaceId,
+      name: SEED_WORKSPACE_NAME,
+      ownerUserId: userId,
+    });
+    await ports.membershipWrites.addMembership({ userId, workspaceId, role: "owner" });
+    // The same two audit rows the workspace route writes, for the same reason: a
+    // seeded workspace that left no trail would read as one nobody created.
+    await audit.record({
+      workspaceId,
+      actorUserId: userId,
+      action: "workspace.create",
+      targetType: "workspace",
+      targetId: workspaceId,
+      metadata: { name: SEED_WORKSPACE_NAME },
+    });
 
-  const workspaceId = randomUUID() as WorkspaceId;
-  await ports.workspaces.createWorkspace({
-    workspaceId,
-    name: SEED_WORKSPACE_NAME,
-    ownerUserId: userId,
-  });
-  await ports.membershipWrites.addMembership({ userId, workspaceId, role: "owner" });
-  // The same two audit rows the workspace route writes, for the same reason: a
-  // seeded workspace that left no trail would read as one nobody created.
-  await audit.record({
-    workspaceId,
-    actorUserId: userId,
-    action: "workspace.create",
-    targetType: "workspace",
-    targetId: workspaceId,
-    metadata: { name: SEED_WORKSPACE_NAME },
-  });
-
-  await ports.repositoryLinks.saveRepositoryLink({
-    workspaceId,
-    remoteUrl: SEED_REPOSITORY.remoteUrl,
-    defaultBranch: SEED_REPOSITORY.defaultBranch,
-    confirmedBy: userId,
-    confirmedAt: now().toISOString(),
-    confirmedHead: null,
-  });
-  await audit.record({
-    workspaceId,
-    actorUserId: userId,
-    action: "repository.link",
-    targetType: "repository",
-    metadata: {
+    await ports.repositoryLinks.saveRepositoryLink({
+      workspaceId,
       remoteUrl: SEED_REPOSITORY.remoteUrl,
       defaultBranch: SEED_REPOSITORY.defaultBranch,
-      replaced: false,
-    },
-  });
+      confirmedBy: userId,
+      confirmedAt: now().toISOString(),
+      confirmedHead: null,
+    });
+    await audit.record({
+      workspaceId,
+      actorUserId: userId,
+      action: "repository.link",
+      targetType: "repository",
+      metadata: {
+        remoteUrl: SEED_REPOSITORY.remoteUrl,
+        defaultBranch: SEED_REPOSITORY.defaultBranch,
+        replaced: false,
+      },
+    });
+  }
 
   // The session service, not a direct `sessions.createSession`: it reads the
   // owner membership, validates the goal and the base commit through the domain,
@@ -283,22 +341,47 @@ export const seedDevelopment = async (
     audit,
     now,
   });
+
+  const knownSessions = await ports.sessions.listSessions(workspaceId);
+  // The base this run is asking for, resolved and checked before the reuse
+  // decision — a stored session is compared against it, not overwritten by it.
   const baseCommit = input.baseCommit ?? SEED_BASE_COMMIT;
   // A 40-hex object id, checked here because the domain would refuse it later
   // and the refusal would name a value nobody can act on. Never echoed.
   if (!/^[0-9a-f]{40}$/.test(baseCommit)) {
     throw new Error("the development seed needs a 40-hex base commit");
   }
-  const sessionId = randomUUID() as SessionId;
-  const created = await sessions.createSession({
-    actorUserId: userId,
-    workspaceId,
-    sessionId,
-    goal: SEED_GOAL,
-    baseCommit,
-  });
-  if (!created.ok) {
-    throw new Error(`the development seed could not open a session: ${created.reason}`);
+  // THE BASE COMMIT IS PART OF THE IDENTITY (Task 3c).
+  //
+  // `SessionPort` has no update, and sessions are append-only: the stored
+  // session keeps the commit it was opened at. That is not a cosmetic detail —
+  // the lane start sends the session's stored base
+  // (`apps/desktop-extension/src/shell/activate.ts:1325`) and the bridge's
+  // worktree preflight refuses any base that is not the checkout's HEAD
+  // (`apps/local-agent-bridge/src/commands/worktree.ts:373`, `stale_base`). So a
+  // session whose base has moved is a session this run cannot start a lane in,
+  // and handing it back would make the second `pnpm dev` come up looking fine
+  // and then refuse at the first Run. It stays as the history a session is, and
+  // this run opens a new one at the base it was given.
+  const existingSession = knownSessions.find(
+    (session) =>
+      session.goal === SEED_GOAL && session.state === "open" && session.baseCommit === baseCommit,
+  );
+  let sessionId: SessionId;
+  if (existingSession !== undefined) {
+    sessionId = existingSession.sessionId;
+  } else {
+    sessionId = randomUUID() as SessionId;
+    const created = await sessions.createSession({
+      actorUserId: userId,
+      workspaceId,
+      sessionId,
+      goal: SEED_GOAL,
+      baseCommit,
+    });
+    if (!created.ok) {
+      throw new Error(`the development seed could not open a session: ${created.reason}`);
+    }
   }
 
   // One lane, joined through the service the route calls, so the preview and the
@@ -310,28 +393,35 @@ export const seedDevelopment = async (
   // The claim is the one this build's client sends (`UNWIRED_LANE_PROVIDER`): the
   // generic provider with every capability false. Declaring an agent's capabilities
   // here would claim an observation nobody made.
-  const laneId = randomUUID() as LaneId;
-  const joined = await sessions.joinLane({
-    actorUserId: userId,
-    workspaceId,
-    sessionId,
-    laneId,
-    providerId: "generic",
-    capabilities: {
-      structuredEvents: false,
-      approvals: false,
-      cancellation: false,
-      resume: false,
-      hooks: false,
-      modelSelection: false,
-      transcriptExport: false,
-      localOnly: true,
-      memoryContext: false,
-      structuredMemoryProposals: false,
-    },
-  });
-  if (!joined.ok) {
-    throw new Error(`the development seed could not join a lane: ${joined.reason}`);
+  const knownLanes = await ports.lanes.listLanes(workspaceId, sessionId);
+  const existingLane = knownLanes.find((lane) => lane.leftAt === undefined);
+  let laneId: LaneId;
+  if (existingLane !== undefined) {
+    laneId = existingLane.laneId;
+  } else {
+    laneId = randomUUID() as LaneId;
+    const joined = await sessions.joinLane({
+      actorUserId: userId,
+      workspaceId,
+      sessionId,
+      laneId,
+      providerId: "generic",
+      capabilities: {
+        structuredEvents: false,
+        approvals: false,
+        cancellation: false,
+        resume: false,
+        hooks: false,
+        modelSelection: false,
+        transcriptExport: false,
+        localOnly: true,
+        memoryContext: false,
+        structuredMemoryProposals: false,
+      },
+    });
+    if (!joined.ok) {
+      throw new Error(`the development seed could not join a lane: ${joined.reason}`);
+    }
   }
 
   return { email: address, password: input.password, workspaceId, sessionId, laneId };

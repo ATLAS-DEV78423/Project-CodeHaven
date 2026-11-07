@@ -214,6 +214,19 @@ on conflict (workspace_id, user_id) do update set
         ),
       );
     },
+
+    updateRole: async (userId, workspaceId, role) => {
+      // Only a live row moves. A removed membership has no role to change, and
+      // the route has already answered `not_found` for one, so this cannot
+      // resurrect a row.
+      await inWorkspace(pool, workspaceId, (client) =>
+        client.query(
+          `update memberships set role = $3, updated_at = now()
+ where user_id = $1 and workspace_id = $2 and removed_at is null`,
+          [userId, workspaceId, role],
+        ),
+      );
+    },
   };
 
   const audit: AuditPort = {

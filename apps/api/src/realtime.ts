@@ -1,7 +1,10 @@
 // TypeScript 6 no longer auto-includes @types packages, and this package's tsconfig does
 // not opt into them; reference them here so node:crypto and Buffer resolve.
+//
+// THE SIGNER LIVES IN `./signed-token.ts`, not here: a lane capability is
+// signed by the same mechanism, and a second copy of the comparison would be a
+// second implementation of one rule.
 /// <reference types="node" />
-import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   type DeviceId,
   deviceIdSchema,
@@ -10,6 +13,7 @@ import {
   type WorkspaceId,
   workspaceIdSchema,
 } from "@codehaven/contracts";
+import { signPayload, verifySignedPayload } from "./signed-token.ts";
 
 /**
  * The doc's recommended maximum ticket lifetime: two minutes.
@@ -67,16 +71,6 @@ const MAX_TICKET_LENGTH = 1024;
 const REJECTED: TicketVerification = { status: "rejected" };
 
 /**
- * base64url(HMAC-SHA256(payload, secret)).
- *
- * The signature covers the encoded payload — the exact text that travels —
- * so re-encoding the JSON differently cannot produce a different signature
- * over the same claims.
- */
-const sign = (payload: string, secret: string): string =>
-  createHmac("sha256", secret).update(payload, "utf8").digest("base64url");
-
-/**
  * Mint a workspace-scoped ticket.
  *
  * The signer owns the lifetime: `expiresAt` is always `now + ttlMs`, whatever
@@ -113,7 +107,7 @@ export const mintRealtimeTicket = (input: {
     expiresAt,
   };
   const payload = Buffer.from(JSON.stringify(claims), "utf8").toString("base64url");
-  return { ticket: `${payload}.${sign(payload, input.secret)}`, expiresAt };
+  return { ticket: `${payload}.${signPayload(payload, input.secret)}`, expiresAt };
 };
 
 /**
@@ -180,21 +174,11 @@ export const verifyRealtimeTicket = (input: {
   readonly now: () => Date;
 }): TicketVerification => {
   const ticket = input.ticket;
-  if (typeof ticket !== "string" || ticket.length === 0 || ticket.length > MAX_TICKET_LENGTH) {
-    return REJECTED;
-  }
-  const separator = ticket.indexOf(".");
-  // Exactly one dot: two segments, both non-empty. `lastIndexOf` catches the
-  // `a.b.c` shape a plain split would happily accept as a payload and a
-  // signature with a dot in it.
-  if (separator <= 0 || separator !== ticket.lastIndexOf(".")) {
-    return REJECTED;
-  }
-  const payload = ticket.slice(0, separator);
-  const signature = ticket.slice(separator + 1);
-  const expected = Buffer.from(sign(payload, input.secret), "utf8");
-  const given = Buffer.from(signature, "utf8");
-  if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+  // The signature check is the shared one (`./signed-token.ts`): the ticket and
+  // the lane capability are signed by the same mechanism, so the comparison
+  // lives in one place.
+  const payload = verifySignedPayload(ticket, input.secret, MAX_TICKET_LENGTH);
+  if (payload === undefined) {
     return REJECTED;
   }
   const claims = parseClaims(payload);

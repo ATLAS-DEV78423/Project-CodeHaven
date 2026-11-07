@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { LaneId } from "@codehaven/contracts";
-import { type AgentStartInput, REQUIRED_CAPABILITY } from "../src/adapter.ts";
+import {
+  type AgentStartInput,
+  MCP_SERVER_NAME_PATTERN,
+  mcpServerNamesAreValid,
+  REQUIRED_CAPABILITY,
+} from "../src/adapter.ts";
 import { createFakeAdapter, type FakeScript, fakeScripts } from "../src/fake-provider.ts";
 
 /**
@@ -162,4 +167,29 @@ test("the capability each optional input needs is a table, not a convention", ()
     resume: "resume",
     approval: "approvals",
   });
+});
+
+test("MCP_SERVER_NAME_PATTERN accepts letters, digits, underscore and hyphen within 64 chars", () => {
+  for (const name of ["a", "A", "0", "codehaven", "my_server-1", "_-9Az", "a".repeat(64)]) {
+    assert.equal(MCP_SERVER_NAME_PATTERN.test(name), true, `accept ${name}`);
+  }
+});
+
+test("MCP_SERVER_NAME_PATTERN refuses a dot, quote, space, empty string and >64 chars", () => {
+  for (const name of ["a.b", 'a"b', "a b", "", "a".repeat(65), "a/b", "a=b", "a:b"]) {
+    assert.equal(MCP_SERVER_NAME_PATTERN.test(name), false, `refuse ${JSON.stringify(name)}`);
+  }
+});
+
+test("mcpServerNamesAreValid accepts undefined, empty and valid names and refuses one bad name", () => {
+  assert.equal(mcpServerNamesAreValid(undefined), true);
+  assert.equal(mcpServerNamesAreValid([]), true);
+  assert.equal(mcpServerNamesAreValid([{ name: "codehaven", command: "node", args: [] }]), true);
+  assert.equal(
+    mcpServerNamesAreValid([
+      { name: "ok", command: "node", args: [] },
+      { name: "bad.name", command: "node", args: [] },
+    ]),
+    false,
+  );
 });

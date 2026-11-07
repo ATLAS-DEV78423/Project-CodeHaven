@@ -19,8 +19,9 @@
 The checkboxes below are the **plan** of a checkpoint, not its status. This table is the status, and it
 is kept short on purpose: the evidence lives in `docs/evidence/` (one bundle per closed gate), the
 detail lives in [`progress.md`](../progress.md) §1 and §6, and the checklists live in
-[`nextsteps.md`](../nextsteps.md). **Last reconciled 2026-10-28** against `progress.md` §1 — before
-that this table had said "CP3–CP8 not started" for four checkpoints that had already closed.
+[`nextsteps.md`](../nextsteps.md). **Last reconciled 2026-11-07** against `progress.md` §6.55 and
+`nextsteps.md` §1 — before that this table had said "CP3–CP8 not started" for four checkpoints that
+had already closed, and it still described CP6.9/CP7 surfaces as open after they were wired.
 
 | Checkpoint | State | Notes |
 |---|---|---|
@@ -30,17 +31,53 @@ that this table had said "CP3–CP8 not started" for four checkpoints that had a
 | CP2 — identity, workspaces, invitations, roles | **exit gate satisfied 2026-10-24** | CP2.1–CP2.5 built and tested; six exit criteria each proven by a recorded command, and the port surface runs against a real PostgreSQL 16 as a non-superuser. Evidence: `docs/evidence/2026-10-24-cp2-exit-gate.md`. The realtime clause was split by ADR-0003. |
 | CP3 — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 met 2026-10-24** | Nine tables with policies (0010–0012), twenty-two routes, Postgres adapters for every table, two servers over one database. Evidence: `docs/evidence/2026-10-24-cp3-exit-gate.md`. The outbox still has no consumer, by decision (ADR-0005). |
 | CP4 — local code index and context assembly | **code-complete 2026-10-25; preview gate closed** | `packages/index-core` scans safely, indexes incrementally against Git HEAD, and retrieves with four explainable reasons; the hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire. Evidence: `docs/evidence/2026-10-24-wave-f-cp4-index.md`, `docs/evidence/2026-10-25-cp4-preview.md`. |
-| CP5 — local agent bridge and provider adapters | **in progress — nothing launches from the product** | The adapter contract, the fake provider, the OpenCode adapter, the ACP facts and the exact launch approval are proven; the approval gate moved to the process port and `confirm` is required (2026-10-28). **`launchLaneAgent` still has no production caller** — E8.2 task B.2. CP5.6 (Codex, Claude) and CP5.8 (transcripts) are open. |
-| CP6 — Git worktrees, snapshot transport, apply, conflict UX | **in progress — CP6.1, CP6.2 done** | Worktree lifecycle, recovery journaling, metadata persistence and the first production caller exist, and the Windows path defect that broke provisioning is fixed (2026-10-28). CP6.3–6.9 (snapshot, diff, three-way apply, conflict recovery) are open, and the roadmap's stop condition says they must not be improvised. |
-| CP7 — shared memory, overlap, notifications, polish | **fabric complete; surface not started** | The memory log, the rebuilt projection, five routes behind `createRoleMemoryPolicy` and a two-server test showing an approved memory reaching another client's package are done (`docs/evidence/2026-10-24-wave-e-memory-persistence.md`). The review queue, overlap warnings and notifications are open. |
+| CP5 — local agent bridge and provider adapters | **in progress — OpenCode and Codex observed; Claude not** | The adapter contract, the fake provider, the OpenCode adapter and the ACP facts are proven; the approval gate sits at the process port with `confirm` required, and `launchLaneAgent` now has a production caller (E8.2 B.2). A lane selects its provider (`codehaven.provider`) and asks `detect()` before the join. **Browser/web tool use is now a structured durable `browser_activity` event** (`started`/`finished`) from OpenCode, Codex, Claude and the fake provider, with no URL/tool output in the event; it is persisted, replayed and painted by Mission Control and Studio Session. **Codex `0.167.0` is now observed** by the live probe **3/3** (version, turn, resume, stop); **Claude Code `2.1.238` is 1/2** — version and stop pass, the normal turn timed out, so Claude is **not observed**. The probes found and fixed two real defects: Codex's npm platform binary was unresolved, and Claude rejected `--permission-prompts`. **No real browser-use/Firecrawl provider run has been observed**, and CP5.8 (transcripts) is open. |
+| CP6 — Git worktrees, snapshot transport, apply, conflict UX | **in progress — CP6.1–6.2 done; the local and server halves landed** | Worktree lifecycle, create-only snapshot refs, the publish/review/apply routes on PostgreSQL, a three-way apply that commits nothing, and a recovery journal read only while a merge is on disk are landed — the server transitions live-proven (`docs/evidence/2026-10-31-cp6.7-6.9-snapshot-publish.md`). **The bare-remote transport now has a product caller** (I10, `0b998770`): Publish Snapshot to Git Remote runs create → push → publish, and Incoming Changes fetches a missing commit once before its diff. **I11 (`1e9dc3c8`) wires the view's Review and Apply verbs** to the real review route and the bridge merge + apply route. **No selected Git host adapter (S3b) exists**, so host auth, branch protection and host-specific lease behaviour remain open, as do the three-way merge preview and CP6.5's fault injection. **CP6.9's incoming-changes editor view landed 2026-11-05** (`231bed48`) and reads the real snapshot/journal state. The Studio page now reads snapshot metadata and offers server-side Review; apply/resolve remain editor/bridge operations and are not simulated in the browser. **No editor has loaded the contributed view on this machine.** The exit gate is unmet. |
+| CP7 — shared memory, overlap, notifications, polish | **fabric, realtime stream and review queue wired; overlap/accessibility still open** | The memory log, the rebuilt projection, the role policy, a two-server test showing an approved memory reaching another client's package (`docs/evidence/2026-10-24-wave-e-memory-persistence.md`) and the lane stream end to end with its gate (`docs/evidence/2026-10-30-cp7-realtime-stream.md`) are done. **The review queue and both notification surfaces now read and answer the real routes** (2026-11-05, `f028639a`), and a decision enqueues on the outbox (`4cbf22ee`); what is unproven is a browser driving them against a live API. Edit/archive have event shapes but no route; the overlap warnings, advisory leases and accessibility pass have no surface. |
 | CP8 — end-to-end hardening and beta | **not started** | — |
 
+**Update — 2026-11-07 (I9 code `ce570f5b`, committed; recording commit follows).** The browser front
+door now reads the API end to end. **Session** reads workspace → newest open session → lanes/plan/events
+and paints **Browsing the web** for active `browser_activity`. **Incoming Changes** reads other lanes'
+snapshots and offers only server-side Review; apply/resolve stay editor/bridge operations. **Collaborative
+Workspace** reads lanes, lane events, plan steps, presence, activity and members. **Dashboard** reads
+workspace/session/lane/activity/presence/member/snapshot data; unavailable history is labelled.
+**Workspace creation** creates then selects the server-minted id; repository linking is a labelled
+preview confirmed from the local checkout. Browser activity is durable through migration `0020`, the
+Postgres lane-event adapter, the API DTO, Mission Control and Studio. Studio is **221/221**; root
+typecheck and Biome (440 files) are clean; the live stack check is **2/2** and smoke-api **55 / 0 / 15**.
+**No browser has rendered these pages against a live API, no human has seen them, no real provider
+browser run has been observed, and no editor-hosted e2e has run on this machine.** Devices remains a
+labelled shape because no device-list/revoke route exists; invite acceptance and some onboarding remain
+partial. See `docs/evidence/2026-11-07-i9-front-door.md`.
+
+**I10 — the transport gets a caller (code `0b998770`).** The bridge client gained `git.push`/`git.fetch`,
+the API client gained snapshot publish, and **Publish Snapshot to Git Remote** creates → pushes →
+publishes the caller's own lane. Incoming Changes fetches a missing snapshot commit from the configured
+`codehaven.gitRemote` and retries the diff; a refused fetch stays `commit_not_local`. Desktop extension
+is **481 pass / 1 skip** and the real bare-remote suite is **7/7**. This is still a configured remote,
+not S3b's selected host; no human has watched a publish/fetch. Evidence:
+`docs/evidence/2026-11-07-i10-snapshot-transport.md`.
+
+**I11 — the verbs run (code `1e9dc3c8`).** Rows carry lane/base/commit and attach the command they
+offer. Review calls the real review route; Apply calls the bridge's three-way merge, records the result
+through the real apply route, and reports a conflict as a warning. Desktop extension is **489 pass /
+1 skip**. No editor has loaded the view and no human has run either verb; the handlers are exercised
+through fake seams. Evidence: `docs/evidence/2026-11-07-i11-review-apply.md`.
+
+**CP5.6 probes (code `deae062e`).** Codex live **3/3 observed**; Claude **1/2**, normal turn timed out
+and is not observed. CP8.8 found no new route/auth defect but the Windows session-directory ACL
+limitation remains; packaging is missing `@vscode/vsce`, `.vscodeignore`, a Marketplace credential and a
+release decision; S3b is still blocked on choosing a host/auth model; no browser-use/Firecrawl harness
+or email-provider key is present. Evidence: `docs/evidence/2026-11-07-cp56-live-probes.md`.
+
 **E8.2 — the first watched run** is the slice in flight and is not a checkpoint on this ladder: it is
-what makes the loop demonstrable, and the whole roadmap is waiting on it. Ten of its nineteen tasks are
-done (checkpoint 0 and the CP5.5 honesty lane closed; the approval gate and the API composition root
-landed); the launch from the ready handoff and the event producer are open. Plan:
+what makes the loop demonstrable, and the whole roadmap is waiting on it. **18 of its nineteen tasks
+are done** — the launch, the producer, the seed, the durable lane-event port, the surface and the
+identity group all landed, and are merged into `main` at `f51694cf`. **E.3, a person watching a run, is
+the only one open, and it is manual**; nothing on the code side blocks it. Plan:
 `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`. State:
-`progress.md` §1 and §9.
+`progress.md` §1 and §9, `docs/evidence/2026-10-28-e8.2e-surface.md` (the runbook).
 
 In flight on top of CP1, two pure-domain slices that sit outside this ladder:
 

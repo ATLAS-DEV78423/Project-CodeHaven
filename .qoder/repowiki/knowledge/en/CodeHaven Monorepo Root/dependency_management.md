@@ -1,29 +1,65 @@
-## System
+# Dependency Management in the Codehaven Monorepo
 
-The CodeHaven monorepo uses **pnpm** as the package manager and build orchestrator for all TypeScript/Node.js code. The root `package.json` pins the pnpm version via the `packageManager` field (`pnpm@12.14.0`) and enforces Node.js `>=26.7.0` through `engines`. The workspace is declared in `pnpm-workspace.yaml`, which scopes packages to three top-level directories: `packages/*`, `apps/*`, and `tests/*`. An explicit `allowBuilds: esbuild: true` entry permits esbuild's native postinstall binary, while everything else is frozen.
+## System and Approach
 
-## Key Files
+The repository is a **pnpm workspace** monorepo for Node.js + TypeScript. The root `package.json` declares:
 
-- `package.json` — root manifest declaring shared devDependencies (`@biomejs/biome`, `typescript`, `@types/node`, `@vscode/test-electron`) and workspace-wide scripts (`lint`, `format`, `typecheck`, `test`, `test:integration`, `test:e2e`, `build`).
-- `pnpm-workspace.yaml` — workspace declaration plus the single `allowBuilds` exception for esbuild.
-- `pnpm-lock.yaml` — generated lockfile (committed; CI runs `pnpm install --frozen-lockfile`).
-- `.github/workflows/ci.yml` — CI pipeline that installs dependencies with `--frozen-lockfile`, caches pnpm, and runs the full suite against a real Postgres 16 service.
-- `vscode/extensions/.npmrc`, `vscode/remote/.npmrc`, `vscode/build/.npmrc` — per-subtree npmrc overrides used by the vendored VS Code tree (not part of the CodeHaven workspace).
+- `"private": true` — no npm publish.
+- `"type": "module"` — ESM-only codebase.
+- `"engines.node": ">=26.7.0"` — pinned minimum Node runtime.
+- `"packageManager": "pnpm@12.14.0"` — pnpm version locked via Corepack, so every contributor and CI installs the exact same pnpm binary.
 
-## Architecture and Conventions
+There is no `package-lock.json`; instead the lockfile is `pnpm-lock.yaml`, committed to the repo. CI runs `pnpm install --frozen-lockfile`, which rejects any deviation between `pnpm-lock.yaml` and the declared dependency graphs.
 
-- **Workspace layout**: Third-party libraries are declared per-package inside each `package.json` under `packages/` and `apps/`; there is no central dependency map beyond the root `package.json`'s shared `devDependencies`.
-- **Version pinning**: All dependencies use exact versions (no ranges or caret prefixes). The root `package.json` pins Biome at `2.5.15`, TypeScript at `6.0.3`, `@types/node` at `26.6.5`, and `@vscode/test-electron` at `3.1.0`. Lockfile entries are committed alongside manifests.
-- **Lockfile enforcement**: CI invokes `pnpm install --frozen-lockfile`, so any drift between `package.json` and `pnpm-lock.yaml` fails the build. There is no automated update bot configured in this repo (no Dependabot or Renovate config at the root).
-- **Workspace hoisting**: pnpm's default strict virtual-store behavior applies; cross-package imports resolve through workspace links rather than duplicated copies.
-- **Private registries / auth**: No `.npmrc` exists at the repository root, and no `registry=` or `_authToken=` directives appear in the workspace manifests. Authentication (if any) is expected to be supplied by the user's environment or a global npmrc outside the repo. The vendored VS Code subtree under `vscode/` carries its own `.npmrc` files configuring `disturl`, `target`, `runtime`, `legacy-peer-deps=true`, and long `timeout=180000`, but these do not affect the CodeHaven workspace.
-- **Build-only exceptions**: `pnpm-workspace.yaml` explicitly allows only esbuild's postinstall script to run native builds (`allowBuilds: esbuild: true`). This is the sole workspace-level permission for building native modules during install.
-- **CI caching**: GitHub Actions caches the pnpm store via `actions/setup-node@v4` with `cache: pnpm`, keyed on the pinned pnpm version.
+## Workspace Layout
 
-## Rules Enforced
+`pnpm-workspace.yaml` defines four top-level patterns:
 
-1. **Install must match the lockfile exactly** — enforced by `pnpm install --frozen-lockfile` in `.github/workflows/ci.yml`.
-2. **Only pnpm may be used as the package manager** — enforced by the `packageManager: "pnpm@12.14.0"` field in the root `package.json`, which causes pnpm to reject invocation by other managers.
-3. **Node.js version must be >=26.7.0** — declared in `engines.node`; CI sets Node 26 via `actions/setup-node@v4`.
-4. **No arbitrary native build scripts run during install** — the workspace-level `allowBuilds` in `pnpm-workspace.yaml` whitelists only `esbuild`; all other packages with postinstall/native build steps will fail unless individually permitted.
-5. **Workspace scope is limited to `packages/*`, `apps/*`, `tests/*`** — declared in `pnpm-workspace.yaml`; subprojects elsewhere (e.g., `vscode/`) are independent npm projects.
+| Pattern | Meaning |
+|---|---|
+| `packages/*` | Shared libraries (agent-core, collaboration-domain, context-core, contracts, db, index-core, memory-core) |
+| `apps/*` | Runtime apps (api, bff, desktop-extension, local-agent-bridge, web) |
+| `tests/*` | Integration/e2e suites |
+| `!apps/web` | Excluded from the workspace |
+
+`apps/web` is deliberately excluded because it is a browser bundle built by Vite, not a Node package imported by anything else; including it would force `pnpm install` and re-verify hand-made `node_modules` junctions that the repo depends on. It installs separately via npm alongside `design/studio`.
+
+## Build-time Dependencies
+
+The workspace opts into pnpm's `allowBuilds` list so that packages which run native postinstall scripts are permitted:
+
+- `esbuild`
+- `@embedded-postgres/linux-x64`
+- `@embedded-postgres/windows-x64`
+
+This is necessary because esbuild and embedded-postgres download platform-specific binaries during install. Without the explicit allowlist, `pnpm install --frozen-lockfile` fails when an unapproved build occurs on a new platform.
+
+## Versioning Strategy
+
+Each sub-package under `packages/*` has its own `package.json` with its own `dependencies` / `devDependencies`. There is no root-level dependency graph beyond tooling (`typescript`, `@biomejs/biome`, `@types/node`, `@vscode/test-electron`, `embedded-postgres`). Cross-package references use pnpm's workspace protocol (the workspace resolver resolves them locally rather than publishing/requiring versions). This is visible in each package's `package.json`.
+
+## CI Enforcement
+
+`.github/workflows/ci.yml` enforces the following dependency policy:
+
+1. `pnpm/action-setup@v4` pins pnpm to `12.14.0` (matching `packageManager` in root).
+2. `actions/setup-node@v4` uses Node `26` with `cache: pnpm`.
+3. `pnpm install --frozen-lockfile` — the lockfile is authoritative; any drift fails CI.
+4. Lint, format, typecheck, test, integration tests, and build all run after install.
+5. The extension bundle hash (`extension.cjs.sha256`) is computed as part of CI artifacts so the produced artifact is verifiable against a downloaded copy.
+
+## Conventions Observed
+
+- All third-party Node dependencies are declared in per-package `package.json` files under `packages/*` and `apps/*`.
+- The lockfile `pnpm-lock.yaml` is the single source of truth; `--frozen-lockfile` is used in CI.
+- pnpm workspaces resolve inter-package dependencies without publishing.
+- Native/postinstall builds are whitelisted explicitly in `pnpm-workspace.yaml` via `allowBuilds`.
+- Browser-only bundles (`apps/web`, `design/studio`) bypass pnpm and install via npm.
+- The workspace intentionally excludes `apps/web` to avoid forcing a full pnpm install that would overwrite hand-maintained node module junctions.
+- Node engine version is constrained at the workspace root via `engines.node`.
+
+## Notable Absences
+
+- No vendored third-party JS source (no `vendor/` directory); dependencies are resolved through pnpm.
+- No private npm registry configuration in this repository snapshot (no `.npmrc` at the root; the `vscode/` subtree contains its own `.npmrc` but that belongs to the VS Code tree-of-life fork, not the Codehaven app code).
+- No Dependabot or Renovate configuration in the Codehaven root; updates appear to be performed manually.

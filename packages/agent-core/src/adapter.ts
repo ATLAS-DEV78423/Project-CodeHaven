@@ -74,6 +74,44 @@ export type AgentOutcome<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly reason: AgentRefusalReason };
 
+/**
+ * The characters a server name may contain.
+ *
+ * A provider turns the name into a configuration key — Codex into
+ * `mcp_servers.<name>.command`, for one — so a name with a dot or a quote in it
+ * would address a different configuration than the one that was asked for.
+ */
+export const MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * True when every server name can be used as a configuration key.
+ *
+ * One rule for every provider: a name Codex would refuse as a configuration
+ * path must not be accepted by another provider, or the same input would work
+ * with one provider and fail with another.
+ */
+export const mcpServerNamesAreValid = (
+  servers: readonly AgentMcpServer[] | undefined,
+): boolean => (servers ?? []).every((server) => MCP_SERVER_NAME_PATTERN.test(server.name));
+
+/**
+ * One MCP server a provider is asked to start for a run.
+ *
+ * A provider spawns the server itself — MCP is a stdio protocol, so the
+ * program is a command and its arguments, and the only thing that travels is
+ * a path. The lane capability that server needs is NOT here: it lives in a
+ * per-run file whose path the arguments name, because a token in an argument
+ * is a token in a process listing (Ruling 6, AGENTS.md §5.3).
+ */
+export type AgentMcpServer = {
+  /** The name the provider shows. One server is named `codehaven`. */
+  readonly name: string;
+  /** The executable, e.g. `node`. */
+  readonly command: string;
+  /** The arguments, e.g. `["<abs>/server.js", "--config", "<abs>/config.json"]`. */
+  readonly args: readonly string[];
+};
+
 /** What a run is started with. */
 export type AgentStartInput = {
   /** The lane the run belongs to. The server's lane id, not a provider's thread id. */
@@ -86,6 +124,15 @@ export type AgentStartInput = {
   readonly model?: string;
   /** Continue an earlier run, when the provider declares `resume`. */
   readonly resume?: { readonly fromRunId: string };
+  /**
+   * MCP servers the provider is asked to start for this run.
+   *
+   * Optional, and there is no capability flag for it (Ruling 11): an adapter
+   * that cannot honour this input refuses the whole start with
+   * `unsupported_capability` — the vocabulary the contract already has — and
+   * never drops the input and carries on.
+   */
+  readonly mcpServers?: readonly AgentMcpServer[];
 };
 
 /** One inbound message to a running agent. */
