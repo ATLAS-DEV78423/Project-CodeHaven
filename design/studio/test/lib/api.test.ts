@@ -1,14 +1,38 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  applySnapshot,
   changeMemberRole,
+  createInvitation,
+  createLane,
+  createSession,
+  createWorkspace,
   decideMemory,
+  endSession,
+  listSnapshots,
   markNotificationRead,
   readAccount,
+  readActivity,
+  readInvitations,
+  readLaneEvents,
+  readLanes,
   readMembers,
   readNotifications,
+  readPlan,
+  readPresence,
+  readRepository,
+  readSession,
+  readSessions,
   readWorkspaceMemories,
+  readWorkspaces,
+  regenerateInvitation,
+  resolveSnapshot,
   resolveWorkspace,
+  reviewSnapshot,
+  revokeInvitation,
+  selectWorkspace,
+  setLaneStatus,
   updateAccount,
+  updateRepository,
   type Me,
   type MemoryRecord,
 } from "../../src/lib/api.ts";
@@ -339,5 +363,510 @@ describe("the notification routes", () => {
     const error = await markNotificationRead("w-1", "n-gone").catch((reason: unknown) => reason);
 
     expect((error as SessionError).code).toBe("not_found");
+  });
+});
+
+/**
+ * The session, lane, plan, snapshot, invitation, activity and presence reads.
+ *
+ * Every fixture below is the route's own projection — `laneDto`, `planStepDto`,
+ * `snapshotMetadataSchema`, `invitationSummary`, `activityEventDto`,
+ * `presenceDto` — with the nullable and omitted keys the DTO really sends:
+ * `reviewedBy: null`, no `revokedAt`, no `sessionId` on a bare heartbeat.
+ */
+const SESSION_VIEW = {
+  session: {
+    sessionId: "s-1",
+    workspaceId: "w-1",
+    goal: "Ship the lane manifest",
+    baseCommit: "a".repeat(40),
+    state: "active",
+    createdBy: "u-1",
+    createdAt: "2026-11-05T09:00:00.000Z",
+  },
+  participants: [
+    {
+      userId: "u-1",
+      role: "owner",
+      joinedAt: "2026-11-05T09:00:00.000Z",
+    },
+  ],
+};
+
+const LANE = {
+  laneId: "l-1",
+  sessionId: "s-1",
+  actorId: "u-1",
+  providerId: "opencode",
+  capabilities: {
+    structuredEvents: true,
+    approvals: true,
+    cancellation: true,
+    resume: false,
+    hooks: false,
+    modelSelection: true,
+    transcriptExport: false,
+    localOnly: true,
+    memoryContext: true,
+    structuredMemoryProposals: false,
+  },
+  agentStatus: "working",
+  coordinationState: "active",
+  joinedAt: "2026-11-05T09:00:00.000Z",
+};
+
+const SNAPSHOT = {
+  snapshotId: "sn-1",
+  workspaceId: "w-1",
+  sessionId: "s-1",
+  laneId: "l-1",
+  baseCommit: "a".repeat(40),
+  commit: "b".repeat(40),
+  tree: "c".repeat(40),
+  ref: "refs/heads/lane/l-1",
+  authorId: "u-1",
+  deviceId: "d-1",
+  idempotencyKey: "snap-key-1",
+  createdAt: "2026-11-05T09:00:00.000Z",
+  state: "published",
+  reviewedBy: null,
+  appliedLaneId: null,
+  appliedResult: null,
+  resolvedAt: null,
+};
+
+describe("the workspace, repository and session routes", () => {
+  it("lists the caller's live memberships from GET /bff/api/workspaces", async () => {
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: { workspaces: [{ workspaceId: "w-1", name: "acme-api", role: "editor" }] },
+    }));
+
+    const answer = await readWorkspaces();
+
+    expect(calls[0]?.method).toBe("GET");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces");
+    expect(answer.workspaces[0]?.role).toBe("editor");
+  });
+
+  it("selects with POST and an empty body, and shows the role the server answered", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({ status: 200, body: { workspaceId: "w-1", role: "viewer" } }));
+
+    const answer = await selectWorkspace("w-1");
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/select");
+    expect(calls[0]?.body).toBe("{}");
+    expect(answer.role).toBe("viewer");
+  });
+
+  it("creates a workspace with the name the route parses", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({ status: 201, body: { workspaceId: "w-2", name: "new", role: "owner" } }));
+
+    const answer = await createWorkspace("new");
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces");
+    expect(calls[0]?.body).toBe(JSON.stringify({ name: "new" }));
+    expect(answer.workspaceId).toBe("w-2");
+  });
+
+  it("reports an unlinked repository as null, not as a missing field", async () => {
+    const calls = stubFetch(() => ({ status: 200, body: { repository: null } }));
+
+    const answer = await readRepository("w-1");
+
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/repository");
+    expect(answer.repository).toBeNull();
+  });
+
+  it("confirms a repository with the exact body the route parses, replace included", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: {
+        repository: {
+          remoteUrl: "github.com/acme/api",
+          defaultBranch: "main",
+          confirmedHead: "d".repeat(40),
+        },
+      },
+    }));
+
+    const body = {
+      remoteUrl: "github.com/acme/api",
+      defaultBranch: "main",
+      headCommit: "d".repeat(40),
+      replace: true,
+    };
+    const answer = await updateRepository("w-1", body);
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/repository");
+    expect(calls[0]?.body).toBe(JSON.stringify(body));
+    expect(answer.repository.confirmedHead).toBe("d".repeat(40));
+  });
+
+  it("lists sessions for the workspace in the path", async () => {
+    const calls = stubFetch(() => ({ status: 200, body: { sessions: [SESSION_VIEW.session] } }));
+
+    const answer = await readSessions("w-1");
+
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions");
+    expect(answer.sessions[0]?.sessionId).toBe("s-1");
+  });
+
+  it("reads one session with its seats, and keeps an unremoved seat's missing removedAt", async () => {
+    const calls = stubFetch(() => ({ status: 200, body: SESSION_VIEW }));
+
+    const answer = await readSession("w-1", "s-1");
+
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1");
+    expect(answer.session.state).toBe("active");
+    expect(answer.participants[0]?.userId).toBe("u-1");
+    // The DTO omits `removedAt` while the seat is held; it is not null.
+    expect(answer.participants[0]?.removedAt).toBeUndefined();
+  });
+
+  it("creates a session with the caller's id, goal and base commit", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({ status: 201, body: SESSION_VIEW }));
+
+    const input = { sessionId: "s-1", goal: "Ship the lane manifest", baseCommit: "a".repeat(40) };
+    const answer = await createSession("w-1", input);
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions");
+    expect(calls[0]?.body).toBe(JSON.stringify(input));
+    expect(answer.session.goal).toBe("Ship the lane manifest");
+  });
+
+  it("ends a session with POST and an empty body, returning the server's close time", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: {
+        ...SESSION_VIEW,
+        session: { ...SESSION_VIEW.session, state: "completed", closedAt: "2026-11-05T10:00:00.000Z" },
+      },
+    }));
+
+    const answer = await endSession("w-1", "s-1");
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/end");
+    expect(calls[0]?.body).toBe("{}");
+    expect(answer.session.closedAt).toBe("2026-11-05T10:00:00.000Z");
+  });
+});
+
+describe("the lane routes", () => {
+  it("lists lanes under the session in the path", async () => {
+    const calls = stubFetch(() => ({ status: 200, body: { lanes: [LANE] } }));
+
+    const answer = await readLanes("w-1", "s-1");
+
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/lanes");
+    // The two states are separate fields, not one merged number.
+    expect(answer.lanes[0]?.agentStatus).toBe("working");
+    expect(answer.lanes[0]?.coordinationState).toBe("active");
+  });
+
+  it("joins a lane with the exact body the route parses", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({ status: 201, body: LANE }));
+
+    const body = { laneId: "l-1", providerId: "opencode" as const, capabilities: LANE.capabilities };
+    const answer = await createLane("w-1", "s-1", body);
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/lanes");
+    expect(calls[0]?.body).toBe(JSON.stringify(body));
+    expect(answer.laneId).toBe("l-1");
+  });
+
+  it("replays a lane page and shows the server's caughtUp answer", async () => {
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: {
+        events: [
+          {
+            eventId: "e-1",
+            runId: "r-1",
+            runSequence: 1,
+            laneSequence: 4,
+            type: "status_changed",
+            agentState: "running",
+            occurredAt: "2026-11-05T09:00:00.000Z",
+            recordedAt: "2026-11-05T09:00:01.000Z",
+            detail: "started",
+          },
+        ],
+        nextCursor: 4,
+        latest: 4,
+        caughtUp: true,
+      },
+    }));
+
+    const answer = await readLaneEvents("w-1", "s-1", "l-1");
+
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/lanes/l-1/events");
+    expect(answer.events[0]?.laneSequence).toBe(4);
+    expect(answer.caughtUp).toBe(true);
+  });
+
+  it("reports a lane status with the closed set the registry accepts", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({ status: 200, body: { ...LANE, agentStatus: "waiting" } }));
+
+    const answer = await setLaneStatus("w-1", "s-1", "l-1", "waiting");
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/lanes/l-1/status");
+    expect(calls[0]?.body).toBe(JSON.stringify({ status: "waiting" }));
+    expect(answer.agentStatus).toBe("waiting");
+  });
+});
+
+describe("the plan and snapshot routes", () => {
+  it("reads the plan's steps and edges", async () => {
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: {
+        steps: [
+          {
+            stepId: "p-1",
+            sessionId: "s-1",
+            ordinal: 1,
+            title: "Write the test",
+            state: "in_progress",
+            version: 2,
+            createdBy: "u-1",
+            createdAt: "2026-11-05T09:00:00.000Z",
+            updatedAt: "2026-11-05T09:05:00.000Z",
+          },
+        ],
+        dependencies: [
+          { stepId: "p-2", dependsOnStepId: "p-1", createdAt: "2026-11-05T09:06:00.000Z" },
+        ],
+      },
+    }));
+
+    const answer = await readPlan("w-1", "s-1");
+
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/plan");
+    expect(answer.steps[0]?.version).toBe(2);
+    expect(answer.dependencies[0]?.dependsOnStepId).toBe("p-1");
+  });
+
+  it("lists a lane's snapshots and keeps the required-null evidence fields", async () => {
+    const calls = stubFetch(() => ({ status: 200, body: { snapshots: [SNAPSHOT] } }));
+
+    const answer = await listSnapshots("w-1", "s-1", "l-1");
+
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/lanes/l-1/snapshots");
+    // Required-nullable, not optional: the server always answers these keys.
+    expect(answer.snapshots[0]?.reviewedBy).toBeNull();
+    expect(answer.snapshots[0]?.state).toBe("published");
+  });
+
+  it("reviews a snapshot with an empty body and returns the unwrapped row", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: { snapshot: { ...SNAPSHOT, state: "reviewed", reviewedBy: "u-1" } },
+    }));
+
+    const answer = await reviewSnapshot("w-1", "s-1", "l-1", "sn-1");
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/lanes/l-1/snapshots/sn-1/review");
+    expect(calls[0]?.body).toBe("{}");
+    expect(answer.reviewedBy).toBe("u-1");
+  });
+
+  it("records an apply with the target lane, result code and paths", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: {
+        snapshot: { ...SNAPSHOT, state: "conflicted", appliedLaneId: "l-2", appliedResult: "conflicted" },
+      },
+    }));
+
+    const body = { targetLaneId: "l-2", resultCode: "conflicted" as const, conflictedPaths: ["src/index.ts"] };
+    const answer = await applySnapshot("w-1", "s-1", "l-1", "sn-1", body);
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/lanes/l-1/snapshots/sn-1/apply");
+    expect(calls[0]?.body).toBe(JSON.stringify(body));
+    expect(answer.appliedLaneId).toBe("l-2");
+    expect(answer.appliedResult).toBe("conflicted");
+  });
+
+  it("resolves a conflict with only the target lane in the body", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: { snapshot: { ...SNAPSHOT, resolvedAt: "2026-11-05T10:00:00.000Z" } },
+    }));
+
+    const answer = await resolveSnapshot("w-1", "s-1", "l-1", "sn-1", { targetLaneId: "l-2" });
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/sessions/s-1/lanes/l-1/snapshots/sn-1/resolve");
+    expect(calls[0]?.body).toBe(JSON.stringify({ targetLaneId: "l-2" }));
+    expect(answer.resolvedAt).toBe("2026-11-05T10:00:00.000Z");
+  });
+
+  it("reports a conflict on an apply as a refusal, not as a settled row", async () => {
+    withCsrfCookie();
+    stubFetch(() => ({
+      status: 409,
+      body: { code: "conflict", message: "the snapshot has already been applied" },
+    }));
+
+    const error = await applySnapshot("w-1", "s-1", "l-1", "sn-1", {
+      targetLaneId: "l-2",
+      resultCode: "ok",
+      conflictedPaths: [],
+    }).catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(SessionError);
+    expect((error as SessionError).status).toBe(409);
+    expect((error as SessionError).code).toBe("conflict");
+  });
+});
+
+describe("the invitation, activity and presence routes", () => {
+  const INVITATION = {
+    invitationId: "i-1",
+    createdBy: "u-1",
+    role: "viewer",
+    expiresAt: "2026-11-12T09:00:00.000Z",
+    maxUses: 1,
+    useCount: 0,
+  };
+
+  it("lists invitations without a token and without unset transitions", async () => {
+    const calls = stubFetch(() => ({ status: 200, body: { invitations: [INVITATION] } }));
+
+    const answer = await readInvitations();
+
+    expect(calls[0]?.url).toBe("/bff/api/invitations");
+    // `revokedAt` is omitted until it happens, not null.
+    expect(answer.invitations[0]?.revokedAt).toBeUndefined();
+    expect(answer.invitations[0]?.useCount).toBe(0);
+  });
+
+  it("mints an invitation with the body the route parses and shows the one-time token", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({
+      status: 201,
+      body: { invitationId: "i-1", token: "one-time-token", role: "viewer", expiresAt: "2026-11-12T09:00:00.000Z", maxUses: 1 },
+    }));
+
+    const input = { role: "viewer" as const, expiresAt: "2026-11-12T09:00:00.000Z", maxUses: 1 };
+    const answer = await createInvitation(input);
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/invitations");
+    expect(calls[0]?.body).toBe(JSON.stringify(input));
+    expect(answer.token).toBe("one-time-token");
+  });
+
+  it("revokes an invitation with POST to its own path", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({ status: 200, body: { revoked: true } }));
+
+    const answer = await revokeInvitation("i-1");
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/invitations/i-1/revoke");
+    expect(calls[0]?.body).toBe("{}");
+    expect(answer.revoked).toBe(true);
+  });
+
+  it("regenerates an invitation and returns the replacement token", async () => {
+    withCsrfCookie();
+    const calls = stubFetch(() => ({
+      status: 201,
+      body: { invitationId: "i-1", token: "second-token", role: "viewer", expiresAt: "2026-11-12T09:00:00.000Z", maxUses: 1 },
+    }));
+
+    const answer = await regenerateInvitation("i-1");
+
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("/bff/api/invitations/i-1/regenerate");
+    expect(calls[0]?.body).toBe("{}");
+    expect(answer.token).toBe("second-token");
+  });
+
+  it("reads the activity log with the server's cursor answer", async () => {
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: {
+        events: [
+          {
+            eventId: "e-1",
+            actorId: "u-1",
+            type: "session.created",
+            schemaVersion: 1,
+            workspaceSequence: 7,
+            payload: { sessionId: "s-1" },
+            occurredAt: "2026-11-05T09:00:00.000Z",
+            recordedAt: "2026-11-05T09:00:01.000Z",
+            sessionId: "s-1",
+            sessionSequence: 1,
+          },
+        ],
+        nextCursor: 7,
+        latest: 7,
+        caughtUp: true,
+      },
+    }));
+
+    const answer = await readActivity("w-1");
+
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/activity");
+    expect(answer.events[0]?.workspaceSequence).toBe(7);
+    expect(answer.events[0]?.sessionSequence).toBe(1);
+    expect(answer.caughtUp).toBe(true);
+  });
+
+  it("reads presence and keeps an omitted sessionId and path omitted", async () => {
+    const calls = stubFetch(() => ({
+      status: 200,
+      body: {
+        presence: [
+          {
+            userId: "u-1",
+            seenAt: "2026-11-05T09:00:00.000Z",
+            expiresAt: "2026-11-05T09:00:30.000Z",
+          },
+        ],
+      },
+    }));
+
+    const answer = await readPresence("w-1");
+
+    expect(calls[0]?.url).toBe("/bff/api/workspaces/w-1/presence");
+    expect(answer.presence[0]?.userId).toBe("u-1");
+    // A bare heartbeat names neither a session nor a file, and the DTO omits both.
+    expect(answer.presence[0]?.sessionId).toBeUndefined();
+    expect(answer.presence[0]?.path).toBeUndefined();
+  });
+
+  it("turns a refused read into the same SessionError the writes throw", async () => {
+    stubFetch(() => ({ status: 403, body: { code: "forbidden", message: "not a member" } }));
+
+    const error = await readPlan("w-1", "s-1").catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(SessionError);
+    expect((error as SessionError).status).toBe(403);
+    expect((error as SessionError).code).toBe("forbidden");
+    expect((error as SessionError).message).toMatch(/role does not allow/);
   });
 });
