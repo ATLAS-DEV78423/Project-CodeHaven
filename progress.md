@@ -1,8 +1,8 @@
 # Project progress — CodeHaven / Co-Session IDE
 
-**Last updated:** 2026-11-07, with the browser-activity and Session-wiring increment (§6.55)
+**Last updated:** 2026-11-07, with the I9 front-door completion (§6.56)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Baseline commit:** `71f3b824` — §6.55's increment, committed and pushed; it sits on `a748587`
+**Baseline commit:** `ce570f5b` — I9's code commit; §6.55 was `71f3b824`, pushed on top of `a748587`
 · **Merged:** the branch `e8.2-first-watched-run` was merged into `main` at `f51694cf`, and pushed ·
 **Working branch:** `cp5.7-lane-manifest`, for the wave in flight.
 
@@ -3423,11 +3423,55 @@ uses a harness not in the classifier, will not light the badge until its pattern
 Codex/Claude probes, E.3, the email provider, `localOnly` semantics and CP8 are unchanged and still a
 person's.
 
+### 6.56 I9 — the rest of the front door reads the API
+
+**Written:** 2026-11-07, after §6.55. **Code commit:** `ce570f5b`, on top of the pushed `46964e39`;
+this recording commit follows. **Measured on Windows 11, node `v24.19.0`:** Studio `npm run typecheck`
+exit 0 and `npm test` **221/221** (21 files); root `tsc --build --force`, `tsc -p tsconfig.test.json`
+and Biome over **440 files** exit 0; the live dev stack check is **2/2** and `scripts/smoke-api.mjs` is
+**55 passed / 0 failed / 15 skipped** (missing fixtures). The smoke was run before the final UI-only
+privacy fix; the loader/view changes after it are covered by the Studio gate.
+
+**What changed.** I9 finished the browser screens that were still design mocks:
+
+- **Incoming Changes** reads the session and lists snapshots from lanes other than the caller's.
+  It paints real commit/base/state/reviewer/apply metadata. The only browser action is the server-side
+  **Review**, enabled for an owner viewing a published snapshot they did not author. Apply and resolve
+  are local bridge/worktree operations and are explained, not called with a fabricated `ok` result.
+  The hardcoded diff and conflict sides are deleted; the page says the diff comes from the local
+  worktree through the bridge.
+- **Collaborative Workspace** reads lanes, lane events, plan steps, presence leases, workspace
+  activity and members. Presence is a live lease; expired is offline. Plan steps are shown only when
+  assigned to that lane. The connection diagram and the shared browser/memory/skills panels are
+  explicitly design/local-only. The Alex/Sarah fixtures are gone.
+- **Dashboard** reads the workspace, newest open session, lanes, activity, presence, members,
+  repository and per-lane snapshots. Counts and “needs you” rows come from those reads; historical
+  sparklines/per-hour buckets have no route and are labelled unavailable. The caller's own lane is
+  excluded from incoming snapshots, and an absolute local repository path is shown as “Linked
+  locally”, never painted into the browser.
+- **Workspace creation** now calls create → select → navigate; a refusal leaves the page in place.
+  **Repository linking** is a labelled preview: the editor confirms the link from the local checkout,
+  because the browser has no branch/head to send.
+
+**Two review findings worth keeping.** The first Incoming implementer wired Apply to the server route
+and sent `{resultCode:"ok"}`; that would record a merge the browser never performed. The fix removed
+apply/resolve from the browser entirely. The Dashboard rewrite initially deleted most of its prior
+test coverage; the fix restored the mock/labelled/bare/wired/empty/refusal claims and added a
+private-repository-path test. Both are the same class: a page that looks wired while claiming a fact
+it did not observe.
+
+**What this does not prove.** No browser rendered these pages against a live API: the Studio tests
+stub `fetch` or render a pure view seam, and the stack smoke proves routes answer, not that a DOM
+paints them. No human has seen them, and the editor-hosted e2e did not run here. Local diff, apply,
+resolve, shared browser, memory and skills remain local/design surfaces. The I9 bundle is
+`docs/evidence/2026-11-07-i9-front-door.md`.
+
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**Current as of 2026-11-07: §6.55** at `71f3b824` (committed and pushed): unit
+**Current as of 2026-11-07: §6.56** at `ce570f5b` (code; recording commit follows): Studio **221/221**,
+live stack check **2/2**, smoke **55/0/15**. **§6.55 at `71f3b824` (pushed):** unit
 **2353 — 2218 pass / 1 fail / 134 skip** without `DATABASE_URL`, **2340 pass / 6 fail / 7 skip** with
 the embedded database; Studio **213/213**; Postgres lane-event live **10/10**; the full integration
 glob **61/62** with the remaining failure a Windows `EPERM` in a test cleanup hook (focused **12/12**).

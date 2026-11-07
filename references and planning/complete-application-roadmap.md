@@ -105,12 +105,12 @@ The **first integrated iteration** is the CP2–CP4 platform foundation: real Po
 
 The **final MVP** additionally requires CP5 local agents, CP6 Git-backed source synchronization, CP7 collaboration UX, and CP8 security/reliability/release evidence. Do not report the first iteration as the finished application.
 
-### Working-tree update — 2026-11-07 (committed and pushed)
+### Working-tree update — 2026-11-07 (I9 code `ce570f5b`, committed)
 
 **This subsection supersedes the 2026-10-24 snapshot for current state.** The accepted record is
-`progress.md` §6.55; the checklist is `nextsteps.md`; the checkpoint contract is
+`progress.md` §6.55–§6.56; the checklist is `nextsteps.md`; the checkpoint contract is
 `references and planning/development-roadmap-and-checkpoints.md`. The work below is on
-`cp5.7-lane-manifest` at `71f3b824` on `a748587`, **committed and pushed**, carrying the I3/I7/I8 work.
+`cp5.7-lane-manifest`, on top of the pushed `71f3b824`, carrying the I3/I7/I8/I9 work.
 
 **Delivered in this increment.**
 
@@ -124,23 +124,26 @@ The **final MVP** additionally requires CP5 local agents, CP6 Git-backed source 
   curl/wget/httpie, MCP names and shell wrappers. A per-run tracker handles overlapping calls. The event
   carries no URL, command, tool output, prompt or transcript. Migration `0020` persists it; the API DTO
   returns it; Mission Control folds it; Studio shows a **Browsing the web** badge.
+- **I9 front door:** Incoming Changes reads other lanes' snapshots and offers only server-side Review;
+  Collaborative Workspace reads lanes/plan/presence/activity/members; Dashboard reads real counts and
+  labels unavailable history; Workspace creation creates then selects the server-minted id; repository
+  linking is a labelled preview. Studio **221/221**. See `docs/evidence/2026-11-07-i9-front-door.md`.
 - **Verified:** typecheck and Biome (440 files) clean; unit **2353 — 2218 pass / 1 fail / 134 skip** without
   DB and **2340 / 6 / 7** with the embedded database (five missing-`psql` tests, one Windows SIGTERM timing
-  case); Studio **213/213**; Postgres lane-event live **10/10**; integration **61/62** (one Windows cleanup
-  `EPERM`, focused handshake **12/12**); a real BFF → API → Postgres append/replay of `browser_activity`
-  passed.
+  case); Postgres lane-event live **10/10**; integration **61/62** (one Windows cleanup `EPERM`, focused
+  handshake **12/12**); a real BFF → API → Postgres append/replay of `browser_activity` passed; live stack
+  check **2/2** and smoke-api **55 / 0 / 15**.
 
 **Still open, in order.**
 
-1. Remaining front-door screens: **Incoming Changes** (hardcoded snapshot/conflict/diff), **Collaborative
-   Workspace** (demo agents/tasks), **Dashboard** (labelled shape; wire only available fields), **Devices**
-   (no device-list/revoke route); complete workspace creation/linking and invite acceptance.
-2. **E.3 — a person watching a run.** Manual; no agent can close it.
-3. **Real provider observation:** no browser-use/Firecrawl run has been seen, and no Codex/Claude model
-   call has been made. The browser classifier is proven by fixtures, adapter tests and a live HTTP replay,
-   not by a live browsing agent. An unlisted harness will not light the badge until its pattern is added.
-4. **CP8:** packaging/signing/update, two desktop clients converging, and the security pass.
-5. A real email provider and the open `localOnly` / approval-policy decisions remain human calls.
+1. **E.3 — a person watching a run.** Manual; no agent can close it.
+2. **A real browser-harness observation.** No browser-use/Firecrawl provider run has been seen; the
+   classifier is proven by fixtures, adapter tests and a live HTTP replay.
+3. **CP5.6 live probes** and **CP6.3/6.4 Git host adapter** (snapshot push/fetch); see `nextsteps.md` §4.
+4. **Remaining front-door honesty:** Devices is labelled because no device-list/revoke route exists; invite
+   acceptance and parts of onboarding remain partial.
+5. **CP8:** packaging/signing/update, two desktop clients converging, and the security pass.
+6. **A real email provider** and the open `localOnly` / approval-policy decisions remain human calls.
 
 **What the 2026-10-24 list above must not be read as today:** Postgres adapters have run live, CP3
 sessions/replay/realtime are implemented, CP4 indexing/retrieval is implemented, CP5 adapters exist

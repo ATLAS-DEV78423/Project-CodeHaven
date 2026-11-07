@@ -32,20 +32,24 @@ had already closed, and it still described CP6.9/CP7 surfaces as open after they
 | CP3 — session, plan, lanes, activity, realtime, comments, presence | **exit gate: 6 of 6 met 2026-10-24** | Nine tables with policies (0010–0012), twenty-two routes, Postgres adapters for every table, two servers over one database. Evidence: `docs/evidence/2026-10-24-cp3-exit-gate.md`. The outbox still has no consumer, by decision (ADR-0005). |
 | CP4 — local code index and context assembly | **code-complete 2026-10-25; preview gate closed** | `packages/index-core` scans safely, indexes incrementally against Git HEAD, and retrieves with four explainable reasons; the hits reach the agent-start manifest and the context preview, and a request-recording test proves no source crosses the wire. Evidence: `docs/evidence/2026-10-24-wave-f-cp4-index.md`, `docs/evidence/2026-10-25-cp4-preview.md`. |
 | CP5 — local agent bridge and provider adapters | **in progress — one provider runs; two are written and never observed** | The adapter contract, the fake provider, the OpenCode adapter and the ACP facts are proven; the approval gate sits at the process port with `confirm` required, and `launchLaneAgent` now has a production caller (E8.2 B.2). A lane selects its provider (`codehaven.provider`) and asks `detect()` before the join. **Browser/web tool use is now a structured durable `browser_activity` event** (`started`/`finished`) from OpenCode, Codex, Claude and the fake provider, with no URL/tool output in the event; it is persisted, replayed and painted by Mission Control and Studio Session. **No real browser-use/Firecrawl provider run has been observed**, and **no Codex or Claude model call has been made from this tree**, so every matrix row is "documented"; CP5.8 (transcripts) is open. The live probes are the only thing that turns those rows into "observed". |
-| CP6 — Git worktrees, snapshot transport, apply, conflict UX | **in progress — CP6.1–6.2 done; the local and server halves landed** | Worktree lifecycle, create-only snapshot refs, the publish/review/apply routes on PostgreSQL, a three-way apply that commits nothing, and a recovery journal read only while a merge is on disk are landed — the server transitions live-proven (`docs/evidence/2026-10-31-cp6.7-6.9-snapshot-publish.md`). **No Git host adapter exists**, so CP6.3's push/fetch transport and CP6.4's cross-machine fetch are open, as are the three-way merge preview and CP6.5's fault injection. **CP6.9's incoming-changes editor view landed 2026-11-05** (`231bed48`) and reads the real snapshot/journal state; the Studio page remains a labelled mock and **no editor has loaded the contributed view on this machine**. The exit gate is unmet. |
+| CP6 — Git worktrees, snapshot transport, apply, conflict UX | **in progress — CP6.1–6.2 done; the local and server halves landed** | Worktree lifecycle, create-only snapshot refs, the publish/review/apply routes on PostgreSQL, a three-way apply that commits nothing, and a recovery journal read only while a merge is on disk are landed — the server transitions live-proven (`docs/evidence/2026-10-31-cp6.7-6.9-snapshot-publish.md`). **No Git host adapter exists**, so CP6.3's push/fetch transport and CP6.4's cross-machine fetch are open, as are the three-way merge preview and CP6.5's fault injection. **CP6.9's incoming-changes editor view landed 2026-11-05** (`231bed48`) and reads the real snapshot/journal state. The Studio page now reads snapshot metadata and offers server-side Review; apply/resolve remain editor/bridge operations and are not simulated in the browser. **No editor has loaded the contributed view on this machine.** The exit gate is unmet. |
 | CP7 — shared memory, overlap, notifications, polish | **fabric, realtime stream and review queue wired; overlap/accessibility still open** | The memory log, the rebuilt projection, the role policy, a two-server test showing an approved memory reaching another client's package (`docs/evidence/2026-10-24-wave-e-memory-persistence.md`) and the lane stream end to end with its gate (`docs/evidence/2026-10-30-cp7-realtime-stream.md`) are done. **The review queue and both notification surfaces now read and answer the real routes** (2026-11-05, `f028639a`), and a decision enqueues on the outbox (`4cbf22ee`); what is unproven is a browser driving them against a live API. Edit/archive have event shapes but no route; the overlap warnings, advisory leases and accessibility pass have no surface. |
 | CP8 — end-to-end hardening and beta | **not started** | — |
 
-**Update — 2026-11-07 (committed `71f3b824`, pushed).** The I8 front-door wiring has begun:
-**Session is now a real read** (workspace → newest open session → lanes/plan/events) with explicit
-loading/empty/refusal states and a **Browsing the web** badge for active `browser_activity`. Browser
-activity is durable end to end through migration `0020`, the Postgres lane-event adapter, the API DTO,
-Mission Control and Studio. The remaining front-door screens are still mock or partial:
-`IncomingChanges`, `CollaborativeWorkspace`, `Dashboard` and `Devices`; workspace creation/linking and
-invite acceptance are incomplete. Working-tree measurement is in `progress.md` §6.55: unit **2353 —
-2218 pass / 1 fail / 134 skip** without DB, **2340 / 6 / 7** with DB; Studio **213/213**; Postgres
-lane-event live **10/10**; integration **61/62** (one Windows cleanup `EPERM`). **No real provider
-browser run, no human viewing the badge, and no editor-hosted e2e run on this machine.**
+**Update — 2026-11-07 (I9 code `ce570f5b`, committed; recording commit follows).** The browser front
+door now reads the API end to end. **Session** reads workspace → newest open session → lanes/plan/events
+and paints **Browsing the web** for active `browser_activity`. **Incoming Changes** reads other lanes'
+snapshots and offers only server-side Review; apply/resolve stay editor/bridge operations. **Collaborative
+Workspace** reads lanes, lane events, plan steps, presence, activity and members. **Dashboard** reads
+workspace/session/lane/activity/presence/member/snapshot data; unavailable history is labelled.
+**Workspace creation** creates then selects the server-minted id; repository linking is a labelled
+preview confirmed from the local checkout. Browser activity is durable through migration `0020`, the
+Postgres lane-event adapter, the API DTO, Mission Control and Studio. Studio is **221/221**; root
+typecheck and Biome (440 files) are clean; the live stack check is **2/2** and smoke-api **55 / 0 / 15**.
+**No browser has rendered these pages against a live API, no human has seen them, no real provider
+browser run has been observed, and no editor-hosted e2e has run on this machine.** Devices remains a
+labelled shape because no device-list/revoke route exists; invite acceptance and some onboarding remain
+partial. See `docs/evidence/2026-11-07-i9-front-door.md`.
 
 **E8.2 — the first watched run** is the slice in flight and is not a checkpoint on this ladder: it is
 what makes the loop demonstrable, and the whole roadmap is waiting on it. **18 of its nineteen tasks

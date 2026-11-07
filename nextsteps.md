@@ -14,17 +14,18 @@ by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`
 comes next**) · `docs/evidence/` (one bundle per closed gate) ·
 `docs/handoffs/2026-10-28-e8.2-midpoint.md` (**the first prompt for a new session**)
 
-**Update — 2026-11-07.** The increment described in `progress.md` §6.55 is **committed and pushed** on
-`cp5.7-lane-manifest` at `71f3b824` (on `a748587`). The browser front door’s **Session** screen is now wired to the
-real workspace/session/lane/plan/event routes and shows a **Browsing the web** badge. Browser activity
-is now a durable `browser_activity` fact from OpenCode, Codex, Claude and the fake provider, persisted
-by migration `0020` and folded by Mission Control. Measured on Windows 11/node `v24.19.0`: unit
-**2353 — 2218 pass, 1 fail, 134 skip** without `DATABASE_URL`; **2340 pass, 6 fail, 7 skip** with the
-embedded database (five `psql ENOENT`, one SIGTERM timing case); Studio **213/213**; Postgres lane-event
-live **10/10**; integration **61/62**, the one failure a Windows `EPERM` in a test cleanup hook
-(focused handshake file **12/12**). A real BFF → API → Postgres append/replay of `browser_activity`
-passed. **No real browser-use/Firecrawl provider run, no human viewing the badge, and no editor-hosted
-e2e run on this machine** — those remain open.
+**Update — 2026-11-07.** `progress.md` §6.55 is committed and pushed (`71f3b824`). I9 now finishes the
+browser front door (`ce570f5b`, committed; recording commit follows): **Incoming Changes** reads other
+lanes' snapshots and offers only server-side Review; **Collaborative Workspace** reads lanes/plan/
+presence/activity/members; **Dashboard** reads workspace/session/lane/activity/presence/member/snapshot
+data; **Workspace creation** creates then selects the server-minted id. Studio is **221/221**, root
+typecheck and Biome (440 files) are clean, the live stack check is **2/2**, and smoke-api is
+**55 / 0 / 15**. Still unproven: a browser rendering these pages against a live API, a human viewing
+them, and editor-hosted e2e. §6.55 still holds for the browser-activity layer: Session reads the real
+workspace/session/lane/plan/event routes and paints **Browsing the web**; `browser_activity` is durable
+through OpenCode, Codex, Claude and the fake provider, migration `0020`, the API DTO and Mission
+Control. No real browser-use/Firecrawl run, no human viewing the badge, and no editor-hosted e2e have
+happened on this machine.
 
 **How to read this file.** Every checkbox below is one of three things, and the label says which:
 
@@ -582,8 +583,10 @@ see `progress.md` §6.40)
       actually loaded the view — `tests/e2e/extension-shell/smoke.test.ts` needs
       `@vscode/test-electron`, no editor build is cached on this machine, so it did not run here; CI
       under Xvfb remains the authority for those 4 tests. The **studio** page
-      `design/studio/src/pages/IncomingChanges.tsx` remains a labelled mock (its fabricated status
-      island is deleted; the page is not wired).
+      `design/studio/src/pages/IncomingChanges.tsx` now reads snapshot metadata from other lanes and
+      offers the server-side Review action; its fabricated diff/conflict sides are deleted. Apply and
+      resolve stay editor/bridge operations and are explained, not simulated. What remains unproven is
+      a browser driving the page against a live API (I9, `ce570f5b`).
 - [ ] **Index ↔ memory drift.** The freshness resolver has an input it does not yet receive. **Deferred
       with a ruling, 2026-11-05:** the missing input is `symbolHashes`, and the index writes every symbol
       row with its *file's* hash — there is no per-symbol digest to pass. Passing the file hash would
@@ -616,27 +619,22 @@ into the four seams that actually block it.
    report.** Everything it needs is landed and proven over HTTP: sign-in, the workspace at role
    `owner`, the open session, one lane, and a replay page. The runbook is
    `docs/evidence/2026-10-28-e8.2e-surface.md`.
-2. **CP5.6 — the two live probes.** The adapters and their matrices are landed (§3.1), and every row
+2. **A real browser-harness observation.** The classifier and durable path are proven by adapter tests
+   and a live BFF → API → Postgres replay, but no real **browser-use/Firecrawl** run has been observed.
+   That is the evidence step that turns the feature from “tested” into “seen”. It needs a provider whose
+   tool names reach the adapter; an unlisted harness will not light the badge until its pattern is added
+   to `packages/agent-core/src/browser-activity.ts`.
+3. **CP5.6 — the two live probes.** The adapters and their matrices are landed (§3.1), and every row
    says "documented", because no model call was made from this tree. `node --test
    packages/agent-core/test/codex-live.ts` and `…/claude-live.ts` are what turn those rows into
-   "observed"; each spends tokens and needs a signed-in CLI. Choosing a provider *per lane* is CP5.7's
-   surface, not this.
-3. **A real email provider.** The identity group's delivery port is a recorder, so a deployment with
-   `NODE_ENV=production` and a key is refused at startup rather than promising a code it cannot send.
-   Choosing the provider is a product decision, not a wiring task.
-4. **The browser front door after the Session increment (2026-11-07).** **Session** now reads the real
-   workspace, newest open session, lanes, plan and lane events; it paints a **Browsing the web** badge
-   when a lane’s latest browser activity is active. Still mock or partial and next in the I8 slice:
-   `IncomingChanges.tsx` (hardcoded snapshot/conflict/diff), `CollaborativeWorkspace.tsx` (demo agents/
-   tasks), `Dashboard` (labelled shape; wire only fields a route supplies), and `Devices` (no device-list/
-   revoke route). Workspace creation/linking and invite acceptance are still partial. No browser has
-   driven these pages against a live API, and no editor has loaded the incoming-changes view on this
-   machine; the editor-hosted e2e remains CI/Xvfb authority.
-5. **A real browser-detection observation.** The classifier and durable path are proven by adapter tests
-   and a live BFF → API → Postgres replay, but no real **browser-use/Firecrawl** provider run has been
-   observed. That is the evidence step that turns this from “tested” into “seen”. It needs a provider
-   whose tool names reach the adapter; an unlisted harness will not light the badge until its pattern is
-   added to `packages/agent-core/src/browser-activity.ts`.
+   "observed"; each spends tokens and needs a signed-in CLI.
+4. **CP6.3/6.4 — the Git host adapter.** Snapshots publish/review/apply through the server and local
+   bridge, but no Git host push/fetch exists, so cross-machine snapshot exchange is still open. This is
+   the next backend slice with a real gate (publish → fetch → apply against a bare remote, stale base,
+   and a preserved conflict).
+5. **A real email provider, then CP8.** Configure and observe a real delivery, then packaging/signing/
+   update, two desktop clients converging, and the security pass. `localOnly` and OpenCode's silent
+   tool use remain human decisions. Devices remains labelled: no device-list/revoke route exists.
 
 Done already, so do not re-plan it: checkpoint 0 (a live database in one command, `tsc --build --force`,
 every number with its platform), the approval gate at the process port (A.1, A.2, B.1), the API
