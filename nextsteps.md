@@ -20,8 +20,12 @@ lanes' snapshots and offers only server-side Review; **Collaborative Workspace**
 presence/activity/members; **Dashboard** reads workspace/session/lane/activity/presence/member/snapshot
 data; **Workspace creation** creates then selects the server-minted id. Studio is **221/221**, root
 typecheck and Biome (440 files) are clean, the live stack check is **2/2**, and smoke-api is
-**55 / 0 / 15**. Still unproven: a browser rendering these pages against a live API, a human viewing
-them, and editor-hosted e2e. §6.55 still holds for the browser-activity layer: Session reads the real
+**55 / 0 / 15**. I10 now gives the snapshot transport a product caller (`0b998770`, committed):
+**Publish Snapshot to Git Remote** creates, pushes, then publishes the caller's lane snapshot;
+Incoming Changes fetches a missing commit once from `codehaven.gitRemote` and retries the diff. Desktop
+extension is **481 pass / 1 skip**; the real bare-remote transport suite is **7/7**. Still unproven: a
+browser rendering these pages against a live API, a human viewing them, a selected Git host (S3b),
+and editor-hosted e2e. §6.55 still holds for the browser-activity layer: Session reads the real
 workspace/session/lane/plan/event routes and paints **Browsing the web**; `browser_activity` is durable
 through OpenCode, Codex, Claude and the fake provider, migration `0020`, the API DTO and Mission
 Control. No real browser-use/Firecrawl run, no human viewing the badge, and no editor-hosted e2e have
@@ -628,10 +632,11 @@ into the four seams that actually block it.
    says "documented", because no model call was made from this tree. `node --test
    packages/agent-core/test/codex-live.ts` and `…/claude-live.ts` are what turn those rows into
    "observed"; each spends tokens and needs a signed-in CLI.
-4. **CP6.3/6.4 — the Git host adapter.** Snapshots publish/review/apply through the server and local
-   bridge, but no Git host push/fetch exists, so cross-machine snapshot exchange is still open. This is
-   the next backend slice with a real gate (publish → fetch → apply against a bare remote, stale base,
-   and a preserved conflict).
+4. **S3b — one selected Git host adapter.** The bare-remote transport now has a product caller: I10's
+   publish command creates → pushes → publishes, and Incoming Changes fetches a missing commit before
+   its diff. What is still missing is a **host choice** (GitHub/GitLab) with host auth, branch
+   protection and host-specific lease behaviour. That is a product decision, then a `docs/compatibility/`
+   matrix and live probes.
 5. **A real email provider, then CP8.** Configure and observe a real delivery, then packaging/signing/
    update, two desktop clients converging, and the security pass. `localOnly` and OpenCode's silent
    tool use remain human decisions. Devices remains labelled: no device-list/revoke route exists.

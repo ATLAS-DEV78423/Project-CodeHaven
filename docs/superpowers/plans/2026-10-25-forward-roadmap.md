@@ -1,17 +1,19 @@
 # The forward roadmap — from a preview to a product
 
-**Status:** 2026-10-31 — restated at `cp5.7-lane-manifest` (`1a1a6b82`, plus the install allow-list fix
-in the working tree). Everything the 2026-10-29 version called "next" has either closed or moved;
-§7 keeps the argument for each slice and records what closed, so the reasoning is not lost.
+**Status:** 2026-11-07 — the browser front door is wired (I9, `ce570f5b`), and S3a's bare-remote
+transport now has a product caller (I10, `0b998770`). Everything the 2026-10-29 version called "next"
+has either closed or moved; §7 keeps the argument for each slice and records what closed, so the
+reasoning is not lost.
 
 **Authorities:** the CP ladder in `references and planning/complete-application-roadmap.md`,
 `progress.md` §1.1 (what is actually proven), ADR-0006 (what an agent is told), ADR-0007 (where the
 checkout observer lives).
 
-**Premise, 2026-10-31.** The loop's code is complete and **has never run with a person watching**. The
-Git loop's local and server halves are complete, and **no Git host adapter exists**, so no source has
-ever crossed a machine boundary. Nothing below is about adding surface area; it is about closing those
-two gaps, then turning the result into something a stranger can install.
+**Premise, 2026-11-07.** The loop's code is complete and **has never run with a person watching**. The
+Git loop's local and server halves are complete; a snapshot can now be created, pushed and published,
+and a missing snapshot is fetched before its diff (I10), but **no selected Git host adapter exists
+(S3b)** and no two-machine run has been observed. Nothing below is about adding surface area; it is
+about closing those two gaps, then turning the result into something a stranger can install.
 
 ---
 
@@ -25,8 +27,8 @@ two gaps, then turning the result into something a stranger can install.
 | CP3 — sessions, plans, lanes, activity, comments, presence | live-proven; two servers over one database | the second desktop client |
 | CP4 — index, context, preview | index, retrieval, preview, local merge | an agent being given the package (E.3) |
 | CP5 — adapters and the lane surface | OpenCode live; Codex and Claude written, never observed; provider selectable per lane | one live probe per provider |
-| CP6 — Git worktrees, snapshots, send/receive | **local and server halves**, plus **S3a's bare-remote transport** (`push`/`fetch`, create-only refs), plus **S2's evidence, model and read**, plus **S4's merge preview, fault injection, conflict resolution and lane state** (four of five exit criteria met — `docs/evidence/2026-10-31-s4-close-cp6.md`) | **a Git host** (S3b), the incoming-changes **view** (UI lane), and one **manual** run of list/review/apply |
-| CP7 — memory, overlap, notifications, polish | memory fabric and role policy; the realtime lane stream end to end | review queue, notifications, overlap UI, accessibility |
+| CP6 — Git worktrees, snapshots, send/receive | **local and server halves**, plus **S3a's bare-remote transport** (`push`/`fetch`, create-only refs), plus **I10's product caller** (publish snapshot; fetch before diff), plus **S2's evidence, model and read**, plus **S4's merge preview, fault injection, conflict resolution and lane state** (four of five exit criteria met — `docs/evidence/2026-10-31-s4-close-cp6.md`) | **a selected Git host** (S3b), a two-machine run, and one **manual** run of list/review/apply |
+| CP7 — memory, overlap, notifications, polish | memory fabric and role policy; the realtime lane stream end to end; review queue and notifications wired | overlap UI, advisory leases, accessibility, and a browser driving the queue against a live API |
 | CP8 — hardening, packaging, beta | nothing | the whole ring |
 
 The measured status — route count, test counts with their platform, what is `[P]` proven and `[W]`

@@ -1,6 +1,7 @@
 # I10 — the snapshot transport gets a product caller
 
-**Status:** in flight, 2026-11-07.
+**Status:** landed, 2026-11-07; code commit `0b998770`, gate recorded in
+`docs/evidence/2026-11-07-i10-snapshot-transport.md`.
 **Branch:** `cp5.7-lane-manifest`, starting at `7e35aa6e`.
 **Companions:** `AGENTS.md`, `nextsteps.md` §4, `docs/evidence/2026-10-31-s3a-transport.md`.
 

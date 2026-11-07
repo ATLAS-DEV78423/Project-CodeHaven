@@ -128,18 +128,25 @@ The **final MVP** additionally requires CP5 local agents, CP6 Git-backed source 
   Collaborative Workspace reads lanes/plan/presence/activity/members; Dashboard reads real counts and
   labels unavailable history; Workspace creation creates then selects the server-minted id; repository
   linking is a labelled preview. Studio **221/221**. See `docs/evidence/2026-11-07-i9-front-door.md`.
+- **I10 snapshot transport caller:** Publish Snapshot to Git Remote creates → pushes → publishes the
+  caller's own lane; Incoming Changes fetches a missing commit from `codehaven.gitRemote` and retries
+  the diff. Desktop extension **481 pass / 1 skip**; real bare-remote transport **7/7**. This is a
+  configured remote, not a selected host. See `docs/evidence/2026-11-07-i10-snapshot-transport.md`.
 - **Verified:** typecheck and Biome (440 files) clean; unit **2353 — 2218 pass / 1 fail / 134 skip** without
   DB and **2340 / 6 / 7** with the embedded database (five missing-`psql` tests, one Windows SIGTERM timing
   case); Postgres lane-event live **10/10**; integration **61/62** (one Windows cleanup `EPERM`, focused
   handshake **12/12**); a real BFF → API → Postgres append/replay of `browser_activity` passed; live stack
-  check **2/2** and smoke-api **55 / 0 / 15**.
+  check **2/2** and smoke-api **55 / 0 / 15**; desktop extension **481 pass / 1 skip** and the real
+  bare-remote transport **7/7**.
 
 **Still open, in order.**
 
 1. **E.3 — a person watching a run.** Manual; no agent can close it.
 2. **A real browser-harness observation.** No browser-use/Firecrawl provider run has been seen; the
    classifier is proven by fixtures, adapter tests and a live HTTP replay.
-3. **CP5.6 live probes** and **CP6.3/6.4 Git host adapter** (snapshot push/fetch); see `nextsteps.md` §4.
+3. **CP5.6 live probes** and **S3b — one selected Git host adapter**; the bare-remote push/fetch now has
+   a product caller, but host auth, branch protection and lease behaviour still need a host choice. See
+   `nextsteps.md` §4.
 4. **Remaining front-door honesty:** Devices is labelled because no device-list/revoke route exists; invite
    acceptance and parts of onboarding remain partial.
 5. **CP8:** packaging/signing/update, two desktop clients converging, and the security pass.

@@ -1,8 +1,8 @@
 # Project progress — CodeHaven / Co-Session IDE
 
-**Last updated:** 2026-11-07, with the I9 front-door completion (§6.56)
+**Last updated:** 2026-11-07, with the I10 snapshot-transport caller (§6.57)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Baseline commit:** `ce570f5b` — I9's code commit; §6.55 was `71f3b824`, pushed on top of `a748587`
+**Baseline commit:** `0b998770` — I10's code commit; I9 was `ce570f5b`, §6.55 `71f3b824`, pushed on top of `a748587`
 · **Merged:** the branch `e8.2-first-watched-run` was merged into `main` at `f51694cf`, and pushed ·
 **Working branch:** `cp5.7-lane-manifest`, for the wave in flight.
 
@@ -3466,12 +3466,45 @@ paints them. No human has seen them, and the editor-hosted e2e did not run here.
 resolve, shared browser, memory and skills remain local/design surfaces. The I9 bundle is
 `docs/evidence/2026-11-07-i9-front-door.md`.
 
+### 6.57 I10 — the snapshot transport gets a product caller
+
+**Written:** 2026-11-07, after §6.56. **Code commit:** `0b998770`; this recording commit follows.
+**Measured on Windows 11, node `v24.19.0`:** desktop extension **482 tests — 481 pass, 0 fail,
+1 skip**; the real bare-remote transport suite **7/7**; root `tsc --build --force`,
+`tsc -p tsconfig.test.json` and Biome over **440 files** exit 0.
+
+**The defect.** S3a proved `git.push`/`git.fetch` against a real bare remote, but nothing in the
+product called either. The bridge client had no push/fetch method, the API client had no publish
+method, and Incoming Changes reported `commit_not_local` instead of fetching the snapshot it needed.
+A proven capability was unreachable.
+
+**What landed.** The bridge client sends `git.push`/`git.fetch` with parsed payloads; the API client
+posts to the real snapshot publish route. A new command, **Publish Snapshot to Git Remote**
+(`codehaven.publishSnapshot`), requires a signed-in account, a connected bridge and a loaded session,
+picks the caller's own lane, resolves the bridge workspace from the open folder, then runs
+`createSnapshot` → `pushSnapshot` → `publishSnapshot`. It refuses before any local write when there is
+no own lane or no bridge workspace. A push refusal does not publish metadata; a metadata refusal
+keeps the pushed local snapshot and says so. The remote is a configured **name** from
+`codehaven.gitRemote` (default `origin`), never a URL or path.
+
+**The read side.** Incoming Changes now, when `git.diff` answers `git_missing`, calls `git.fetch` once
+with the snapshot ids and the configured remote, then retries the diff. A refused fetch stays
+`commit_not_local`; nothing is invented. That is the first product caller of both transport frames.
+
+**What this does not prove.** No Git host adapter exists (S3b): this is a configured remote, not a
+GitHub/GitLab adapter with host auth, branch protection or host-specific lease behaviour. No person
+has watched a publish/fetch. The extension tests use fakes; the real-remote transport tests do not
+run the command or the extension host. No editor-hosted e2e ran here. A lane snapshot still needs
+its local worktree to exist; a missing worktree is refused, not repaired.
+
 ## 7. Verification
 
 ### 7.1 What has been run
 
-**Current as of 2026-11-07: §6.56** at `ce570f5b` (code; recording commit follows): Studio **221/221**,
-live stack check **2/2**, smoke **55/0/15**. **§6.55 at `71f3b824` (pushed):** unit
+**Current as of 2026-11-07: §6.57** at `0b998770` (code; recording commit follows): desktop extension
+**481/482 pass** (1 platform skip), real bare-remote transport **7/7**, typecheck and Biome clean.
+**§6.56 at `ce570f5b`:** Studio **221/221**, live stack check **2/2**, smoke **55/0/15**.
+**§6.55 at `71f3b824` (pushed):** unit
 **2353 — 2218 pass / 1 fail / 134 skip** without `DATABASE_URL`, **2340 pass / 6 fail / 7 skip** with
 the embedded database; Studio **213/213**; Postgres lane-event live **10/10**; the full integration
 glob **61/62** with the remaining failure a Windows `EPERM` in a test cleanup hook (focused **12/12**).
@@ -3735,16 +3768,16 @@ activity", which D6 closed, and "no memory tables", which wave E1–E3 closed.
 **Current order — 2026-11-07.** The historical E8.2 position below is retained as the record; the
 live checklist is `nextsteps.md` §4. The next five things are:
 
-1. **Finish the I8 front-door wiring.** Session is wired; `IncomingChanges`, `CollaborativeWorkspace`,
-   `Dashboard` and `Devices` remain mock or partial, and workspace creation/linking and invite
-   acceptance are incomplete. One page per task, its own test, then the Studio gate.
-2. **E.3 — the first watched run.** A person, a display, an agent started by the product, a lane row
+1. **E.3 — the first watched run.** A person, a display, an agent started by the product, a lane row
    ending exactly once. **Manual; no agent can close it.**
-3. **Observe a real browser harness.** The `browser_activity` path is proven by fixtures, adapter
+2. **Observe a real browser harness.** The `browser_activity` path is proven by fixtures, adapter
    tests and a live BFF → API → Postgres replay, but no real browser-use/Firecrawl run has been seen.
    This is the evidence that turns the feature from tested into observed.
-4. **CP5.6's live probes.** Codex and Claude matrices are documented; no model call has been made.
+3. **CP5.6's live probes.** Codex and Claude matrices are documented; no model call has been made.
    Each probe spends tokens and needs a signed-in CLI.
+4. **S3b — one selected Git host.** I10 gives the bare-remote push/fetch a product caller; host auth,
+   branch protection and host-specific lease behaviour still need a host choice, then compatibility
+   matrices and live probes.
 5. **A real email provider and CP8.** Configure and observe a real delivery, then packaging/signing/
    update, two desktop clients converging, and the security pass. `localOnly` and OpenCode's silent
    tool use remain human decisions.
