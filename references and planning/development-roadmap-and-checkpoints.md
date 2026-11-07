@@ -36,7 +36,7 @@ had already closed, and it still described CP6.9/CP7 surfaces as open after they
 | CP7 — shared memory, overlap, notifications, polish | **fabric, realtime stream and review queue wired; overlap/accessibility still open** | The memory log, the rebuilt projection, the role policy, a two-server test showing an approved memory reaching another client's package (`docs/evidence/2026-10-24-wave-e-memory-persistence.md`) and the lane stream end to end with its gate (`docs/evidence/2026-10-30-cp7-realtime-stream.md`) are done. **The review queue and both notification surfaces now read and answer the real routes** (2026-11-05, `f028639a`), and a decision enqueues on the outbox (`4cbf22ee`); what is unproven is a browser driving them against a live API. Edit/archive have event shapes but no route; the overlap warnings, advisory leases and accessibility pass have no surface. |
 | CP8 — end-to-end hardening and beta | **not started** | — |
 
-**Update — 2026-11-07 (uncommitted working tree at `a748587`).** The I8 front-door wiring has begun:
+**Update — 2026-11-07 (committed `71f3b824`, pushed).** The I8 front-door wiring has begun:
 **Session is now a real read** (workspace → newest open session → lanes/plan/events) with explicit
 loading/empty/refusal states and a **Browsing the web** badge for active `browser_activity`. Browser
 activity is durable end to end through migration `0020`, the Postgres lane-event adapter, the API DTO,

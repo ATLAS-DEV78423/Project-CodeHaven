@@ -2,7 +2,7 @@
 
 **Last updated:** 2026-11-07, with the browser-activity and Session-wiring increment (§6.55)
 **Repository:** `Project-CodeHaven` — the platform monorepo of the Co-Session IDE
-**Baseline commit:** `a748587` — the committed HEAD; §6.55's increment is **uncommitted** on top of it
+**Baseline commit:** `71f3b824` — §6.55's increment, committed and pushed; it sits on `a748587`
 · **Merged:** the branch `e8.2-first-watched-run` was merged into `main` at `f51694cf`, and pushed ·
 **Working branch:** `cp5.7-lane-manifest`, for the wave in flight.
 
@@ -3372,10 +3372,9 @@ provider key, `localOnly` semantics and OpenCode's silent tool use are unchanged
 
 ### 6.55 Browser-activity detection, and the Session screen leaves the mock
 
-**Written:** 2026-11-07, after §6.54. **State:** the work is **uncommitted** on `cp5.7-lane-manifest`
-at `a748587`; the working tree also carries the in-flight I3/I7/I8 work (two workspace ids, agent
-messaging, the front-door wiring). Nothing in this section is attributed to `a748587`, and nothing was
-pushed.
+**Written:** 2026-11-07, after §6.54. **State:** the work is **committed at `71f3b824` and pushed** on
+`cp5.7-lane-manifest`; it sits on `a748587` and carries the in-flight I3/I7/I8 work (two workspace ids,
+agent messaging, the front-door wiring). Nothing in this section is attributed to `a748587`.
 
 **Measured on Windows 11, node `v24.19.0`, on the working tree:** unit **2353 — 2218 pass, 1 fail,
 134 skip** with no `DATABASE_URL`, and **2353 — 2340 pass, 6 fail, 7 skip** against the embedded
@@ -3413,8 +3412,8 @@ links to the real page instead of inventing a snapshot. Replay reads use a one-r
 
 **What the cross-check corrected.** The roadmap still said CP6.9's incoming-changes surface and CP7's
 review queue were open; they were wired on 2026-11-05. The Studio test count in older status text was
-178; it is 213 here. The two roadmap documents also predate the uncommitted I7 message plane
-(`apps/agent-mcp`, message routes, migration 0019) and this Session increment.
+178; it is 213 here. The two roadmap documents also predated what was then the uncommitted I7 message
+plane (`apps/agent-mcp`, message routes, migration 0019) and this Session increment.
 
 **What this does not prove.** The browser layer has been driven by fixtures, adapter tests and a real
 BFF → API → Postgres → replay probe, but **no real browser-use/Firecrawl provider run was observed**.
@@ -3428,7 +3427,7 @@ person's.
 
 ### 7.1 What has been run
 
-**Current as of 2026-11-07: §6.55.** The working-tree increment is **uncommitted** at `a748587`: unit
+**Current as of 2026-11-07: §6.55** at `71f3b824` (committed and pushed): unit
 **2353 — 2218 pass / 1 fail / 134 skip** without `DATABASE_URL`, **2340 pass / 6 fail / 7 skip** with
 the embedded database; Studio **213/213**; Postgres lane-event live **10/10**; the full integration
 glob **61/62** with the remaining failure a Windows `EPERM` in a test cleanup hook (focused **12/12**).

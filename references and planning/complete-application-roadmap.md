@@ -105,12 +105,12 @@ The **first integrated iteration** is the CP2–CP4 platform foundation: real Po
 
 The **final MVP** additionally requires CP5 local agents, CP6 Git-backed source synchronization, CP7 collaboration UX, and CP8 security/reliability/release evidence. Do not report the first iteration as the finished application.
 
-### Working-tree update — 2026-11-07 (uncommitted)
+### Working-tree update — 2026-11-07 (committed and pushed)
 
 **This subsection supersedes the 2026-10-24 snapshot for current state.** The accepted record is
 `progress.md` §6.55; the checklist is `nextsteps.md`; the checkpoint contract is
 `references and planning/development-roadmap-and-checkpoints.md`. The work below is on
-`cp5.7-lane-manifest` at committed HEAD `a748587`, **uncommitted**, alongside the in-flight I3/I7/I8 work.
+`cp5.7-lane-manifest` at `71f3b824` on `a748587`, **committed and pushed**, carrying the I3/I7/I8 work.
 
 **Delivered in this increment.**
 

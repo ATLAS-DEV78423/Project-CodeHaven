@@ -14,8 +14,8 @@ by session) · `docs/superpowers/plans/2026-10-27-e8.2-the-first-watched-run.md`
 comes next**) · `docs/evidence/` (one bundle per closed gate) ·
 `docs/handoffs/2026-10-28-e8.2-midpoint.md` (**the first prompt for a new session**)
 
-**Working-tree update — 2026-11-07.** The increment described in `progress.md` §6.55 is **uncommitted**
-on `cp5.7-lane-manifest` at `a748587`. The browser front door’s **Session** screen is now wired to the
+**Update — 2026-11-07.** The increment described in `progress.md` §6.55 is **committed and pushed** on
+`cp5.7-lane-manifest` at `71f3b824` (on `a748587`). The browser front door’s **Session** screen is now wired to the
 real workspace/session/lane/plan/event routes and shows a **Browsing the web** badge. Browser activity
 is now a durable `browser_activity` fact from OpenCode, Codex, Claude and the fake provider, persisted
 by migration `0020` and folded by Mission Control. Measured on Windows 11/node `v24.19.0`: unit
@@ -53,7 +53,7 @@ launch that consumes a ready lane-start handoff.
 
 | Measure | Value |
 |---|---|
-| **Working tree, 2026-11-07 (uncommitted at `a748587`)** | **Unit 2353 — 2218 pass / 1 fail / 134 skip** without DB; **2340 / 6 / 7** with DB; Studio **213/213**; Postgres lane-event live **10/10**; integration **61/62** (one Windows cleanup `EPERM`); typecheck and Biome (440 files) clean. The six DB failures are five `psql ENOENT` + one SIGTERM timing case. |
+| **Working tree, 2026-11-07 (committed `71f3b824`, pushed)** | **Unit 2353 — 2218 pass / 1 fail / 134 skip** without DB; **2340 / 6 / 7** with DB; Studio **213/213**; Postgres lane-event live **10/10**; integration **61/62** (one Windows cleanup `EPERM`); typecheck and Biome (440 files) clean. The six DB failures are five `psql ENOENT` + one SIGTERM timing case. |
 | Packages / apps | 7 / 5 (the new apps are `apps/bff` and `apps/web`) |
 | API routes | **67** route cases over **55** distinct paths — both counts are in `apps/api/src/server.ts`, and they are two different things |
 | Migrations | **18** (RLS on every tenant table) |
