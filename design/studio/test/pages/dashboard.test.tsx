@@ -4,6 +4,7 @@ import { Dashboard } from "../../src/pages/Dashboard.tsx";
 import type { DashboardData } from "../../src/pages/dashboard/data.ts";
 import { readDashboard } from "../../src/pages/dashboard/read.ts";
 import type { DashboardReadState } from "../../src/pages/dashboard/read.ts";
+import { StatCardLine } from "../../src/pages/dashboard/StatCardLine.tsx";
 
 vi.mock("../../src/pages/session/session-data.ts", () => ({
   readSessionPage: vi.fn(async () => ({ status: "loaded", workspace: { workspaceId: "w-1", name: "Ledger", role: "owner" }, session: { sessionId: "s-1" }, lanes: [], planSteps: [] })),
@@ -140,5 +141,17 @@ describe("dashboard", () => {
       expect(state.data.workspace.repository).toBe(expected);
       expect(state.data.health.find(({ label }) => label === "Repository")?.value).toBe(expected);
     }
+  });
+});
+
+describe("a metric with no history", () => {
+  it("draws no line at all, instead of a path with no moveto", () => {
+    const html = renderToHtml(
+      <StatCardLine values={[]} label="Events per hour" title="Events per hour" detail="No history yet" />,
+    );
+    expect(html).toContain("<svg");
+    // The empty series produced `d=" L998 64 L2 64 Z"`, which the browser logs as
+    // "attribute d: Expected moveto path command ('M' or 'm')" and draws nothing.
+    expect(html).not.toMatch(/d="\s/);
   });
 });

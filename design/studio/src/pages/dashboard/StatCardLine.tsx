@@ -28,6 +28,11 @@ export const StatCardLine = ({ values, label, title, detail, className }: StatCa
   const points = pointsOf(values);
   const line = points.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
   const area = `${line} L${W - PAD} ${H} L${PAD} ${H} Z`;
+  // No history means no path. An empty series produced `d=" L998 64 L2 64 Z"`,
+  // which is not a path at all — the browser rejects it with "Expected moveto
+  // path command" and logs an error on every render. A series is never invented
+  // to fill the gap; the baseline and the axis labels are the whole chart.
+  const hasSeries = points.length > 0;
   const peak = Math.max(...values, 0);
   const latest = values.at(-1) ?? 0;
 
@@ -59,8 +64,8 @@ export const StatCardLine = ({ values, label, title, detail, className }: StatCa
           vectorEffect="non-scaling-stroke"
           className="stroke-line"
         />
-        <path d={area} className="fill-violet-500/10" />
-        <path
+        {hasSeries && <path d={area} className="fill-violet-500/10" />}
+        {hasSeries && <path
           d={line}
           fill="none"
           strokeWidth={1.5}
@@ -68,7 +73,7 @@ export const StatCardLine = ({ values, label, title, detail, className }: StatCa
           strokeLinejoin="round"
           vectorEffect="non-scaling-stroke"
           className="stroke-violet-500"
-        />
+        />}
       </svg>
 
       <div className="mt-1 flex justify-between text-[11px] tabular-nums text-fg-4">

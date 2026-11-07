@@ -25,6 +25,7 @@
 // is another failed sign-in against the throttle.
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { readdirSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -300,7 +301,55 @@ const headCommit = () => {
   }
 };
 
+// The front door a person looks at is `apps/web/dist`: the API is the API and the
+// BFF only serves that bundle. Nothing on this path builds it, so a tree edited
+// after the last build renders the OLD pages — on 2026-11-07 the stack served a
+// studio page whose fixture commit `299fbaaf` a test already forbade, because
+// `dist` was one commit behind the source. Say so instead of letting it happen
+// silently; never rebuild behind the person's back.
+const newestMtime = (target) => {
+  let newest = 0;
+  let entries;
+  try {
+    entries = readdirSync(target, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const entry of entries) {
+    const full = path.join(target, entry.name);
+    if (entry.isDirectory()) newest = Math.max(newest, newestMtime(full));
+    else newest = Math.max(newest, statSync(full).mtimeMs);
+  }
+  return newest;
+};
+
+const frontDoorState = () => {
+  let built;
+  try {
+    built = statSync(path.join(ROOT, "apps/web/dist/index.html")).mtimeMs;
+  } catch {
+    return "missing";
+  }
+  const newest = Math.max(
+    newestMtime(path.join(ROOT, "design/studio/src")),
+    newestMtime(path.join(ROOT, "apps/web/src")),
+    statSync(path.join(ROOT, "apps/web/index.html")).mtimeMs,
+  );
+  return newest > built ? "stale" : "current";
+};
+
+const REBUILD_FRONT_DOOR = "cd apps/web && node node_modules/vite/bin/vite.js build";
+
 const runDev = async () => {
+  // 0. is the front door the tree's front door? A stack that serves an older
+  // bundle is worse than one that fails: it looks right.
+  const frontDoor = frontDoorState();
+  if (frontDoor === "missing") {
+    dev(`warning: no front-door bundle in apps/web/dist — build it with: ${REBUILD_FRONT_DOOR}`);
+  } else if (frontDoor === "stale") {
+    dev(`warning: the front-door bundle is older than design/studio/src, so the pages you see are not this tree — rebuild with: ${REBUILD_FRONT_DOOR}`);
+  }
+
   // 1. the database. `up` prints exactly one `DATABASE_URL=…` line and then
   // supervises the server in the foreground; the line is parsed, not echoed.
   dev("starting the embedded database (a first run initialises the cluster)...");
