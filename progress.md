@@ -3593,6 +3593,39 @@ reading the zip directly. Publishing, signing, installing and the two-client che
 **Still open, unchanged:** E.3 (a person watching a product-started run), S3b (a chosen Git host),
 a configured email provider, and CP8's release decisions.
 
+### 6.61 The suites that had never run here, and what the motion really does
+
+**Written:** 2026-11-07, after §6.60. **Measured on Windows 11, node `v24.19.0`.**
+
+**The editor-hosted e2e ran on this machine for the first time: 4/4.** It had "never run locally" for a
+one-variable reason — this shell sets `ELECTRON_RUN_AS_NODE=1` (the agent host is Electron-based), so the
+cached `Code.exe` started as Node and every test died in ~1.2 s with exit codes 1/9. Run as
+`env -u ELECTRON_RUN_AS_NODE node --test "tests/e2e/**/*.test.ts"` it passes: activation, the four
+commands, three workspace shapes (single, empty, multi-root via `--folder-uri`), and the offline path.
+It still opens no view and starts no lane.
+
+**The live suites, against the embedded database:** integration **62/62**; live API adapters
+**176/176** (0 skipped, 0 failed); live route tests **24/24**; and CP8.1's server half —
+`postgres-two-clients-live` — **3/3 in 2.5 s**.
+
+**A hang I caused, and corrected before reporting it.** The adapter suite first appeared to hang. It was
+not the suite: a force-killed node supervisor had left an orphaned `postgres.exe` holding a shared-memory
+block, after which the server refused to start and *every* connection timed out — including `select 1`.
+`live-db.mjs down` printed `stopped <pid>` for a pid that no longer existed. After killing the orphan, the
+cluster recovered by crash recovery and the same test passed in 2.5 s. `live-db.mjs`'s error reporting is
+poor (`embedded-postgres` rejects with `undefined` because `onLog` is swallowed) — a follow-up, not a
+product defect.
+
+**Motion: nothing runs.** An identity-keyed sampler (WeakMap, elements present in ≥8 of 11 frames over
+800 ms) found **zero transform/opacity changes** on all five authenticated routes, with CLS ≤ 0.01.
+Instrumenting `Element.prototype.animate`, `animationstart` and `transitionrun` and then loading,
+hovering a card, opening the command palette and scrolling produced **no animation events at all**;
+`/session` alone shows `css:pulse` (2 s, infinite) and `transition:clip-path`, and the pulse is absent
+under `prefers-reduced-motion: reduce`. Forty-two studio files import `motion`, GSAP or declare
+transitions; on these routes none of it fires. Whether those components live on auth/onboarding pages,
+are scroll-triggered on content that does not scroll (`scrollHeight` 900 = viewport), or are simply not
+wired, was **not** distinguished — that is the next measurement.
+
 ## 7. Verification
 
 ### 7.1 What has been run

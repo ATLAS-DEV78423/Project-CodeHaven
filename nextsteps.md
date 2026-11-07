@@ -91,7 +91,7 @@ launch that consumes a ready lane-start handoff.
 | Live provider probe — **Windows, Node `v24.19.0`, 2026-11-01 at `69c4c0b1`** | **OpenCode 2.0.32: 2 — 2 pass, 0 fail** (`node --test packages/agent-core/test/opencode-live.ts`, 26.5 s). **Codex and Claude: no model call made.** The limits are in §2.1 |
 | Integration — **Windows, 2026-11-01 at `fb85e2c2`** | 62 — 48 pass, 14 fail (the Unix socket) — superseded by the 2026-11-04 row above |
 | Integration — **Linux CI** | 60 — 60 pass |
-| Editor-hosted smoke tests | **4 — pass under Xvfb in CI** |
+| Editor-hosted smoke tests | **4/4 pass under Xvfb in CI**, and **4/4 pass on Windows 11 on 2026-11-07** — the first local run. It needs `env -u ELECTRON_RUN_AS_NODE`: this shell sets that variable, which makes `Code.exe` start as Node and every test fail in ~1.2 s (`docs/evidence/2026-11-07-suites-on-this-machine.md`) |
 | CI | **not re-run on this merge** — the last green run is `40262947619`, `40263288036`, on an earlier commit; **not a required check**. The branch merged into `main` at `f51694cf`; the wave after that is on `cp5.7-lane-manifest` and has not been pushed |
 | ADRs / evidence bundles | 10 / **24** — `docs/evidence/2026-11-05-i2-surfaces-on-the-wire.md` is the newest; the previous row said 22 when the directory already held 23, which is what happens to a counted list nobody re-counts |
 | MVP by scope | **~55%** — and **0% demonstrated end to end** |
@@ -235,8 +235,9 @@ All pass on Linux. **They must never be weakened to make a Windows run green.**
   consumer claims, so approving a proposal is not only a log line (`apps/api/src/collaboration-memory.ts`).
 - [P] **Contributed view → API read.** `codehaven.incomingChanges` and `codehaven.openIncomingChanges`
   exist in the manifest, `session/incoming-changes-read.ts` reads the CP6.9 snapshot and journal state
-  through the shell's client, and sign-out clears the painted rows. **No editor has loaded it on this
-  machine** — the e2e needs a cached VS Code build (`AGENTS.md` §8), so CI under Xvfb remains the authority.
+  through the shell's client, and sign-out clears the painted rows. **The editor-hosted suite now runs on
+  this machine (4/4, 2026-11-07)** and proves activation, the four commands and the three workspace shapes —
+  it still does **not** open the contributed view, so "an editor painted the panel" remains unproven.
 - [P] **Coordination engine → extension model.** `apps/desktop-extension/src/coordination/model.ts`
       presents the engine's state. No lane UI consumes it yet.
 - [P] **Adapter contract → fake provider.** Every denied capability is refused, never simulated.
