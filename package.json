@@ -13,6 +13,7 @@
     "typecheck": "tsc --build --force && tsc -p tsconfig.test.json",
     "test": "node --test \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
     "test:opencode-live": "node --test packages/agent-core/test/opencode-live.ts",
+    "test:browser-live": "node --test packages/agent-core/test/browser-live.ts",
     "test:opencode-bridge-live": "node --test apps/desktop-extension/test/opencode-bridge-live.ts",
     "test:lane-seam-live": "node --test apps/desktop-extension/test/lane-run-seam-live.ts",
     "test:integration": "node --test \"tests/integration/**/*.test.ts\"",
